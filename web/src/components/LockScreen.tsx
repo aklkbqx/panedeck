@@ -453,8 +453,8 @@ export function LockScreen({
                         </span>
                         <div className="rounded-[12px] bg-well px-4 py-1">
                           {[
-                            { label: "bun run open", note: t("signin.openNote") },
-                            { label: "bun run pair", note: t("signin.pairNote") },
+                            { label: "panedeck open", note: t("signin.openNote") },
+                            { label: "panedeck pair", note: t("signin.pairNote") },
                           ].map(({ label, note }, idx) => (
                             <div
                               key={label}
@@ -488,6 +488,9 @@ export function LockScreen({
                             </div>
                           ))}
                         </div>
+                        <p className="text-[11px] leading-[1.5] text-ink-3">
+                          {t("signin.sourceFallbackNote")}
+                        </p>
                       </div>
 
                       {/* 60-bit One-Time Pairing Code Form */}

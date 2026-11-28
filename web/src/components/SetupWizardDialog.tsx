@@ -456,15 +456,18 @@ export function SetupWizardDialog({
                   <span className="text-[13px] font-medium text-ink-2">{t("setup.installHint")}</span>
                   <div className="rounded-[12px] bg-well p-4 font-mono text-[12px] leading-[1.75]">
                     <div className="select-all font-medium text-ink">
-                      bun run open · {t("setupWiz.cmdOpen")}
+                      panedeck open · {t("setupWiz.cmdOpen")}
                     </div>
                     <div className="select-all text-ink-2">
-                      bun run pair · {t("setupWiz.cmdPair")}
+                      panedeck pair · {t("setupWiz.cmdPair")}
                     </div>
                     <div className="select-all text-ink-2">
-                      bun run doctor · {t("setupWiz.cmdDoctor")}
+                      panedeck doctor · {t("setupWiz.cmdDoctor")}
                     </div>
                   </div>
+                  <p className="text-[11px] leading-[1.5] text-ink-3">
+                    {t("signin.sourceFallbackNote")}
+                  </p>
                 </div>
 
                 {/* 2 Equal 48px Bottom CTAs (stacked on narrow mobile) */}

@@ -2,37 +2,41 @@
 
 PaneDeck runs locally on macOS, Windows 10/11, and Linux with zero cloud dependencies.
 
-## Quick Evaluation (No Monitor Required)
+## Install CLI & Standalone Bundle
+
+### macOS (Homebrew)
 
 ```bash
-git clone https://github.com/aklkbqx/panedeck.git
-cd panedeck
-bun install
-bun run demo
+brew install aklkbqx/panedeck/panedeck
 ```
 
-Open `http://127.0.0.1:3190` in any browser to test multi-monitor switching, Split PBP, software dimming, VCP diff capture, and settings safely.
+### Windows (WinGet)
 
-## Building From Source
+```powershell
+winget install PaneDeck.PaneDeck
+```
 
-### Prerequisites
-- **Bun** `>= 1.2`
-- **Rust toolchain** (`cargo`) — compiles `panedeck-hw` (`0` external crates)
-- **macOS only:** Xcode Command Line Tools (`clang`) for Apple Silicon/Intel `IOKit` C shim linkage
+### Prebuilt Release Archives (macOS, Linux, Windows)
 
-### Build & Start
+Download the archive for your platform from [GitHub Releases](https://github.com/aklkbqx/panedeck/releases), extract it, and place `bin/panedeck` on your `PATH`.
+
+Verify transports, config, and OS permissions right after installing:
 
 ```bash
-bun install
-bun run build          # builds native worker + Web UI
-bun run start          # binds 127.0.0.1:3190
+panedeck doctor
+panedeck          # opens interactive 2-pane TUI
 ```
 
-Verify transport and permissions at any time:
+## Pairing & Opening the Web Console
+
+On the workstation running PaneDeck, open Terminal and run:
 
 ```bash
-bun run doctor
+panedeck open     # opens the authenticated Web Console on this machine
+panedeck pair     # prints a scannable 12-char QR code for phone, tablet, or secondary PC
 ```
+
+If you are running straight from a source checkout without `panedeck` on your `PATH`, `cd` into your cloned `panedeck` folder and run `bun run open` or `bun run pair` instead.
 
 ## Linux Permissions (DDC/CI over `/dev/i2c-*`)
 
@@ -44,15 +48,15 @@ sudo usermod -aG i2c "$USER"
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-Log out and back in for group membership to take effect, then verify with `bun run --cwd backend src/cli.ts udev`.
+Log out and back in for group membership to take effect, then verify with `panedeck udev` and `panedeck doctor`.
 
 ## Background Service Setup
 
-Preview the native user service definition safely (`launchd` on macOS, `systemd --user` on Linux, Scheduled Task on Windows):
+Preview and install the native user service (`launchd` on macOS, `systemd --user` on Linux, Scheduled Task on Windows):
 
 ```bash
-bun run --cwd backend src/cli.ts service status --dry-run
-bun run --cwd backend src/cli.ts service install
+panedeck service status --dry-run
+panedeck service install
 ```
 
 ## Peer Relay on a Secondary Workstation
@@ -60,7 +64,34 @@ bun run --cwd backend src/cli.ts service install
 On any Windows, macOS, or Linux peer workstation, start the lightweight Rust peer relay (`~3 MB` RSS):
 
 ```bash
-panedeck-hw-bin relay --port 3850 --pair
+panedeck-hw relay --port 3850 --pair
 ```
 
 Paste the displayed token and select the discovered LAN peer under **Settings → Peer DDC Relay → Scan LAN Peers**.
+
+## Building From Source
+
+### Prerequisites
+
+- **Bun** `>= 1.2`
+- **Rust toolchain** (`cargo`) — compiles `panedeck-hw` (`0` external crates) and `panedeck` CLI/TUI
+- **macOS only:** Xcode Command Line Tools (`clang`) for Apple Silicon/Intel `IOKit` C shim linkage
+
+### Try Simulator Without External Monitors
+
+```bash
+git clone https://github.com/aklkbqx/panedeck.git
+cd panedeck
+bun install
+bun run demo
+```
+
+Open `http://127.0.0.1:3190` in any browser to test multi-monitor switching, Split PBP, software dimming, VCP diff capture, and settings safely.
+
+### Full Local Build & Start
+
+```bash
+bun install
+bun run build          # compiles panedeck-hw, panedeck CLI/TUI, and Web UI
+bun run start          # binds 127.0.0.1:3190
+```

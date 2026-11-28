@@ -95,7 +95,7 @@ console.log(`  • Bind:      http://${hostname}:${port}`);
 console.log(`  • Public:    ${isDemo ? `http://127.0.0.1:${port}` : cfg.publicHost}`);
 console.log(`  • Tier:      ${isDemo ? "demo-loopback (simulated 2-monitor + PBP)" : `${cfg.securityTier} (WebAuthn Passkeys + 60-bit QR Pair + CSRF + Step-Up)`}`);
 if (!isDemo) {
-  console.log(`  • CLI:       bun run pair  |  bun run open  |  bun run doctor`);
+  console.log(`  • CLI:       panedeck open  |  panedeck pair  |  panedeck doctor  (or panedeck for TUI)`);
 }
 console.log("");
 
