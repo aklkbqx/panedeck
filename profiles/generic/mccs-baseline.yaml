@@ -1,0 +1,28 @@
+schemaVersion: 1
+license: CC0-1.0
+id: generic-mccs
+verified: true
+displayName: Universal VESA MCCS v2.2a Baseline
+vendor: Generic
+edidPnp: ANY
+edidProductCodes:
+modelMatchers:
+aspectRatio: 16:9
+nativeWidth: 3840
+nativeHeight: 2160
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp: 0x62
+muteVcp: 0x8D
+pbpVcp:
+pbpOnValue:
+pbpOffValue:
+pbpReadbackActiveMin: 1
+pbpSwapVcp:
+pbpSwapValue:
+usbBounceInputVcp:
+cmdDelayMs: 60
+wakeDelayMs: 1200
+inputs: dp|DisplayPort|0x0F,usbc|USB-C|0x10,hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12
+notes: Safe VESA MCCS baseline applicable to any DDC/CI monitor. Use Teach Your Monitor to discover vendor PBP or USB KVM registers safely.

@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: benq-pd3220u
+verified: false
+displayName: BenQ PD3220U DesignVue (32" 4K Thunderbolt 3)
+vendor: BenQ
+edidPnp: BNQ
+edidProductCodes: 0x7959,0x795A
+modelMatchers: PD3220U,PD2725U,BenQ PD
+aspectRatio: 16:9
+nativeWidth: 3840
+nativeHeight: 2160
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp: 0x62
+muteVcp: 0x8D
+pbpVcp: 0xE2
+pbpOnValue: 1
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth: 1920
+pbpSwapVcp:
+pbpSwapValue:
+usbBounceInputVcp:
+cmdDelayMs: 60
+wakeDelayMs: 1100
+inputs: dp|DisplayPort|0x0F,usbc|Thunderbolt 3|0x1B,hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12
+notes: Designer 4K monitor with dual-host KVM hub and DualView/PBP modes.

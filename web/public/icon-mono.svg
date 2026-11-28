@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <title>PaneDeck Logo — 1-bit macOS Menu-Bar Template (24x24 Pixel-Snapped)</title>
+  <!-- Integer-snapped 1-bit template using evenodd geometry and zero fill-opacity -->
+  <path fill-rule="evenodd" clip-rule="evenodd" fill="currentColor" d="M4.5 3H19.5C20.881 3 22 4.119 22 5.5V14.5C22 15.881 20.881 17 19.5 17H4.5C3.119 17 2 15.881 2 14.5V5.5C2 4.119 3.119 3 4.5 3ZM5 5C4.448 5 4 5.448 4 6V14C4 14.552 4.448 15 5 15H10C10.552 15 11 14.552 11 14V13H13V14C13 14.552 13.448 15 14 15H19C19.552 15 20 14.552 20 14V6C20 5.448 19.552 5 19 5H14C13.448 5 13 5.448 13 6V7H11V6C11 5.448 10.552 5 10 5H5Z"/>
+  <rect x="8" y="9" width="8" height="2" rx="1" fill="currentColor"/>
+  <rect x="7" y="19" width="10" height="2" rx="1" fill="currentColor"/>
+</svg>

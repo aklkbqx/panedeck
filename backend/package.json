@@ -1,0 +1,29 @@
+{
+  "name": "@panedeck/server",
+  "version": "3.5.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:native": "echo 'Native build handled by bun run build:hw'",
+    "dev": "bun --watch src/index.ts",
+    "start": "bun run src/index.ts",
+    "open": "bun run src/cli.ts open",
+    "pair": "bun run src/cli.ts pair",
+    "demo": "bun run src/index.ts --demo",
+    "sessions": "bun run src/cli.ts sessions",
+    "doctor": "bun run src/cli.ts doctor",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@elysiajs/cors": "^1.4.0",
+    "@simplewebauthn/server": "14.1.0",
+    "elysia": "1.4.30",
+    "uqr": "0.1.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "6.0.3"
+  }
+}

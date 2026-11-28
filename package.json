@@ -1,0 +1,38 @@
+{
+  "name": "panedeck",
+  "version": "3.5.0",
+  "description": "Open-source universal display, PBP split, cross-screen KVM, and modular workstation console.",
+  "license": "MIT",
+  "homepage": "https://panedeck.aklkbqx.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aklkbqx/panedeck.git"
+  },
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.0",
+  "workspaces": [
+    "backend",
+    "web"
+  ],
+  "scripts": {
+    "build:hw": "./scripts/build-hw.sh",
+    "build:cli": "./scripts/build-cli.sh",
+    "build:web": "bun run --cwd web build",
+    "build:demo": "VITE_DEMO_MODE=1 VITE_BASE=/demo/ VITE_OUT_DIR=dist-demo bun run --cwd web build",
+    "build": "bun run build:hw && bun run build:cli && bun run build:web",
+    "dev:backend": "bun run --cwd backend dev",
+    "dev:web": "bun run --cwd web dev",
+    "start": "bun run --cwd backend start",
+    "open": "bun run --cwd backend open",
+    "pair": "bun run --cwd backend pair",
+    "demo": "bun run --cwd backend demo",
+    "sessions": "bun run --cwd backend sessions",
+    "doctor": "bun run --cwd backend doctor",
+    "validate:profiles": "bun run scripts/validate-profiles.ts",
+    "package:standalone": "bun run scripts/package-standalone.ts",
+    "typecheck": "bun run --cwd backend typecheck && bun run --cwd web typecheck",
+    "test": "bun run --cwd backend test",
+    "qa": "./scripts/qa.sh"
+  }
+}

@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 2,
+  "monitorName": "Universal Display",
+  "publicHost": "http://127.0.0.1:3190",
+  "securityTier": "lan",
+  "profileId": "generic-mccs",
+  "setupCompleted": false,
+  "authAccess": {
+    "autoUnlockLocalhost": false,
+    "autoUnlockLan": false
+  },
+  "modules": {
+    "pbp": true,
+    "kvm": true,
+    "kvmProvider": "deskflow",
+    "audio": true,
+    "audioProvider": "sonobus-aoo",
+    "peerRelay": false
+  },
+  "usbHubBinding": {
+    "vidPid": ""
+  },
+  "displays": [
+    {
+      "id": "primary-display",
+      "name": "Universal Display",
+      "profileId": "generic-mccs",
+      "preferSoftwareDimming": false,
+      "serviceIndex": 0
+    }
+  ],
+  "hosts": [
+    {
+      "id": "primary",
+      "label": "Primary Host",
+      "os": "unknown",
+      "role": "primary",
+      "inputVcp": 15
+    },
+    {
+      "id": "peer",
+      "label": "Peer Host",
+      "os": "windows",
+      "role": "peer",
+      "inputVcp": 17
+    }
+  ],
+  "scenes": [
+    {
+      "id": "mac",
+      "label": "Primary Host",
+      "subtitle": "DisplayPort · Fullscreen",
+      "kind": "single-host",
+      "primaryHostId": "primary",
+      "pbpEnabled": false
+    },
+    {
+      "id": "split",
+      "label": "Split PBP",
+      "subtitle": "Primary Left · Peer Right + LAN KVM",
+      "kind": "split-pbp",
+      "primaryHostId": "primary",
+      "secondaryHostId": "peer",
+      "pbpEnabled": true
+    },
+    {
+      "id": "windows",
+      "label": "Peer Host",
+      "subtitle": "HDMI 1 · Fullscreen",
+      "kind": "single-host",
+      "primaryHostId": "peer",
+      "pbpEnabled": false
+    }
+  ],
+  "modes": {
+    "mac": {
+      "id": "mac",
+      "label": "Primary Host",
+      "subtitle": "DisplayPort · Fullscreen",
+      "inputVcp": 15,
+      "usbBounceInputVcp": null,
+      "usbVcp": "",
+      "usbValue": null,
+      "brightness": null,
+      "contrast": null,
+      "smartImage": null,
+      "colorTemp": null
+    },
+    "windows": {
+      "id": "windows",
+      "label": "Peer Host",
+      "subtitle": "HDMI 1 · Fullscreen",
+      "inputVcp": 17,
+      "usbBounceInputVcp": null,
+      "usbVcp": "",
+      "usbValue": null,
+      "brightness": null,
+      "contrast": null,
+      "smartImage": null,
+      "colorTemp": null
+    }
+  },
+  "split": {
+    "label": "Split PBP",
+    "subtitle": "Primary Left · Peer Right + LAN KVM",
+    "layout": "mac-left",
+    "pbpOnVcp": "0xA5",
+    "pbpOnValue": 512,
+    "pbpOffVcp": "0xA5",
+    "pbpOffValue": 0,
+    "pbpSwapVcp": "0xF6",
+    "pbpSwapValue": 1,
+    "autoWatchPbp": true,
+    "autoManageDeskflow": true,
+    "autoStartDeskflowOnSplit": false,
+    "swapCmdCtrlOnWindows": true,
+    "macScreenName": "primary-host",
+    "windowsScreenName": "peer-host",
+    "deskflowPort": 24800,
+    "windowsHost": "",
+    "launchAgentLabel": "org.deskflow.server"
+  },
+  "audio": {
+    "autoManageWithMode": true,
+    "audioOnWindowsMode": true,
+    "restoreMonitorAudioOnOff": true,
+    "windowsSshAlias": "peer",
+    "windowsHost": "",
+    "serverPort": 10999,
+    "macUdpPort": 10997,
+    "windowsUdpPort": 10996,
+    "outputDevice": "System Default",
+    "serverLabel": "dev.panedeck.aooserver",
+    "receiverLabel": "dev.panedeck.audio-receiver",
+    "windowsTaskName": "PaneDeck-Audio-Sender"
+  },
+  "peerRelay": {
+    "enabled": false,
+    "windowsUrl": "",
+    "token": ""
+  },
+  "inputs": [
+    {
+      "id": "dp",
+      "vcpValue": 15,
+      "hex": "0x0F",
+      "portLabel": "DisplayPort",
+      "deviceName": "Primary Host",
+      "note": "DisplayPort · Native"
+    },
+    {
+      "id": "usbc",
+      "vcpValue": 16,
+      "hex": "0x10",
+      "portLabel": "USB-C",
+      "deviceName": "USB-C / Hub",
+      "note": "USB-C Video + Hub Upstream"
+    },
+    {
+      "id": "hdmi1",
+      "vcpValue": 17,
+      "hex": "0x11",
+      "portLabel": "HDMI 1",
+      "deviceName": "Peer Host",
+      "note": "HDMI Port 1"
+    },
+    {
+      "id": "hdmi2",
+      "vcpValue": 18,
+      "hex": "0x12",
+      "portLabel": "HDMI 2",
+      "deviceName": "HDMI 2",
+      "note": "HDMI Port 2"
+    }
+  ],
+  "usbControls": [],
+  "presets": [
+    {
+      "id": "work-day",
+      "name": "Daylight Work",
+      "badge": "70% · 50%",
+      "actions": [
+        { "vcp": "0x10", "value": 70 },
+        { "vcp": "0x12", "value": 50 }
+      ]
+    },
+    {
+      "id": "work-night",
+      "name": "Late Night",
+      "badge": "25% · 45%",
+      "actions": [
+        { "vcp": "0x10", "value": 25 },
+        { "vcp": "0x12", "value": 45 }
+      ]
+    },
+    {
+      "id": "game-fast",
+      "name": "High Clarity",
+      "badge": "85% · 55%",
+      "actions": [
+        { "vcp": "0x10", "value": 85 },
+        { "vcp": "0x12", "value": 55 }
+      ]
+    },
+    {
+      "id": "reading-warm",
+      "name": "Reading Warm",
+      "badge": "40% · 45%",
+      "actions": [
+        { "vcp": "0x10", "value": 40 },
+        { "vcp": "0x12", "value": 45 }
+      ]
+    }
+  ]
+}

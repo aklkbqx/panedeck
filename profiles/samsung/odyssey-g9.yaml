@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: samsung-odyssey-g9
+verified: false
+displayName: Samsung Odyssey G9 (49" 32:9)
+vendor: Samsung
+edidPnp: SAM
+edidProductCodes: 0x7053,0x7332
+modelMatchers: Odyssey G9,LC49G9,LS49CG9
+aspectRatio: 32:9
+nativeWidth: 5120
+nativeHeight: 1440
+transports: ddc-native,lan-tizen,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp: 0x62
+muteVcp: 0x8D
+pbpVcp: 0xE2
+pbpOnValue: 1
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth: 2560
+pbpSwapVcp: 0xE3
+pbpSwapValue: 1
+usbBounceInputVcp:
+cmdDelayMs: 70
+wakeDelayMs: 1600
+inputs: dp|DisplayPort|0x0F,hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12
+notes: Odyssey OLED G9 models running Tizen OS also support LAN WebSocket power and input control when DDC is paused in Game Mode.

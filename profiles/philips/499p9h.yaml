@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: philips-499p9h
+verified: true
+displayName: Philips Brilliance 499P9H (49" 32:9)
+vendor: Philips
+edidPnp: PHL
+edidProductCodes: 0xC16F,0xC170
+modelMatchers: 499P9,PHL 499P9
+aspectRatio: 32:9
+nativeWidth: 5120
+nativeHeight: 1440
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp: 0x62
+muteVcp: 0x8D
+pbpVcp: 0xA5
+pbpOnValue: 512
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth: 2560
+pbpSwapVcp: 0xF6
+pbpSwapValue: 1
+usbBounceInputVcp: 0x10
+cmdDelayMs: 65
+wakeDelayMs: 1400
+inputs: dp|DisplayPort|0x0F,usbc|USB-C|0x10,hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12
+notes: Writes 512 (0x0200) to 0xA5 for 50:50 PBP and reads back 256 (0x0100) while active. USB-C input bounce recovers monitor USB hub when OSD KVM is set to Auto.

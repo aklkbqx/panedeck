@@ -1,0 +1,661 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/anuphan";
+
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
+/* PaneDeck DTCG Tokens — Dark Obsidian & Light Warm Braun Bone */
+:root {
+  color-scheme: dark;
+  --chassis: #090a0c;
+  --well: #12141a;
+  --bay: #191c24;
+  --keycap: #191c24;
+  --keycap-hover: #212530;
+  --keycap-active: #191c24;
+  --ink: #f4f5f7;
+  --ink-2: #b2b6c2;
+  --ink-3: #a2a9b8;
+  --ink-4: #8e96a6;
+  --ink-inverse: #0e1015;
+  --line: #282d39;
+  --line-2: #343b4a;
+  --signal: #caa278;
+  --signal-ui: #caa278;
+  --signal-fg: #0e1015;
+  --signal-dim: rgba(202, 162, 120, 0.12);
+  --signal-border: #caa278;
+  --switch-on: var(--ink);
+  --lock: #7bb395;
+  --lock-ui: #7bb395;
+  --lock-dim: rgba(123, 179, 149, 0.12);
+  --lock-border: rgba(123, 179, 149, 0.36);
+  --info: #80a6c8;
+  --fault: #bf847f;
+  --fault-dim: rgba(191, 132, 127, 0.12);
+  --specular: inset 0 1px 0 rgba(244, 245, 247, 0.04);
+  --overlay: rgba(5, 6, 8, 0.78);
+  --modal-shadow:
+    0 0 0 1px rgba(244, 245, 247, 0.07),
+    inset 0 1px 0 rgba(244, 245, 247, 0.06),
+    0 24px 60px -12px rgba(0, 0, 0, 0.72),
+    0 8px 20px -4px rgba(0, 0, 0, 0.48);
+  --popover-shadow:
+    0 0 0 1px rgba(244, 245, 247, 0.08),
+    inset 0 1px 0 rgba(244, 245, 247, 0.05),
+    0 16px 36px -8px rgba(0, 0, 0, 0.65);
+  --scroll-thumb: rgba(134, 139, 153, 0.28);
+  --scroll-thumb-hover: rgba(202, 162, 120, 0.58);
+  --scroll-thumb-active: rgba(202, 162, 120, 0.84);
+  --skeleton-base: rgba(255, 255, 255, 0.055);
+  --skeleton-sheen: rgba(255, 255, 255, 0.075);
+  --ease-out-expo: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-expo: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --chassis: #f5f4f0;
+  --well: #eae8e0;
+  --bay: #ffffff;
+  --keycap: #ffffff;
+  --keycap-hover: #f3f1ea;
+  --keycap-active: #ffffff;
+  --ink: #131417;
+  --ink-2: #454852;
+  --ink-3: #4b4f5c;
+  --ink-4: #565a68;
+  --ink-inverse: #fafafa;
+  --line: #d9d7ce;
+  --line-2: #c9c6bb;
+  --signal: #7e5731;
+  --signal-ui: #7e5731;
+  --signal-fg: #fafafa;
+  --signal-dim: rgba(126, 87, 49, 0.1);
+  --signal-border: #7e5731;
+  --switch-on: var(--signal);
+  --lock: #346a4f;
+  --lock-ui: #346a4f;
+  --lock-dim: rgba(52, 106, 79, 0.1);
+  --lock-border: rgba(52, 106, 79, 0.34);
+  --info: #3f5e7b;
+  --fault: #7f4a46;
+  --fault-dim: rgba(127, 74, 70, 0.1);
+  --specular: 0 1px 2px rgba(19, 20, 23, 0.04);
+  --overlay: rgba(19, 20, 23, 0.42);
+  --modal-shadow:
+    0 0 0 1px rgba(19, 20, 23, 0.08),
+    0 24px 56px -12px rgba(19, 20, 23, 0.18),
+    0 6px 18px -4px rgba(19, 20, 23, 0.08);
+  --popover-shadow:
+    0 0 0 1px rgba(19, 20, 23, 0.09),
+    0 14px 32px -8px rgba(19, 20, 23, 0.16);
+  --scroll-thumb: rgba(95, 99, 110, 0.26);
+  --scroll-thumb-hover: rgba(126, 87, 49, 0.5);
+  --scroll-thumb-active: rgba(126, 87, 49, 0.74);
+  --skeleton-base: rgba(19, 20, 23, 0.065);
+  --skeleton-sheen: rgba(255, 255, 255, 0.58);
+}
+
+@theme inline {
+  --font-sans: "Anuphan Variable", "Geist Variable", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  --font-mono: "Geist Mono Variable", "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  --color-chassis: var(--chassis);
+  --color-well: var(--well);
+  --color-bay: var(--bay);
+  --color-keycap: var(--keycap);
+  --color-keycap-hover: var(--keycap-hover);
+  --color-keycap-active: var(--keycap-active);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-4: var(--ink-4);
+  --color-ink-inverse: var(--ink-inverse);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+  --color-signal: var(--signal);
+  --color-signal-ui: var(--signal-ui);
+  --color-signal-fg: var(--signal-fg);
+  --color-signal-dim: var(--signal-dim);
+  --color-signal-border: var(--signal-border);
+  --color-lock: var(--lock);
+  --color-lock-ui: var(--lock-ui);
+  --color-lock-dim: var(--lock-dim);
+  --color-lock-border: var(--lock-border);
+  --color-info: var(--info);
+  --color-fault: var(--fault);
+  --color-fault-dim: var(--fault-dim);
+}
+
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
+
+html {
+  background: var(--chassis);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--chassis);
+  color: var(--ink);
+  line-height: 1.6;
+}
+
+::selection {
+  background: var(--signal-dim);
+  color: var(--ink);
+}
+
+/*
+ * Precision floating scrollbar themed to PaneDeck obsidian / braun tokens.
+ * Note: Chrome 121+ ignores ::-webkit-scrollbar whenever standard scrollbar-width
+ * is declared on the same element. Gate Firefox-only standard props with @supports
+ * so Chromium/Safari render the transparent-track pill thumb faithfully.
+ */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) transparent;
+  }
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scroll-thumb);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  min-height: 36px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scroll-thumb-hover);
+  border-width: 1.5px;
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--scroll-thumb-active);
+  border-width: 1.5px;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.panedeck-scroll {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+/* Universal tactile cursors (Tailwind v4 Preflight resets buttons to cursor: default) */
+@layer base {
+  button:not(:disabled),
+  summary,
+  a[href],
+  label[for],
+  select:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not([aria-disabled="true"]),
+  [role="switch"]:not([aria-disabled="true"]),
+  [role="combobox"]:not([aria-disabled="true"]),
+  [role="option"]:not([aria-disabled="true"]),
+  [role="menuitem"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  input:disabled,
+  select:disabled,
+  textarea:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  [aria-busy="true"] {
+    cursor: progress;
+  }
+
+  [role="slider"] {
+    cursor: grab;
+  }
+
+  [role="slider"]:active {
+    cursor: grabbing;
+  }
+
+  button:focus-visible,
+  a[href]:focus-visible,
+  summary:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [role="button"]:focus-visible,
+  [role="switch"]:focus-visible,
+  [role="tab"]:focus-visible,
+  [role="combobox"]:focus-visible,
+  [role="slider"]:focus-visible {
+    outline: 2px solid var(--signal);
+    outline-offset: 2px;
+  }
+}
+
+.modal-surface {
+  border: 1px solid transparent;
+  box-shadow: var(--modal-shadow);
+}
+
+.popover-surface {
+  border: 1px solid transparent;
+  box-shadow: var(--popover-shadow);
+}
+
+.popover-panel {
+  transform-origin: var(--radix-select-content-transform-origin, top center);
+}
+
+@keyframes modalOverlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalOverlayOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes modalPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modalPanelOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+}
+
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes popoverOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.97);
+  }
+}
+
+@keyframes viewEnterRight {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes viewEnterLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes viewEnterUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .modal-overlay[data-state="open"] {
+    animation: modalOverlayIn 160ms var(--ease-out-expo) both;
+  }
+  .modal-overlay[data-state="closed"] {
+    animation: modalOverlayOut 120ms ease-out both;
+  }
+  .modal-panel[data-state="open"] {
+    animation: modalPanelIn 210ms var(--ease-out-expo) both;
+  }
+  .modal-panel[data-state="closed"] {
+    animation: modalPanelOut 130ms ease-out both;
+  }
+  .popover-panel[data-state="open"] {
+    animation: popoverIn 150ms var(--ease-out-expo) both;
+  }
+  .popover-panel[data-state="closed"] {
+    animation: popoverOut 110ms ease-out both;
+  }
+  .view-enter-right {
+    animation: viewEnterRight 200ms var(--ease-out-expo) both;
+  }
+  .view-enter-left {
+    animation: viewEnterLeft 200ms var(--ease-out-expo) both;
+  }
+  .view-enter-up {
+    animation: viewEnterUp 210ms var(--ease-out-expo) both;
+  }
+  .view-enter-up-delay {
+    animation: viewEnterUp 220ms var(--ease-out-expo) 55ms both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-overlay[data-state="open"],
+  .modal-panel[data-state="open"],
+  .popover-panel[data-state="open"],
+  .view-enter-right,
+  .view-enter-left,
+  .view-enter-up,
+  .view-enter-up-delay {
+    animation: modalOverlayIn 120ms ease-out both;
+  }
+}
+
+button,
+summary,
+[role="button"],
+[role="tab"],
+[role="switch"],
+[role="combobox"] {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hairline-band {
+  background: var(--well);
+  border-radius: 12px;
+}
+
+.surface-stage {
+  background: var(--bay);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--specular);
+}
+
+.tactile {
+  transition-property: background-color, border-color, color, opacity, transform;
+  transition-duration: 150ms;
+  transition-timing-function: var(--ease-out-expo);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tactile:not(:disabled):active {
+    transform: scale(0.97);
+  }
+}
+
+/* Composite-only GPU Skeleton Shimmer (zero background-position repaint) */
+@keyframes skeletonSheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.skeleton-block {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--skeleton-base);
+}
+
+.skeleton-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--skeleton-sheen) 50%,
+    transparent 100%
+  );
+  animation: skeletonSheen 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Composite-only Stage Hardware Transition Scan Beam */
+@keyframes stageBeam {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(340%);
+  }
+}
+
+.stage-scan-beam {
+  animation: stageBeam 1.1s var(--ease-in-out-expo) infinite;
+}
+
+/* Gentle FIDO2 LAN signal dash animation on Sign-in Schematic */
+@keyframes signalDash {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+
+.signal-dash-flow {
+  animation: signalDash 1.2s linear infinite;
+}
+
+/* Composite-only EQ bars for 48 kHz PCM audio indicator */
+@keyframes eqBar {
+  0%, 100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  will-change: transform;
+  animation: eqBar 1.05s ease-in-out infinite;
+}
+
+.eq-bar-2 {
+  animation-duration: 0.85s;
+  animation-delay: -0.22s;
+}
+
+.eq-bar-3 {
+  animation-duration: 1.2s;
+  animation-delay: -0.45s;
+}
+
+.eq-bar-4 {
+  animation-duration: 0.92s;
+  animation-delay: -0.68s;
+}
+
+.eq-bar-5 {
+  animation-duration: 1.12s;
+  animation-delay: -0.34s;
+}
+
+/* Opacity-only calm status pulse */
+@keyframes calmPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.status-pulse {
+  animation: calmPulse 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eq-bar,
+  .status-pulse,
+  .stage-scan-beam,
+  .signal-dash-flow,
+  .skeleton-block::after {
+    animation: none;
+  }
+
+  .skeleton-block::after {
+    display: none;
+  }
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.safe-screen {
+  padding-top: calc(20px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.safe-bottom-nav {
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  padding-left: calc(12px + env(safe-area-inset-left, 0px));
+  padding-right: calc(12px + env(safe-area-inset-right, 0px));
+}
+
+.safe-main-pad {
+  padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  padding-left: calc(16px + env(safe-area-inset-left, 0px));
+  padding-right: calc(16px + env(safe-area-inset-right, 0px));
+}
+
+.safe-modal-panel {
+  top: calc(50% + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2);
+  max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
+  max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px);
+}
+
+@media (display-mode: standalone) {
+  .safe-top {
+    padding-top: calc(16px + env(safe-area-inset-top, 0px));
+  }
+
+  .safe-screen {
+    padding-top: calc(28px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .safe-modal-panel {
+    top: calc(50% + (env(safe-area-inset-top, 0px) + 16px - env(safe-area-inset-bottom, 0px)) / 2);
+    max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 40px));
+  }
+}
+
+@media (min-width: 640px) {
+  .safe-main-pad {
+    padding-left: calc(20px + env(safe-area-inset-left, 0px));
+    padding-right: calc(20px + env(safe-area-inset-right, 0px));
+  }
+}
+
+@media (min-width: 1024px) {
+  .safe-screen {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .safe-main-pad {
+    padding-bottom: 24px;
+    padding-left: calc(32px + env(safe-area-inset-left, 0px));
+    padding-right: calc(32px + env(safe-area-inset-right, 0px));
+  }
+}
+
+@media (min-width: 1280px) {
+  .safe-main-pad {
+    padding-left: calc(40px + env(safe-area-inset-left, 0px));
+    padding-right: calc(40px + env(safe-area-inset-right, 0px));
+  }
+}

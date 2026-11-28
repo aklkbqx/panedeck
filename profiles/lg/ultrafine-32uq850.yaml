@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: lg-ultrafine-32uq850
+verified: false
+displayName: LG UltraFine 32UQ850 (32" 4K Nano IPS Black)
+vendor: LG
+edidPnp: GSM
+edidProductCodes: 0x5C01,0x5C02
+modelMatchers: 32UQ850,32UN880,LG HDR 4K
+aspectRatio: 16:9
+nativeWidth: 3840
+nativeHeight: 2160
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp: 0x62
+muteVcp: 0x8D
+pbpVcp:
+pbpOnValue:
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth:
+pbpSwapVcp:
+pbpSwapValue:
+usbBounceInputVcp:
+cmdDelayMs: 55
+wakeDelayMs: 1000
+inputs: dp|DisplayPort|0x0F,usbc|USB-C|0x1B,hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12
+notes: LG 32-inch 4K creator display with USB-C 90W PD and built-in hardware KVM switch.

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: PaneDeck.PaneDeck
+PackageVersion: 3.5.0
+PackageLocale: en-US
+Publisher: PaneDeck Contributors
+PublisherUrl: https://github.com/aklkbqx/panedeck
+PackageName: PaneDeck
+PackageUrl: https://panedeck.aklkbqx.com
+License: MIT
+LicenseUrl: https://github.com/aklkbqx/panedeck/blob/main/LICENSE
+ShortDescription: Universal open-source display, Split PBP, cross-screen KVM, and workstation console.
+Moniker: panedeck
+Tags:
+  - ddc
+  - display
+  - kvm
+  - monitor
+  - pbp
+  - tui
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: bin\panedeck.exe
+        PortableCommandAlias: panedeck
+    InstallerUrl: https://github.com/aklkbqx/panedeck/releases/download/v3.5.0/panedeck-v3.5.0-windows-x64.zip
+ManifestType: singleton
+ManifestVersion: 1.6.0

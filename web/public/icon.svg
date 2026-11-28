@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <title>PaneDeck Logo — Dark App Icon (Concept A: Split-Bezel Signal Aperture)</title>
+  <defs>
+    <linearGradient id="pd-dark-chassis" x1="64" y1="6" x2="64" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191C24"/>
+      <stop offset="100%" stop-color="#090A0C"/>
+    </linearGradient>
+    <linearGradient id="pd-dark-pane-l" x1="24" y1="36" x2="24" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191C24"/>
+      <stop offset="100%" stop-color="#12141A"/>
+    </linearGradient>
+    <linearGradient id="pd-dark-pane-r" x1="68" y1="36" x2="68" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#12141A"/>
+      <stop offset="100%" stop-color="#090A0C"/>
+    </linearGradient>
+  </defs>
+  <!-- Anodized obsidian hardware tile -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#pd-dark-chassis)"/>
+  <rect x="6.75" y="6.75" width="114.5" height="114.5" rx="27.25" stroke="#282D39" stroke-width="1.5"/>
+
+  <!-- Recessed twin display panes -->
+  <rect x="24" y="36" width="37" height="46" rx="5" fill="url(#pd-dark-pane-l)"/>
+  <rect x="67" y="36" width="37" height="46" rx="5" fill="url(#pd-dark-pane-r)"/>
+
+  <!-- Minimal precision telemetry bars inside panes -->
+  <rect x="30" y="43" width="17" height="3.5" rx="1.75" fill="#CAA278"/>
+  <rect x="30" y="69" width="21" height="2.5" rx="1.25" fill="#868B99"/>
+  <rect x="30" y="74.5" width="13" height="2" rx="1" fill="#282D39"/>
+
+  <rect x="74" y="43" width="13" height="3.5" rx="1.75" fill="#7BB395"/>
+  <rect x="74" y="69" width="19" height="2.5" rx="1.25" fill="#343B4A"/>
+  <rect x="74" y="74.5" width="11" height="2" rx="1" fill="#282D39"/>
+
+  <!-- Split-Bezel machined frame using evenodd twin-pane cutout with central signal aperture -->
+  <path fill-rule="evenodd" clip-rule="evenodd" fill="#F4F5F7" d="M27 29H101C106.523 29 111 33.477 111 39V79C111 84.523 106.523 89 101 89H27C21.477 89 17 84.523 17 79V39C17 33.477 21.477 29 27 29ZM29 36C26.239 36 24 38.239 24 41V77C24 79.761 26.239 82 29 82H56C58.761 82 61 79.761 61 77V65H67V77C67 79.761 69.239 82 72 82H99C101.761 82 104 79.761 104 77V41C104 38.239 101.761 36 99 36H72C69.239 36 67 38.239 67 41V53H61V41C61 38.239 58.761 36 56 36H29Z"/>
+
+  <!-- Signal Amber KVM/Audio bridge bar with precision optical core slit (no pareidolia dots) -->
+  <rect x="51" y="55" width="26" height="8" rx="4" fill="#CAA278"/>
+  <rect x="57" y="58" width="14" height="2" rx="1" fill="#0E1015"/>
+
+  <!-- Machined hardware deck rail + Lock Emerald LED -->
+  <rect x="38" y="97" width="40" height="5.5" rx="2.75" fill="#868B99"/>
+  <circle cx="86" cy="99.75" r="3" fill="#7BB395"/>
+</svg>

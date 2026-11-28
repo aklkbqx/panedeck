@@ -1,0 +1,7 @@
+# Example Caddyfile for PaneDeck (Tier 3 HTTPS + WebAuthn Passkeys)
+# Replace `panedeck.example.com` with your private domain or Tailscale MagicDNS name.
+panedeck.example.com {
+    reverse_proxy 127.0.0.1:3190 {
+        flush_interval -1
+    }
+}

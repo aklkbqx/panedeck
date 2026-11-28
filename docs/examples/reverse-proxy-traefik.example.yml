@@ -1,0 +1,44 @@
+# Example Traefik dynamic route for PaneDeck behind a private LAN/VPN reverse proxy.
+# Replace `panedeck.example.com`, `192.0.2.0/24`, and upstream URL with your own network values.
+http:
+  middlewares:
+    panedeck-lan:
+      ipAllowList:
+        sourceRange:
+          - "127.0.0.1/32"
+          - "192.168.0.0/16"
+          - "10.0.0.0/8"
+          - "100.64.0.0/10"
+    panedeck-ratelimit:
+      rateLimit:
+        average: 120
+        burst: 240
+    panedeck-auth-ratelimit:
+      rateLimit:
+        average: 12
+        burst: 24
+
+  routers:
+    panedeck-auth:
+      rule: "Host(`panedeck.example.com`) && PathPrefix(`/api/auth/`)"
+      entryPoints: ["websecure"]
+      service: "panedeck-svc"
+      middlewares: ["panedeck-lan", "panedeck-auth-ratelimit"]
+      tls: {}
+    panedeck:
+      rule: "Host(`panedeck.example.com`)"
+      entryPoints: ["websecure"]
+      service: "panedeck-svc"
+      middlewares: ["panedeck-lan", "panedeck-ratelimit"]
+      tls: {}
+
+  services:
+    panedeck-svc:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://127.0.0.1:3190"
+        healthCheck:
+          path: "/healthz"
+          interval: "15s"
+          timeout: "3s"

@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: gigabyte-m32u
+verified: false
+displayName: GIGABYTE M32U (32" 4K KVM)
+vendor: GIGABYTE
+edidPnp: GBT
+edidProductCodes: 0x3201,0x3202
+modelMatchers: M32U,M28U,M32Q,FI32U
+aspectRatio: 16:9
+nativeWidth: 3840
+nativeHeight: 2160
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp:
+muteVcp:
+pbpVcp: 0xE0
+pbpOnValue: 1
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth: 1920
+pbpSwapVcp:
+pbpSwapValue:
+usbBounceInputVcp:
+cmdDelayMs: 55
+wakeDelayMs: 1100
+inputs: dp|DisplayPort|0x0F,usbc|USB-C|0x1B,hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12
+notes: 4K 144Hz IPS gaming monitor with single-button hardware KVM upstream switching.

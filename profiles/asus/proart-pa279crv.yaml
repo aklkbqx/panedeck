@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: asus-proart-pa279crv
+verified: false
+displayName: ASUS ProArt PA279CRV (27" 4K Studio)
+vendor: ASUS
+edidPnp: AUS
+edidProductCodes: 0x27F9,0x27FA
+modelMatchers: PA279CRV,PA329CRV,ProArt
+aspectRatio: 16:9
+nativeWidth: 3840
+nativeHeight: 2160
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp: 0x62
+muteVcp: 0x8D
+pbpVcp:
+pbpOnValue:
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth:
+pbpSwapVcp:
+pbpSwapValue:
+usbBounceInputVcp:
+cmdDelayMs: 55
+wakeDelayMs: 1000
+inputs: dp|DisplayPort|0x0F,usbc|USB-C|0x1B,hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12
+notes: Color-calibrated ProArt USB-C PD 96W display supporting MCCS v2.2a luminance, contrast, and input switching.

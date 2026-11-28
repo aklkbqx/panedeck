@@ -1,0 +1,28 @@
+schemaVersion: 1
+license: CC0-1.0
+id: apple-studio-display
+verified: false
+displayName: Apple Studio Display / Pro Display XDR
+vendor: Apple
+edidPnp: APP
+edidProductCodes: 0xAE36,0xAE2F
+modelMatchers: Studio Display,Pro Display XDR
+aspectRatio: 16:9
+nativeWidth: 5120
+nativeHeight: 2880
+transports: usb-hid,software-gamma
+luminanceVcp:
+contrastVcp:
+speakerVcp:
+muteVcp:
+pbpVcp:
+pbpOnValue:
+pbpOffValue:
+pbpReadbackActiveMin: 1
+pbpSwapVcp:
+pbpSwapValue:
+usbBounceInputVcp:
+cmdDelayMs: 30
+wakeDelayMs: 800
+inputs: tb|Thunderbolt|0x10
+notes: Uses USB-HID VID 0x05AC PID 0x1114/0x1116/0x9243 Interface 7 Usage Page 0x82 Usage 0x10 (400..60000 nits scalar) instead of DDC/CI.

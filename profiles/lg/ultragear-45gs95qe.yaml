@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: lg-ultragear-45gs95qe
+verified: false
+displayName: LG UltraGear 45GS95QE (45" 21:9 OLED)
+vendor: LG
+edidPnp: GSM
+edidProductCodes: 0x7792,0x7793
+modelMatchers: 45GS95QE,45GR95QE,34GS95QE
+aspectRatio: 21:9
+nativeWidth: 3440
+nativeHeight: 1440
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp: 0x62
+muteVcp: 0x8D
+pbpVcp: 0xF4
+pbpOnValue: 1
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth: 1720
+pbpSwapVcp:
+pbpSwapValue:
+usbBounceInputVcp:
+cmdDelayMs: 65
+wakeDelayMs: 1300
+inputs: dp|DisplayPort|0x0F,hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12
+notes: 240 Hz 800R OLED ultrawide gaming monitor; PBP can be triggered via OSD or verified vendor VCP.

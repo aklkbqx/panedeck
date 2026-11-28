@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: msi-mpg-321urx-oled
+verified: false
+displayName: MSI MPG 321URX QD-OLED (32" 4K 240Hz)
+vendor: MSI
+edidPnp: MSI
+edidProductCodes: 0x3DC2,0x3DC3
+modelMatchers: MPG 321URX,MAG 321UPX,MSI3DC2
+aspectRatio: 16:9
+nativeWidth: 3840
+nativeHeight: 2160
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp:
+muteVcp:
+pbpVcp: 0xE5
+pbpOnValue: 1
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth: 1920
+pbpSwapVcp:
+pbpSwapValue:
+usbBounceInputVcp:
+cmdDelayMs: 60
+wakeDelayMs: 1200
+inputs: dp|DisplayPort|0x0F,usbc|USB-C|0x1B,hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12
+notes: 4K 240Hz QD-OLED gaming display with integrated USB KVM hub and PBP support.

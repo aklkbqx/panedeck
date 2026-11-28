@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: dell-u3425we
+verified: false
+displayName: Dell UltraSharp U3425WE (34" 21:9 WQHD)
+vendor: Dell
+edidPnp: DEL
+edidProductCodes: 0x4298,0x4299
+modelMatchers: U3425WE,U3423WE,DEL U3425WE
+aspectRatio: 21:9
+nativeWidth: 3440
+nativeHeight: 1440
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp:
+muteVcp:
+pbpVcp: 0xE9
+pbpOnValue: 36
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth: 1720
+pbpSwapVcp: 0xE5
+pbpSwapValue: 1
+usbBounceInputVcp:
+cmdDelayMs: 50
+wakeDelayMs: 1100
+inputs: dp|DisplayPort|0x0F,tb4|Thunderbolt 4|0x1B,hdmi1|HDMI|0x11
+notes: 120 Hz IPS Black curved ultrawide with Thunderbolt 4 KVM hub.

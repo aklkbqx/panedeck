@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: dell-u2723qe
+verified: false
+displayName: Dell UltraSharp U2723QE (27" 4K USB-C Hub)
+vendor: Dell
+edidPnp: DEL
+edidProductCodes: 0x426A,0x426B
+modelMatchers: U2723QE,U3223QE,DEL U2723QE
+aspectRatio: 16:9
+nativeWidth: 3840
+nativeHeight: 2160
+transports: ddc-native,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp:
+muteVcp:
+pbpVcp: 0xE9
+pbpOnValue: 36
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth: 1920
+pbpSwapVcp: 0xE5
+pbpSwapValue: 1
+usbBounceInputVcp:
+cmdDelayMs: 50
+wakeDelayMs: 1000
+inputs: dp|DisplayPort|0x0F,usbc|USB-C|0x1B,hdmi1|HDMI|0x11
+notes: 4K IPS Black USB-C Hub monitor supporting hardware DDC/CI luminance, contrast, input switching, and PBP.

@@ -1,0 +1,28 @@
+schemaVersion: 1
+license: CC0-1.0
+id: lg-oled-c4-webos
+verified: false
+displayName: LG OLED C2/C3/C4 (42"–48" webOS LAN)
+vendor: LG
+edidPnp: GSM
+edidProductCodes: 0x5B09,0x5C34
+modelMatchers: LG TV,OLED42C,OLED48C
+aspectRatio: 16:9
+nativeWidth: 3840
+nativeHeight: 2160
+transports: lan-webos,hdmi-cec,software-gamma
+luminanceVcp:
+contrastVcp:
+speakerVcp:
+muteVcp:
+pbpVcp:
+pbpOnValue:
+pbpOffValue:
+pbpReadbackActiveMin: 1
+pbpSwapVcp:
+pbpSwapValue:
+usbBounceInputVcp:
+cmdDelayMs: 100
+wakeDelayMs: 2500
+inputs: hdmi1|HDMI 1|0x11,hdmi2|HDMI 2|0x12,hdmi3|HDMI 3|0x13,hdmi4|HDMI 4|0x14
+notes: LG OLED TVs omit DDC/CI. Controlled over local LAN via webOS SSAP WebSocket (port 3000/3001) + Wake-on-LAN.

@@ -1,0 +1,989 @@
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createApp } from "../src/app";
+import { createAudioController, type AudioController } from "../src/audio";
+import {
+  defaultAudioConfig,
+  defaultSplitConfig,
+  type AudioShareConfig,
+  type SplitModeConfig,
+} from "../src/config";
+import { createKvmController, createPbpWatcher, parseNetstatTcp, parseNetstatUdp, renderDeskflowLayout, renderDeskflowSettings } from "../src/kvm";
+import { makeDisplay, makeMockAudio, makeMockKvm, tempCfg } from "./helpers";
+
+describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
+  it("renders Deskflow v1.27 configs, auto-mirrors ghost extended displays, and manages PBP transitions", async () => {
+    const split: SplitModeConfig = {
+      ...defaultSplitConfig(),
+      macScreenName: "primary-host",
+      windowsScreenName: "peer-host",
+    };
+    expect(split.pbpOnVcp).toBe("0xA5");
+    expect(split.pbpOnValue).toBe(512);
+    expect(split.pbpOffVcp).toBe("0xA5");
+    expect(split.pbpOffValue).toBe(0);
+
+    const layoutLeft = renderDeskflowLayout(split);
+    expect(layoutLeft).toContain("right = peer-host");
+    expect(layoutLeft).toContain("left = primary-host");
+
+    const settingsSwap = renderDeskflowSettings({ ...split, swapCmdCtrlOnWindows: true });
+    expect(settingsSwap).toContain("modifierSuper=ctrl");
+    expect(settingsSwap).toContain("modifierCtrl=super");
+
+    let mirrorCalls = 0;
+    let currentDisplay = makeDisplay({
+      pixelWidth: 2560,
+      resolution: "2560 × 1440",
+      pbpDetected: true,
+      mirrored: false,
+      ghostExtendedRisk: true,
+    });
+    // Start with Deskflow running -> default split policy stops Deskflow on PBP entry,
+    // while allowing manual ON without watcher fighting it!
+    const mockKvm = makeMockKvm(true);
+    const mockAudio = makeMockAudio(false);
+    const audioCfg = defaultAudioConfig();
+    const watcher = createPbpWatcher({
+      getSplitConfig: () => split,
+      getAudioConfig: () => audioCfg,
+      inspectDisplay: async () => currentDisplay,
+      kvm: mockKvm.controller,
+      audio: mockAudio.controller,
+      autoMirror: async () => {
+        mirrorCalls++;
+      },
+    });
+
+    await watcher.tick();
+    expect(mirrorCalls).toBe(1);
+    expect(split.autoStartDeskflowOnSplit).toBe(false);
+    expect(mockKvm.events).toEqual(["stop"]);
+    expect(mockAudio.events).toEqual(["audio:start"]);
+
+    // User manually turns Deskflow ON in Split -> watcher respects manual ON and never stops it
+    await mockKvm.controller.start(split, { manual: true });
+    await mockAudio.controller.stop(audioCfg, { manual: true });
+    await watcher.tick();
+    expect(mockKvm.events).toEqual(["stop", "start:mac-left:manual"]);
+    expect(mockAudio.events).toEqual(["audio:start", "audio:stop:manual"]);
+
+    currentDisplay = makeDisplay({ pixelWidth: 5120, resolution: "5120 × 1440", pbpDetected: false });
+    await watcher.tick();
+    expect(mockKvm.controller.getManualOverride()).toBeNull();
+    expect(mockAudio.controller.getManualOverride()).toBeNull();
+  });
+
+  it("exposes /api/audio/start, /api/audio/stop, and /api/workflow/stop-all with true OFF state", async () => {
+    const cfg = tempCfg();
+    const mockKvm = makeMockKvm(true);
+    const mockAudio = makeMockAudio(false);
+    const app = createApp({
+      ddc: { run: async () => ({ ok: true }) },
+      kvm: mockKvm.controller,
+      audio: mockAudio.controller,
+      authDisabled: true,
+      configPath: cfg,
+      displayInspector: async () => makeDisplay(),
+      usbInspector: async () => ({
+        hubAttachedToMac: true,
+        webcamDetected: true,
+        monitorLanDetected: true,
+        peripherals: [],
+      }),
+    });
+
+    const startRes = await app.handle(
+      new Request("http://localhost/api/audio/start", { method: "POST" })
+    );
+    expect(startRes.status).toBe(200);
+    const startJson = (await startRes.json()) as { ok: boolean; active: boolean; state: string };
+    expect(startJson.ok).toBe(true);
+    expect(startJson.active).toBe(true);
+    expect(startJson.state).toBe("streaming");
+
+    const stopAllRes = await app.handle(
+      new Request("http://localhost/api/workflow/stop-all", { method: "POST" })
+    );
+    expect(stopAllRes.status).toBe(200);
+    const stopAllJson = (await stopAllRes.json()) as {
+      ok: boolean;
+      kvm: { serverRunning: boolean; manualOverride: string | null };
+      audio: { active: boolean; state: string; manualOverride: string | null };
+    };
+    expect(stopAllJson.ok).toBe(true);
+    expect(stopAllJson.kvm.serverRunning).toBe(false);
+    expect(stopAllJson.kvm.manualOverride).toBe("off");
+    expect(stopAllJson.audio.active).toBe(false);
+    expect(stopAllJson.audio.state).toBe("stopped");
+    expect(stopAllJson.audio.manualOverride).toBe("off");
+
+    rmSync(cfg, { force: true });
+  });
+
+  it("skips redundant SSH/kickstart on already-active Audio & KVM bridges during automatic switches, while preserving manual/config-change/restart behavior", async () => {
+    const audioCmds: string[][] = [];
+    const peerIp = "192.0.2.50";
+    const audioCfg: AudioShareConfig = {
+      ...defaultAudioConfig(),
+      windowsHost: peerIp,
+    };
+    const audioCtrl = createAudioController({
+      exists: () => true,
+      probeHost: async () => true,
+      sleepMs: async () => {},
+      exec: async (cmd) => {
+        audioCmds.push(cmd);
+        if (cmd[0] === "netstat" && cmd[3] === "tcp") {
+          return {
+            code: 0,
+            stdout: `tcp4 0 0 *.${audioCfg.serverPort} *.* LISTEN\ntcp4 0 0 192.0.2.1.${audioCfg.serverPort} ${peerIp}.50123 ESTABLISHED`,
+            stderr: "",
+          };
+        }
+        if (cmd[0] === "netstat" && cmd[3] === "udp") {
+          return {
+            code: 0,
+            stdout: `udp4 0 0 *.${audioCfg.macUdpPort} *.*`,
+            stderr: "",
+          };
+        }
+        if (cmd[0] === "pgrep") {
+          return { code: 0, stdout: "101", stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+
+    // Non-manual audio start while already streaming must skip SSH & launchctl
+    const autoAudio = await audioCtrl.start(audioCfg);
+    expect(autoAudio).toEqual({
+      ok: true,
+      active: true,
+      state: "streaming",
+      direction: "win-to-mac",
+      windowsSynced: true,
+      windowsVia: "none",
+    });
+    expect(audioCmds.some((c) => c[0] === "ssh")).toBe(false);
+    expect(audioCmds.some((c) => c[0] === "launchctl")).toBe(false);
+
+    // Manual audio start must still run SSH sync when requested explicitly
+    audioCmds.length = 0;
+    const manualAudio = await audioCtrl.start(audioCfg, { manual: true });
+    expect(manualAudio.ok).toBe(true);
+    expect(audioCmds.some((c) => c[0] === "ssh")).toBe(true);
+
+    // KVM controller fast-path + config change + explicit restart
+    const kvmDir = join(
+      tmpdir(),
+      `panedeck-kvm-fast-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    );
+    mkdirSync(kvmDir, { recursive: true });
+    const kvmPaths = {
+      dir: kvmDir,
+      settingsFile: join(kvmDir, "Deskflow.conf"),
+      layoutFile: join(kvmDir, "deskflow-server.conf"),
+      plistPath: join(kvmDir, "org.deskflow.server.plist"),
+    };
+    const splitCfg: SplitModeConfig = {
+      ...defaultSplitConfig(),
+      windowsHost: peerIp,
+      macScreenName: "primary-host",
+      windowsScreenName: "peer-host",
+    };
+    const kvmCmds: string[][] = [];
+    const kvmCtrl = createKvmController({
+      paths: kvmPaths,
+      binPath: "/fake/deskflow-core",
+      exists: () => true,
+      probeHost: async () => true,
+      sleepMs: async () => {},
+      exec: async (cmd) => {
+        kvmCmds.push(cmd);
+        if (cmd[0] === "netstat" && cmd[3] === "tcp") {
+          return {
+            code: 0,
+            stdout: `tcp4 0 0 *.${splitCfg.deskflowPort} *.* LISTEN\ntcp4 0 0 192.0.2.1.${splitCfg.deskflowPort} ${peerIp}.51234 ESTABLISHED`,
+            stderr: "",
+          };
+        }
+        if (cmd[0] === "launchctl" && cmd[1] === "print") {
+          return { code: 0, stdout: "state = running", stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+
+    // Seed configs so first automatic start sees unchanged config + already-connected client
+    await kvmCtrl.writeConfigs(splitCfg);
+    await kvmCtrl.restart(splitCfg); // clears pendingConfigReload
+    kvmCmds.length = 0;
+
+    // Automatic start with unchanged config & connected client skips kickstart + SSH
+    const fastKvm = await kvmCtrl.start(splitCfg);
+    expect(fastKvm).toEqual({
+      ok: true,
+      running: true,
+      windowsSynced: true,
+      windowsClientConnected: true,
+      windowsVia: "none",
+    });
+    expect(kvmCmds.some((c) => c[0] === "launchctl" && c[1] === "kickstart")).toBe(false);
+    expect(kvmCmds.some((c) => c[0] === "ssh")).toBe(false);
+
+    // Config change (layout swapped) forces kickstart even on non-manual start
+    kvmCmds.length = 0;
+    const changedKvm = await kvmCtrl.start({ ...splitCfg, layout: "mac-right" });
+    expect(changedKvm.ok).toBe(true);
+    expect(kvmCmds.some((c) => c[0] === "launchctl" && c[1] === "kickstart")).toBe(true);
+
+    // Explicit restart forces kickstart even if writeConfigs was already called immediately prior
+    await kvmCtrl.writeConfigs({ ...splitCfg, layout: "mac-right" });
+    kvmCmds.length = 0;
+    const restartedKvm = await kvmCtrl.restart({ ...splitCfg, layout: "mac-right" });
+    expect(restartedKvm.ok).toBe(true);
+    expect(kvmCmds.some((c) => c[0] === "launchctl" && c[1] === "kickstart")).toBe(true);
+
+    // Peer IP matching must not falsely match IP prefixes (192.0.2.5 vs 192.0.2.50) or local host IP
+    const prefixAudioCtrl = createAudioController({
+      exists: () => true,
+      probeHost: async () => false,
+      sleepMs: async () => {},
+      exec: async (cmd) => {
+        if (cmd[0] === "netstat" && cmd[3] === "tcp") {
+          return {
+            code: 0,
+            stdout: "tcp4 0 0 *.10999 *.* LISTEN\ntcp4 0 0 192.0.2.5.10999 192.0.2.50.50123 ESTABLISHED",
+            stderr: "",
+          };
+        }
+        if (cmd[0] === "netstat" && cmd[3] === "udp") {
+          return { code: 0, stdout: "udp4 0 0 *.10997 *.*", stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const prefixAudioSt = await prefixAudioCtrl.getStatus({ ...audioCfg, windowsHost: "192.0.2.5" });
+    expect(prefixAudioSt.windowsPeerConnected).toBe(false);
+
+    const prefixKvmCtrl = createKvmController({
+      paths: kvmPaths,
+      binPath: "/fake/deskflow-core",
+      exists: () => true,
+      probeHost: async () => false,
+      sleepMs: async () => {},
+      exec: async (cmd) => {
+        if (cmd[0] === "netstat" && cmd[3] === "tcp") {
+          return {
+            code: 0,
+            stdout: "tcp4 0 0 *.24800 *.* LISTEN\ntcp4 0 0 192.0.2.5.24800 192.0.2.50.51234 ESTABLISHED",
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const prefixKvmSt = await prefixKvmCtrl.getStatus({ ...splitCfg, windowsHost: "192.0.2.5" });
+    expect(prefixKvmSt.windowsClientConnected).toBe(false);
+
+    rmSync(kvmDir, { recursive: true, force: true });
+  });
+
+  it("aborts stale in-flight PbpWatcher ticks across mode transitions and returns fast 502 on silent DDC safe-snapshot", async () => {
+    const cfg = tempCfg();
+    let pbpActive = false;
+    let hpdSettled = true;
+    const mockKvm = makeMockKvm(true);
+    const mockAudio = makeMockAudio(true);
+
+    // Pause watcher mid-tick right after inspectDisplay() returned 5120 fullscreen
+    let releaseProbe!: () => void;
+    let probeStarted!: () => void;
+    const probeStartedP = new Promise<void>((r) => {
+      probeStarted = r;
+    });
+    const probeGate = new Promise<void>((r) => {
+      releaseProbe = r;
+    });
+    let pauseFirstProbe = true;
+    const origProbe = mockKvm.controller.probeWindows.bind(mockKvm.controller);
+    mockKvm.controller.probeWindows = async (split) => {
+      if (pauseFirstProbe) {
+        pauseFirstProbe = false;
+        probeStarted();
+        await probeGate;
+      }
+      return origProbe(split);
+    };
+
+    const watcher = createPbpWatcher({
+      getSplitConfig: () => defaultSplitConfig(),
+      getAudioConfig: () => defaultAudioConfig(),
+      inspectDisplay: async () =>
+        makeDisplay(
+          pbpActive && hpdSettled
+            ? { pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true }
+            : {}
+        ),
+      kvm: mockKvm.controller,
+      audio: mockAudio.controller,
+    });
+
+    const ddcCalls: string[][] = [];
+    const app = createApp({
+      ddc: {
+        run: async (args) => {
+          ddcCalls.push(args);
+          if (args[0] === "safe-snapshot") {
+            return { ok: false, error: "No responsive external DDC endpoint available" };
+          }
+          if (args[0] === "set" && args[1] === "0xA5" && args[2] === "512") {
+            pbpActive = true;
+            hpdSettled = false;
+            return { ok: true };
+          }
+          if (args[0] === "get" && args[1] === "0x60") return { ok: true, current: 15 };
+          return { ok: true };
+        },
+      },
+      kvm: mockKvm.controller,
+      audio: mockAudio.controller,
+      authDisabled: true,
+      configPath: cfg,
+      sleepMs: async () => {
+        // Attempt a watcher tick during pre-HPD window (display still 5120!)
+        await watcher.tick();
+        hpdSettled = true;
+      },
+      onModeTransitionStart: () => watcher.beginModeTransition(),
+      onModeTransition: (mode) => watcher.syncObservedPbp(mode === "split"),
+      onModeTransitionEnd: (mode, ok) => watcher.endModeTransition(ok ? mode === "split" : undefined),
+      displayInspector: async () =>
+        makeDisplay(
+          pbpActive && hpdSettled
+            ? { pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true }
+            : {}
+        ),
+      usbInspector: async () => ({
+        hubAttachedToMac: true,
+        webcamDetected: true,
+        monitorLanDetected: true,
+        peripherals: [],
+      }),
+    });
+
+    // 1. Start a watcher tick while display is 5120, wait until it's mid-flight
+    const staleTickP = watcher.tick();
+    await probeStartedP;
+    mockKvm.events.length = 0;
+    mockAudio.events.length = 0;
+
+    // 2. While stale tick is mid-flight, API enters Split (begin -> sync -> pre-HPD tick -> end)
+    const splitRes = await app.handle(
+      new Request("http://localhost/api/mode/split?sync=1", { method: "POST" })
+    );
+    expect(splitRes.status).toBe(200);
+
+    // 3. Release stale pre-transition tick -> MUST abort without stopping audio or clobbering lastPbp!
+    releaseProbe();
+    await staleTickP;
+    expect(mockAudio.events).not.toContain("audio:stop");
+
+    // 4. Turn Deskflow ON manually -> subsequent tick must keep it ON (proving lastPbp was not clobbered to false)
+    mockKvm.events.length = 0;
+    await app.handle(new Request("http://localhost/api/kvm/start", { method: "POST" }));
+    await watcher.tick();
+    expect(mockKvm.events).toEqual(["start:mac-left:manual"]);
+
+    // 5. POST /api/inspector/snapshot on silent DDC must fail fast with 502 and ZERO fallback `get` calls
+    ddcCalls.length = 0;
+    const snapErrRes = await app.handle(
+      new Request("http://localhost/api/inspector/snapshot", { method: "POST" })
+    );
+    expect(snapErrRes.status).toBe(502);
+    expect(ddcCalls).toEqual([["safe-snapshot"]]);
+
+    rmSync(cfg, { force: true });
+  });
+
+  it("notifies onModeTransition before bridge orchestration so mid-flight PbpWatcher ticks cannot run duplicate bridge actions", async () => {
+    const cfg = tempCfg();
+    let pbpActive = false;
+    let usbOnMac = true;
+    const mockKvm = makeMockKvm(true);
+    const mockAudio = makeMockAudio(false);
+
+    let watcherRef: ReturnType<typeof createPbpWatcher> | null = null;
+    let tickedMidSplit = false;
+    let tickedMidWin = false;
+
+    const origKvmStop = mockKvm.controller.stop.bind(mockKvm.controller);
+    mockKvm.controller.stop = async (split, opts) => {
+      if (pbpActive && !tickedMidSplit && watcherRef) {
+        tickedMidSplit = true;
+        // Simulate PbpWatcher ticking right in the middle of Split bridge orchestration!
+        await watcherRef.tick();
+      }
+      return origKvmStop(split, opts);
+    };
+
+    const origAudioStart = mockAudio.controller.start.bind(mockAudio.controller);
+    mockAudio.controller.start = async (audioCfg, opts) => {
+      if (!pbpActive && !tickedMidWin && watcherRef) {
+        tickedMidWin = true;
+        // Simulate PbpWatcher ticking mid-flight during Split -> Windows transition!
+        await watcherRef.tick();
+      }
+      return origAudioStart(audioCfg, opts);
+    };
+
+    const app = createApp({
+      ddc: {
+        run: async (args) => {
+          if (args[0] === "set" && args[1] === "0xA5" && args[2] === "512") pbpActive = true;
+          if (args[0] === "set" && args[1] === "0xA5" && args[2] === "0") pbpActive = false;
+          if (args[0] === "set" && args[1] === "0x60" && args[2] === "17") usbOnMac = false;
+          if (args[0] === "get" && args[1] === "0x60") return { ok: true, current: 15 };
+          if (args[0] === "get" && args[1] === "0xA5")
+            return { ok: true, current: pbpActive ? 256 : 0 };
+          return { ok: true };
+        },
+      },
+      kvm: mockKvm.controller,
+      audio: mockAudio.controller,
+      authDisabled: true,
+      configPath: cfg,
+      sleepMs: async () => {},
+      onModeTransition: (mode) => watcherRef?.syncObservedPbp(mode === "split"),
+      displayInspector: async () =>
+        makeDisplay(
+          pbpActive ? { pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true } : {}
+        ),
+      usbInspector: async () => ({
+        hubAttachedToMac: usbOnMac,
+        webcamDetected: usbOnMac,
+        monitorLanDetected: usbOnMac,
+        peripherals: [],
+      }),
+    });
+
+    watcherRef = createPbpWatcher({
+      getSplitConfig: () => defaultSplitConfig(),
+      getAudioConfig: () => defaultAudioConfig(),
+      inspectDisplay: async () =>
+        makeDisplay(
+          pbpActive ? { pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true } : {}
+        ),
+      kvm: mockKvm.controller,
+      audio: mockAudio.controller,
+    });
+
+    // Establish initial fullscreen observation (lastPbp = false)
+    await watcherRef.tick();
+    mockKvm.events.length = 0;
+    mockAudio.events.length = 0;
+
+    // 1. Enter Split PBP -> mid-flight watcher.tick() MUST NOT cause duplicate kvm.stop or audio.start
+    const splitRes = await app.handle(
+      new Request("http://localhost/api/mode/split?sync=1", { method: "POST" })
+    );
+    expect(splitRes.status).toBe(200);
+    expect(tickedMidSplit).toBe(true);
+    expect(mockKvm.events).toEqual(["stop"]);
+    expect(mockAudio.events).toEqual(["audio:start"]);
+
+    // 2. Exit Split PBP -> Windows (audioOnWindowsMode=true) -> mid-flight watcher.tick() MUST NOT stop audio!
+    mockKvm.events.length = 0;
+    mockAudio.events.length = 0;
+    const winRes = await app.handle(
+      new Request("http://localhost/api/mode/windows?sync=1", { method: "POST" })
+    );
+    expect(winRes.status).toBe(200);
+    expect(tickedMidWin).toBe(true);
+    expect(mockAudio.events).toEqual(["audio:start"]);
+    expect(mockAudio.events).not.toContain("audio:stop");
+
+    rmSync(cfg, { force: true });
+  });
+
+  it("auto-flips 48 kHz audio to mac-to-win when USB audio DAC moves off Mac, switches Mac output to BlackHole 2ch, restores output on stop, and guards missing loopback", async () => {
+    const peerIp = "192.0.2.65";
+    const peerRelay = {
+      enabled: true,
+      windowsUrl: `http://${peerIp}:3850`,
+      token: "relay-secret-bidir-test",
+    };
+    const audioCfg: AudioShareConfig = {
+      ...defaultAudioConfig(),
+      windowsHost: peerIp,
+      outputDevice: "Studio USB Audio DAC",
+      macLoopbackDevice: "BlackHole 2ch",
+    };
+
+    const relayPayloads: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const u = new URL(String(input));
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      relayPayloads.push({ path: u.pathname, body });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const writtenFiles = new Map<string, string>();
+    const outputSwitches: string[] = [];
+    let currentMacDefault = "Built-in Speakers";
+    let loopbackPresent = true;
+    let audioRunning = false;
+
+    const audioCtrl = createAudioController({
+      exists: () => true,
+      probeHost: async () => true,
+      sleepMs: async () => {},
+      fetchImpl: fakeFetch,
+      inspectMacAudio: async () => ({
+        defaultOutput: currentMacDefault,
+        outputs: loopbackPresent
+          ? ["PHL 499P9", "Built-in Speakers", "BlackHole 2ch"]
+          : ["PHL 499P9", "Built-in Speakers"],
+        inputs: loopbackPresent ? ["BlackHole 2ch"] : [],
+      }),
+      setMacOutput: async (dev) => {
+        const prev = currentMacDefault;
+        outputSwitches.push(dev);
+        currentMacDefault = dev;
+        return { ok: true, previous: prev, selected: dev };
+      },
+      writeTextFile: (p, content) => {
+        writtenFiles.set(p, content);
+      },
+      readTextFile: (p) => writtenFiles.get(p) ?? null,
+      exec: async (cmd) => {
+        if (cmd[0] === "launchctl" && (cmd[1] === "bootstrap" || cmd[1] === "kickstart")) {
+          audioRunning = true;
+        }
+        if (cmd[0] === "launchctl" && (cmd[1] === "kill" || cmd[1] === "bootout")) {
+          audioRunning = false;
+        }
+        if (cmd[0] === "netstat" && cmd[3] === "tcp") {
+          return {
+            code: 0,
+            stdout: audioRunning
+              ? `tcp4 0 0 *.${audioCfg.serverPort} *.* LISTEN\ntcp4 0 0 192.0.2.1.${audioCfg.serverPort} ${peerIp}.50123 ESTABLISHED`
+              : "Active Internet connections",
+            stderr: "",
+          };
+        }
+        if (cmd[0] === "netstat" && cmd[3] === "udp") {
+          return {
+            code: 0,
+            stdout: audioRunning ? `udp4 0 0 *.${audioCfg.macUdpPort} *.*` : "Active Internet connections",
+            stderr: "",
+          };
+        }
+        if (cmd[0] === "pgrep") {
+          return { code: audioRunning ? 0 : 1, stdout: audioRunning ? "101" : "", stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+
+    // 1. USB DAC is NOT on Mac -> auto direction selects mac-to-win, routes Mac to BlackHole 2ch, Windows to receiver
+    const startRes = await audioCtrl.start(audioCfg, { direction: "auto", peerRelay });
+    expect(startRes.ok).toBe(true);
+    expect(startRes.direction).toBe("mac-to-win");
+    expect(startRes.windowsVia).toBe("windows-relay");
+    expect(outputSwitches).toEqual(["BlackHole 2ch"]);
+    expect([...writtenFiles.values()].some((v) => v.includes('audioInputDeviceName="BlackHole 2ch"'))).toBe(true);
+    expect([...writtenFiles.values()].some((v) => v.trim() === "sender")).toBe(true);
+    expect(relayPayloads.at(-1)).toEqual({
+      path: "/audio/start",
+      body: {
+        force: true,
+        direction: "mac-to-win",
+        targetDevice: "Studio USB Audio DAC",
+      },
+    });
+
+    // 2. Stop restores Mac output away from BlackHole 2ch back to Built-in Speakers and stops Windows receiver
+    const stopRes = await audioCtrl.stop(audioCfg, { peerRelay });
+    expect(stopRes.ok).toBe(true);
+    expect(currentMacDefault).toBe("Built-in Speakers");
+    expect(relayPayloads.at(-1)?.path).toBe("/audio/stop");
+
+    // 3. When BlackHole 2ch is NOT installed, fails gracefully with mac_loopback_missing and restores Windows output
+    loopbackPresent = false;
+    relayPayloads.length = 0;
+    const missingRes = await audioCtrl.start(audioCfg, { direction: "auto", peerRelay });
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.direction).toBe("mac-to-win");
+    expect(missingRes.error).toBe("mac_loopback_missing");
+    expect(relayPayloads.at(-1)?.path).toBe("/audio/stop");
+  });
+
+  it("parses netstat TCP/UDP accurately, forces KVM Peer reconnect, kills zombie audio processes, and bounces same-input USB routes", async () => {
+    // 1. netstat IPv4/IPv6/mapped-IPv4 parsing with strict IP and port boundaries
+    const tcpOut = [
+      "Active Internet connections (including servers)",
+      "tcp46 0 0 *.24800 *.* LISTEN",
+      "tcp4 0 0 *.248001 *.* LISTEN",
+      "tcp6 0 0 ::ffff:192.0.2.1.24800 ::ffff:192.0.2.50.51234 ESTABLISHED",
+      "tcp4 0 0 192.0.2.1.10999 192.0.2.5.50123 ESTABLISHED",
+    ].join("\n");
+    expect(parseNetstatTcp(tcpOut, 24800, "192.0.2.5")).toEqual({
+      listening: true,
+      peerEstablished: false,
+    });
+    expect(parseNetstatTcp(tcpOut, 24800, "192.0.2.50")).toEqual({
+      listening: true,
+      peerEstablished: true,
+    });
+    expect(parseNetstatTcp("tcp4 0 0 *.248001 *.* LISTEN", 24800, "")).toEqual({
+      listening: false,
+      peerEstablished: false,
+    });
+    expect(parseNetstatUdp("udp4 0 0 *.10997 *.*\nudp6 0 0 *.109970 *.*", 10997)).toBe(true);
+    expect(parseNetstatUdp("udp4 0 0 *.109970 *.*", 10997)).toBe(false);
+
+    // 2. kvm.start() sends force=true when peer isn't connected yet; kvm.stop() still stops peer Relay on fast path
+    const peerIp = "192.0.2.77";
+    const peerRelay = { enabled: true, windowsUrl: `http://${peerIp}:3850`, token: "tok" };
+    const kvmDir = join(
+      tmpdir(),
+      `panedeck-kvm-force-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    );
+    mkdirSync(kvmDir, { recursive: true });
+    const kvmPaths = {
+      dir: kvmDir,
+      settingsFile: join(kvmDir, "Deskflow.conf"),
+      layoutFile: join(kvmDir, "deskflow-server.conf"),
+      plistPath: join(kvmDir, "org.deskflow.server.plist"),
+    };
+    const splitCfg: SplitModeConfig = {
+      ...defaultSplitConfig(),
+      windowsHost: peerIp,
+      macScreenName: "primary-host",
+      windowsScreenName: "peer-host",
+    };
+    const kvmRelayCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let kvmServerRunning = false;
+    let kvmClientConnected = false;
+    const kvmCtrl = createKvmController({
+      paths: kvmPaths,
+      binPath: "/fake/deskflow-core",
+      exists: () => true,
+      probeHost: async () => true,
+      sleepMs: async () => {},
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const path = new URL(String(url)).pathname;
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        kvmRelayCalls.push({ path, body });
+        if (path === "/kvm/start") kvmClientConnected = true;
+        if (path === "/kvm/stop") kvmClientConnected = false;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch,
+      exec: async (cmd) => {
+        if (cmd[0] === "launchctl" && (cmd[1] === "bootstrap" || cmd[1] === "kickstart")) {
+          kvmServerRunning = true;
+        }
+        if (cmd[0] === "launchctl" && cmd[1] === "bootout") {
+          kvmServerRunning = false;
+        }
+        if (cmd[0] === "launchctl" && cmd[1] === "print") {
+          return { code: kvmServerRunning ? 0 : 1, stdout: kvmServerRunning ? "state = running" : "", stderr: "" };
+        }
+        if (cmd[0] === "netstat" && cmd[3] === "tcp") {
+          const lines = ["Active Internet connections"];
+          if (kvmServerRunning) lines.push(`tcp4 0 0 *.${splitCfg.deskflowPort} *.* LISTEN`);
+          if (kvmServerRunning && kvmClientConnected) {
+            lines.push(`tcp4 0 0 192.0.2.1.${splitCfg.deskflowPort} ${peerIp}.51234 ESTABLISHED`);
+          }
+          return { code: 0, stdout: lines.join("\n"), stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const kStartRes = await kvmCtrl.start(splitCfg, { peerRelay });
+    expect(kStartRes.ok).toBe(true);
+    expect(kStartRes.windowsClientConnected).toBe(true);
+    expect(kvmRelayCalls.at(-1)).toEqual({ path: "/kvm/start", body: { force: true } });
+
+    // Local process exited, peer Relay is still enabled -> non-manual stop still sends /kvm/stop HTTP
+    kvmServerRunning = false;
+    kvmRelayCalls.length = 0;
+    const kFastStopWithRelay = await kvmCtrl.stop(splitCfg, { peerRelay });
+    expect(kFastStopWithRelay.ok).toBe(true);
+    expect(kFastStopWithRelay.skippedAlreadyStopped).toBe(true);
+    expect(kFastStopWithRelay.windowsSynced).toBe(true);
+    expect(kvmRelayCalls.map((c) => c.path)).toEqual(["/kvm/stop"]);
+
+    // Without Peer Relay, non-manual stop stays zero-side-effect fast path
+    kvmRelayCalls.length = 0;
+    const kFastStopNoRelay = await kvmCtrl.stop(splitCfg);
+    expect(kFastStopNoRelay.skippedAlreadyStopped).toBe(true);
+    expect(kFastStopNoRelay.windowsSynced).toBe(false);
+
+    // 3. audio.stop() catches & kills zombie SonoBus (unbound UDP, pgrep alive) and cleans Windows Relay on fast path
+    const audioRelayCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const audioExecCalls: string[][] = [];
+    let zombieSonoBusAlive = true;
+    const audioCfg: AudioShareConfig = {
+      ...defaultAudioConfig(),
+      windowsHost: peerIp,
+    };
+    const audioCtrl = createAudioController({
+      exists: () => true,
+      probeHost: async () => true,
+      sleepMs: async () => {},
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const path = new URL(String(url)).pathname;
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        audioRelayCalls.push({ path, body });
+        return new Response(JSON.stringify({ ok: true, restoredMonitor: true }), { status: 200 });
+      }) as typeof fetch,
+      exec: async (cmd) => {
+        audioExecCalls.push(cmd);
+        if (cmd[0] === "netstat") return { code: 0, stdout: "Active Internet connections", stderr: "" };
+        if (cmd[0] === "pgrep" && String(cmd[2]).includes("SonoBus")) {
+          return { code: zombieSonoBusAlive ? 0 : 1, stdout: zombieSonoBusAlive ? "30002" : "", stderr: "" };
+        }
+        if (cmd[0] === "pgrep") return { code: 1, stdout: "", stderr: "" };
+        if (cmd[0] === "pkill" && String(cmd[3]).includes("SonoBus")) {
+          zombieSonoBusAlive = false;
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const zombieStopRes = await audioCtrl.stop(audioCfg, { peerRelay });
+    expect(zombieStopRes.ok).toBe(true);
+    expect(zombieSonoBusAlive).toBe(false);
+    expect(audioExecCalls.some((c) => c[0] === "pkill" && c[3]?.includes("SonoBus"))).toBe(true);
+    expect(audioRelayCalls.map((c) => c.path)).toEqual(["/audio/stop"]);
+
+    // Local processes now completely gone -> non-manual audio.stop STILL stops Windows Relay fast
+    audioRelayCalls.length = 0;
+    const fastStopWithRelay = await audioCtrl.stop(audioCfg, { peerRelay });
+    expect(fastStopWithRelay.ok).toBe(true);
+    expect(fastStopWithRelay.windowsSynced).toBe(true);
+    expect(fastStopWithRelay.windowsVia).toBe("windows-relay");
+    expect(fastStopWithRelay.windowsRestoredMonitor).toBe(true);
+    expect(audioRelayCalls.map((c) => c.path)).toEqual(["/audio/stop"]);
+
+    // 4. POST /api/usb-route (target: "windows") bounces via USB-C (16 -> 17) when already on 17
+    const cfg = tempCfg();
+    let currentInput = 17;
+    let hubAttached = true;
+    const vcpSets: number[] = [];
+    const app = createApp({
+      ddc: {
+        run: async (args) => {
+          if (args[0] === "get" && args[1] === "0x60") return { ok: true, current: currentInput };
+          if (args[0] === "set" && args[1] === "0x60") {
+            const val = Number(args[2]);
+            vcpSets.push(val);
+            if (currentInput === 16 && val === 17) hubAttached = false;
+            currentInput = val;
+            return { ok: true };
+          }
+          return { ok: true };
+        },
+      },
+      kvm: makeMockKvm(false).controller,
+      audio: makeMockAudio(false).controller,
+      authDisabled: true,
+      configPath: cfg,
+      sleepMs: async () => {},
+      displayInspector: async () => makeDisplay(),
+      usbInspector: async () => ({
+        hubAttachedToMac: hubAttached,
+        webcamDetected: hubAttached,
+        monitorLanDetected: hubAttached,
+        peripherals: hubAttached ? ["USB Keyboard"] : [],
+      }),
+    });
+    await app.handle(
+      new Request("http://localhost/api/config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ modes: { mac: { usbBounceInputVcp: 16 } } }),
+      })
+    );
+    const bounceRes = await app.handle(
+      new Request("http://localhost/api/usb-route", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ target: "windows" }),
+      })
+    );
+    expect(bounceRes.status).toBe(200);
+    const bounceJson = (await bounceRes.json()) as {
+      ok: boolean;
+      moved: boolean;
+      bouncedVia?: string;
+    };
+    expect(bounceJson.ok).toBe(true);
+    expect(bounceJson.moved).toBe(true);
+    expect(bounceJson.bouncedVia).toBe("0x10");
+    expect(vcpSets).toEqual([16, 17]);
+
+    rmSync(cfg, { force: true });
+    rmSync(kvmDir, { recursive: true, force: true });
+  });
+
+  it("detects PBP swap USB-hub detach to Peer Host, re-asserts modes.mac.usbVcp, and resyncs audio", async () => {
+    const cfg = tempCfg();
+    const mockKvm = makeMockKvm(false);
+    const mockAudio = makeMockAudio(true);
+    const ensureCalls: string[] = [];
+    const customAudio: AudioController = {
+      ...mockAudio.controller,
+      ensureMacOutput: async (audioCfg) => {
+        ensureCalls.push(audioCfg.outputDevice);
+        return { ok: true, selected: audioCfg.outputDevice };
+      },
+    };
+    const peerWrites: Array<{ code: string; value: number }> = [];
+    let currentLayoutIsMacRight = false;
+    let hubAttached = true;
+
+    const app = createApp({
+      ddc: {
+        run: async () => ({ ok: false, error: "No responsive external DDC endpoint available" }),
+      },
+      displayInspector: async () =>
+        makeDisplay({ pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true }),
+      usbInspector: async () => ({
+        hubAttachedToMac: hubAttached,
+        webcamDetected: hubAttached,
+        monitorLanDetected: hubAttached,
+        peripherals: hubAttached ? ["USB Keyboard"] : [],
+      }),
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const u = new URL(typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url);
+        if (u.pathname === "/vcp" && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body)) as { code: string; value: number };
+          peerWrites.push(parsed);
+          if (parsed.code.toUpperCase() === "0XF6") {
+            currentLayoutIsMacRight = !currentLayoutIsMacRight;
+            hubAttached = !currentLayoutIsMacRight;
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (u.pathname === "/vcp" && (init?.method ?? "GET") === "GET") {
+          const code = (u.searchParams.get("code") ?? "").toUpperCase();
+          if (code === "0XA5") {
+            return new Response(JSON.stringify({ ok: true, code: 0xa5, current: 256, max: 512 }), {
+              status: 200,
+            });
+          }
+          if (code === "0X60") {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                code: 0x60,
+                current: currentLayoutIsMacRight ? 17 : 16,
+                max: 255,
+              }),
+              { status: 200 }
+            );
+          }
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch,
+      kvm: mockKvm.controller,
+      audio: customAudio,
+      authDisabled: true,
+      configPath: cfg,
+      sleepMs: async () => {},
+    });
+
+    try {
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            modules: {
+              pbp: true,
+              kvm: true,
+              kvmProvider: "deskflow",
+              audio: true,
+              audioProvider: "sonobus-aoo",
+              peerRelay: true,
+            },
+            modes: {
+              mac: { inputVcp: 16, usbVcp: "0xE7", usbValue: 1 },
+              windows: { inputVcp: 17 },
+            },
+            split: { layout: "mac-left" },
+            audio: { outputDevice: "USB Studio DAC" },
+            peerRelay: { enabled: true, windowsUrl: "http://192.0.2.200:3850", token: "tok" },
+          }),
+        })
+      );
+
+      // Swap mac-left -> mac-right: monitor detaches USB to peer, audio re-syncs
+      const swapRightRes = await app.handle(
+        new Request("http://localhost/api/kvm/swap-layout", { method: "POST" })
+      );
+      expect(swapRightRes.status).toBe(200);
+      const swapRight = (await swapRightRes.json()) as {
+        layout: string;
+        pbpSwapped: boolean;
+        usbMovedToPeer: boolean;
+        usbHub: { hubAttachedToMac: boolean };
+        audio?: { active: boolean };
+      };
+      expect(swapRight.layout).toBe("mac-right");
+      expect(swapRight.pbpSwapped).toBe(true);
+      expect(swapRight.usbMovedToPeer).toBe(true);
+      expect(swapRight.usbHub.hubAttachedToMac).toBe(false);
+      expect(swapRight.audio?.active).toBe(true);
+      expect(peerWrites).toContainEqual({ code: "0xE7", value: 1 });
+      expect(mockAudio.events).toContain("audio:start");
+
+      // Swap mac-right -> mac-left: USB returns to Primary Host, ensureMacOutput restores output device & audio resyncs
+      ensureCalls.length = 0;
+      mockAudio.events.length = 0;
+      const swapLeftRes = await app.handle(
+        new Request("http://localhost/api/kvm/swap-layout", { method: "POST" })
+      );
+      expect(swapLeftRes.status).toBe(200);
+      const swapLeft = (await swapLeftRes.json()) as {
+        layout: string;
+        pbpSwapped: boolean;
+        usbMovedToPeer: boolean;
+        usbHub: { hubAttachedToMac: boolean };
+      };
+      expect(swapLeft.layout).toBe("mac-left");
+      expect(swapLeft.pbpSwapped).toBe(true);
+      expect(swapLeft.usbMovedToPeer).toBe(false);
+      expect(swapLeft.usbHub.hubAttachedToMac).toBe(true);
+      expect(ensureCalls).toEqual(["USB Studio DAC"]);
+      expect(mockAudio.events).toContain("audio:start");
+    } finally {
+      rmSync(cfg, { force: true });
+    }
+  });
+
+  it("parses Windows 4-col netstat and Linux ss -Htan outputs accurately", () => {
+    const winOut = [
+      "  TCP    0.0.0.0:24800          0.0.0.0:0              LISTENING",
+      "  TCP    192.0.2.1:24800        192.0.2.50:51234       ESTABLISHED",
+    ].join("\n");
+    expect(parseNetstatTcp(winOut, 24800, "192.0.2.50")).toEqual({
+      listening: true,
+      peerEstablished: true,
+    });
+
+    const ssOut = [
+      "LISTEN 0      128    0.0.0.0:24800      0.0.0.0:*",
+      "ESTAB  0      0      [::ffff:192.0.2.1]:24800 [::ffff:192.0.2.50]:51234",
+    ].join("\n");
+    expect(parseNetstatTcp(ssOut, 24800, "192.0.2.50")).toEqual({
+      listening: true,
+      peerEstablished: true,
+    });
+  });
+});

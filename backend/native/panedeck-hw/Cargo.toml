@@ -1,0 +1,16 @@
+[package]
+name = "panedeck-hw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Unified cross-platform hardware display worker for PaneDeck (macOS, Windows, Linux) with VCP factory-reset hard blocklist, per-bus serialization, EDID decoding, and native WOL."
+
+[lib]
+name = "panedeck_hw"
+path = "src/lib.rs"
+
+[[bin]]
+name = "panedeck-hw"
+path = "src/main.rs"

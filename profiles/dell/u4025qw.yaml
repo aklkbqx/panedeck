@@ -1,0 +1,29 @@
+schemaVersion: 1
+license: CC0-1.0
+id: dell-u4025qw
+verified: false
+displayName: Dell UltraSharp U4025QW (40" 5K2K)
+vendor: Dell
+edidPnp: DEL
+edidProductCodes: 0x4238
+modelMatchers: U4025QW,U3824DW,U4924DW
+aspectRatio: 21:9
+nativeWidth: 5120
+nativeHeight: 2160
+transports: ddc-native,usb-hid,software-gamma
+luminanceVcp: 0x10
+contrastVcp: 0x12
+speakerVcp: 0x62
+muteVcp: 0x8D
+pbpVcp: 0xE9
+pbpOnValue: 36
+pbpOffValue: 0
+pbpReadbackActiveMin: 1
+pbpHalfWidth: 2560
+pbpSwapVcp: 0xE5
+pbpSwapValue: 1
+usbBounceInputVcp:
+cmdDelayMs: 50
+wakeDelayMs: 1200
+inputs: dp|DisplayPort|0x0F,tb4|Thunderbolt 4|0x1B,hdmi1|HDMI 1|0x11
+notes: Community baseline for Dell UltraSharp ultrawides using vendor PBP (0xE9) and USB upstream routing (0xE7). Verify with Teach Your Monitor before enabling swap.
