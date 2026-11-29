@@ -25,17 +25,18 @@ pub fn cmd_status(
 
     let mode_label = snap.active_mode.as_deref().unwrap_or("unknown").to_ascii_uppercase();
     let transport_tag = match client.mode() {
-        TransportMode::Daemon { base_url } => format!("daemon ({base_url})"),
-        TransportMode::Direct => "direct (panedeck-hw)".to_string(),
-        TransportMode::Sim => "sim (panedeck-hw)".to_string(),
+        TransportMode::Daemon { base_url } => format!("daemon · {base_url}"),
+        TransportMode::Direct => "direct hardware · panedeck-hw".to_string(),
+        TransportMode::Sim => "simulated workspace".to_string(),
     };
 
     println!(
         "\n  {}  {}  {}",
-        palette.bold_amber("PANEDECK"),
-        palette.emerald(&mode_label),
-        palette.muted(&format!("[{transport_tag}]"))
+        palette.bold_amber("◫ PANEDECK"),
+        status_pill(true, &mode_label, "UNKNOWN", palette),
+        palette.muted(&format!("·  {transport_tag}"))
     );
+    println!("  {}", palette.rule(66));
 
     if !snap.display.name.is_empty() || !snap.displays.is_empty() {
         let name = if snap.display.name.is_empty() {
@@ -63,33 +64,32 @@ pub fn cmd_status(
             .unwrap_or_default();
         let ddc_ok = snap.ddc.ok && snap.ddc.responsive.unwrap_or(true);
         println!(
-            "  {} {} ({}{}) · {}",
-            palette.muted("Monitor:"),
+            "  {}  {}  ({})  {}",
+            palette.muted("Monitor   "),
             palette.bold(name),
-            res,
-            hz,
-            status_pill(ddc_ok, "DDC OK", "DDC SILENT", palette)
+            palette.muted(&format!("{res}{hz}")),
+            status_pill(ddc_ok, "DDC Online", "DDC Silent", palette)
         );
     }
 
     if let Some(bri) = snap.ddc.values.get("0x10") {
         println!(
-            "  {} {}",
-            palette.muted("Brightness:"),
-            gauge(bri.current, bri.max.max(100), 16, palette)
+            "  {}  {}",
+            palette.muted("Brightness"),
+            gauge(bri.current, bri.max.max(100), 20, palette)
         );
     }
     if let Some(con) = snap.ddc.values.get("0x12") {
         println!(
-            "  {} {}",
-            palette.muted("Contrast:  "),
-            gauge(con.current, con.max.max(100), 16, palette)
+            "  {}  {}",
+            palette.muted("Contrast  "),
+            gauge(con.current, con.max.max(100), 20, palette)
         );
     }
     if let Some(inp) = snap.ddc.values.get("0x60") {
         println!(
-            "  {} {}",
-            palette.muted("Input:     "),
+            "  {}  {}",
+            palette.muted("Input     "),
             palette.sky(&format_input_value(inp.current))
         );
     }

@@ -31,6 +31,7 @@ impl TuiView {
         }
     }
 
+    #[allow(dead_code)]
     pub fn index(self) -> usize {
         match self {
             Self::Overview => 0,

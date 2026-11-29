@@ -1,5 +1,9 @@
 pub mod app;
+pub mod console;
+pub mod rack;
 pub mod render;
+pub mod views;
+pub mod widgets;
 
 use crossterm::event::{self, Event};
 use crossterm::execute;
@@ -98,50 +102,58 @@ fn run_event_loop(
             break;
         }
 
-        let mut sse_dirty = false;
-        if let Some(rx) = sse_rx {
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    SseMessage::Connected => {
-                        state.sse_connected = true;
-                    }
-                    SseMessage::Disconnected => {
-                        state.sse_connected = false;
-                    }
-                    SseMessage::Event { event, data } => {
-                        if event == "log_entry" {
-                            if let Ok(entry) = serde_json::from_str::<LogEntry>(&data) {
-                                state.logs.insert(0, entry);
-                                if state.logs.len() > 200 {
-                                    state.logs.truncate(200);
-                                }
-                            }
-                        } else if matches!(
-                            event.as_str(),
-                            "state_changed" | "vcp_confirmed" | "kvm_changed" | "audio_changed"
-                        ) {
-                            sse_dirty = true;
-                        }
-                    }
-                }
-            }
-        }
-
+        let sse_dirty = drain_sse_events(sse_rx, state);
         if sse_dirty || state.last_refresh.elapsed() >= Duration::from_secs(3) {
             refresh_state(client, state, false);
         }
 
-        if event::poll(Duration::from_millis(120)).map_err(|e| e.to_string())? {
-            if let Event::Key(key) = event::read().map_err(|e| e.to_string())? {
-                if let Some(action) = state.handle_key(key) {
-                    if let Err(err) = execute_action(client, state, action) {
-                        state.set_toast(err, true);
-                    }
+        if !event::poll(Duration::from_millis(120)).map_err(|e| e.to_string())? {
+            continue;
+        }
+        let Event::Key(key) = event::read().map_err(|e| e.to_string())? else {
+            continue;
+        };
+        let Some(action) = state.handle_key(key) else {
+            continue;
+        };
+        if let Err(err) = execute_action(client, state, action) {
+            state.set_toast(err, true);
+        }
+    }
+    Ok(())
+}
+
+fn drain_sse_events(sse_rx: Option<&Receiver<SseMessage>>, state: &mut AppState) -> bool {
+    let Some(rx) = sse_rx else {
+        return false;
+    };
+    let mut dirty = false;
+    while let Ok(msg) = rx.try_recv() {
+        match msg {
+            SseMessage::Connected => state.sse_connected = true,
+            SseMessage::Disconnected => state.sse_connected = false,
+            SseMessage::Event { event, data } => {
+                if handle_sse_event(&event, &data, state) {
+                    dirty = true;
                 }
             }
         }
     }
-    Ok(())
+    dirty
+}
+
+fn handle_sse_event(event: &str, data: &str, state: &mut AppState) -> bool {
+    if event == "log_entry" {
+        if let Ok(entry) = serde_json::from_str::<LogEntry>(data) {
+            state.logs.insert(0, entry);
+            state.logs.truncate(200);
+        }
+        return false;
+    }
+    matches!(
+        event,
+        "state_changed" | "vcp_confirmed" | "kvm_changed" | "audio_changed"
+    )
 }
 
 fn refresh_state(client: &PaneDeckClient, state: &mut AppState, full: bool) {
@@ -171,49 +183,78 @@ fn execute_action(
     action: TuiAction,
 ) -> Result<(), String> {
     match action {
-        TuiAction::Quit => {}
+        TuiAction::Quit => Ok(()),
         TuiAction::Refresh { full } => {
-            refresh_state(client, state, full);
-            if matches!(client.mode(), TransportMode::Daemon { .. }) && full {
-                if let Ok((logs, _)) = client.fetch_logs(None, None, None, 60) {
-                    state.logs = logs;
-                }
-            }
-            if state.active_view == TuiView::VcpInspector {
-                let svc = state.selected_service_index();
-                if let Ok(map) = client.vcp_snapshot(svc) {
-                    state.vcp_snapshot = map;
-                }
-            }
-            state.set_toast("Refreshed telemetry", false);
+            execute_refresh_action(client, state, full);
+            Ok(())
         }
         TuiAction::RefreshVcp => {
-            let svc = state.selected_service_index();
-            let map = client.vcp_snapshot(svc)?;
+            let map = client.vcp_snapshot(state.selected_service_index())?;
             state.vcp_snapshot = map;
             state.set_toast("Captured read-only VCP snapshot", false);
+            Ok(())
         }
         TuiAction::SwitchMode(mode) => {
             client.switch_mode(mode, Some(true))?;
             refresh_state(client, state, false);
             state.set_toast(format!("Switched mode -> {mode}"), false);
+            Ok(())
         }
-        TuiAction::AdjustBrightness(delta) => {
-            let svc = state.selected_service_index();
-            let cur = state
-                .snapshot
-                .ddc
-                .values
-                .get("0x10")
-                .map(|v| v.current)
-                .unwrap_or(50);
-            let next = (cur as i16 + delta).clamp(0, 100) as u16;
-            client.set_vcp(0x10, next, svc, false)?;
-            if let Some(reading) = state.snapshot.ddc.values.get_mut("0x10") {
-                reading.current = next;
-            }
-            state.set_toast(format!("Brightness -> {next}%"), false);
+        TuiAction::AdjustBrightness(delta) => execute_brightness_action(client, state, delta),
+        TuiAction::DiscoverPeers => {
+            let peers = client.discover_peers(800)?;
+            let count = peers.len();
+            state.discovered_peers = peers;
+            state.set_toast(format!("Discovered {count} LAN relay(s)"), false);
+            Ok(())
         }
+        other => execute_bridge_action(client, state, other),
+    }
+}
+
+fn execute_refresh_action(client: &PaneDeckClient, state: &mut AppState, full: bool) {
+    refresh_state(client, state, full);
+    if matches!(client.mode(), TransportMode::Daemon { .. }) && full {
+        if let Ok((logs, _)) = client.fetch_logs(None, None, None, 60) {
+            state.logs = logs;
+        }
+    }
+    if state.active_view == TuiView::VcpInspector {
+        if let Ok(map) = client.vcp_snapshot(state.selected_service_index()) {
+            state.vcp_snapshot = map;
+        }
+    }
+    state.set_toast("Refreshed telemetry", false);
+}
+
+fn execute_brightness_action(
+    client: &PaneDeckClient,
+    state: &mut AppState,
+    delta: i16,
+) -> Result<(), String> {
+    let svc = state.selected_service_index();
+    let cur = state
+        .snapshot
+        .ddc
+        .values
+        .get("0x10")
+        .map(|v| v.current)
+        .unwrap_or(50);
+    let next = (cur as i16 + delta).clamp(0, 100) as u16;
+    client.set_vcp(0x10, next, svc, false)?;
+    if let Some(reading) = state.snapshot.ddc.values.get_mut("0x10") {
+        reading.current = next;
+    }
+    state.set_toast(format!("Brightness -> {next}%"), false);
+    Ok(())
+}
+
+fn execute_bridge_action(
+    client: &PaneDeckClient,
+    state: &mut AppState,
+    action: TuiAction,
+) -> Result<(), String> {
+    match action {
         TuiAction::SwapPbp => {
             client.kvm_action("swap")?;
             refresh_state(client, state, false);
@@ -230,21 +271,13 @@ fn execute_action(
             state.set_toast(format!("Routed USB hub -> {next}"), false);
         }
         TuiAction::ToggleKvm => {
-            let act = if state.snapshot.kvm.server_running {
-                "stop"
-            } else {
-                "start"
-            };
+            let act = if state.snapshot.kvm.server_running { "stop" } else { "start" };
             client.kvm_action(act)?;
             refresh_state(client, state, false);
             state.set_toast(format!("KVM {act} completed"), false);
         }
         TuiAction::ToggleAudio => {
-            let act = if state.snapshot.audio.active {
-                "stop"
-            } else {
-                "start"
-            };
+            let act = if state.snapshot.audio.active { "stop" } else { "start" };
             client.audio_action(act, None, false)?;
             refresh_state(client, state, false);
             state.set_toast(format!("Audio {act} completed"), false);
@@ -258,12 +291,7 @@ fn execute_action(
             refresh_state(client, state, false);
             state.set_toast("Mirror repair complete", false);
         }
-        TuiAction::DiscoverPeers => {
-            let peers = client.discover_peers(800)?;
-            let count = peers.len();
-            state.discovered_peers = peers;
-            state.set_toast(format!("Discovered {count} LAN relay(s)"), false);
-        }
+        _ => {}
     }
     Ok(())
 }

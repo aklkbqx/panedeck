@@ -1,16 +1,19 @@
 use ratatui::style::Color;
 use std::io::IsTerminal;
 
-pub const CANVAS: Color = Color::Rgb(11, 13, 17);
-pub const ELEVATED: Color = Color::Rgb(18, 22, 29);
-pub const BORDER: Color = Color::Rgb(37, 44, 56);
-pub const AMBER: Color = Color::Rgb(245, 158, 11);
-pub const TEXT: Color = Color::Rgb(236, 239, 244);
-pub const MUTED: Color = Color::Rgb(126, 138, 158);
-pub const EMERALD: Color = Color::Rgb(34, 197, 94);
-pub const SKY: Color = Color::Rgb(56, 189, 248);
-pub const ORANGE: Color = Color::Rgb(251, 146, 60);
-pub const CRIMSON: Color = Color::Rgb(239, 68, 68);
+pub const CANVAS: Color = Color::Rgb(9, 10, 12);
+pub const SURFACE_WELL: Color = Color::Rgb(14, 16, 21);
+pub const ELEVATED: Color = Color::Rgb(18, 20, 26);
+pub const BORDER: Color = Color::Rgb(35, 39, 50);
+pub const BORDER_ACTIVE: Color = Color::Rgb(56, 64, 82);
+pub const AMBER: Color = Color::Rgb(202, 162, 120);
+pub const TEXT: Color = Color::Rgb(244, 245, 247);
+pub const MUTED: Color = Color::Rgb(140, 147, 164);
+pub const DIM: Color = Color::Rgb(90, 97, 115);
+pub const EMERALD: Color = Color::Rgb(123, 179, 149);
+pub const SKY: Color = Color::Rgb(128, 166, 200);
+pub const ORANGE: Color = Color::Rgb(218, 152, 104);
+pub const CRIMSON: Color = Color::Rgb(212, 140, 134);
 
 #[derive(Debug, Clone, Copy)]
 pub struct StylePalette {
@@ -37,41 +40,53 @@ impl StylePalette {
     }
 
     pub fn amber(&self, text: &str) -> String {
-        self.wrap((245, 158, 11), text)
+        self.wrap((202, 162, 120), text)
     }
 
     pub fn emerald(&self, text: &str) -> String {
-        self.wrap((34, 197, 94), text)
+        self.wrap((123, 179, 149), text)
     }
 
     pub fn sky(&self, text: &str) -> String {
-        self.wrap((56, 189, 248), text)
+        self.wrap((128, 166, 200), text)
     }
 
     pub fn orange(&self, text: &str) -> String {
-        self.wrap((251, 146, 60), text)
+        self.wrap((218, 152, 104), text)
     }
 
     pub fn crimson(&self, text: &str) -> String {
-        self.wrap((239, 68, 68), text)
+        self.wrap((212, 140, 134), text)
     }
 
     pub fn muted(&self, text: &str) -> String {
-        self.wrap((126, 138, 158), text)
+        self.wrap((140, 147, 164), text)
+    }
+
+    pub fn dim(&self, text: &str) -> String {
+        self.wrap((90, 97, 115), text)
+    }
+
+    pub fn rule(&self, width: usize) -> String {
+        if self.color {
+            self.dim(&"─".repeat(width))
+        } else {
+            "-".repeat(width)
+        }
     }
 
     pub fn bold(&self, text: &str) -> String {
         if !self.color {
             return text.to_string();
         }
-        format!("\x1b[1m{text}\x1b[0m")
+        format!("\x1b[1;38;2;244;245;247m{text}\x1b[0m")
     }
 
     pub fn bold_amber(&self, text: &str) -> String {
         if !self.color {
             return text.to_string();
         }
-        format!("\x1b[1;38;2;245;158;11m{text}\x1b[0m")
+        format!("\x1b[1;38;2;202;162;120m{text}\x1b[0m")
     }
 }
 

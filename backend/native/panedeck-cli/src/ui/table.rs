@@ -34,13 +34,20 @@ impl Table {
             }
         }
 
-        let mut lines = Vec::with_capacity(self.rows.len() + 2);
+        let mut lines = Vec::with_capacity(self.rows.len() + 3);
         let mut hdr_parts = Vec::with_capacity(col_count);
+        let mut rule_parts = Vec::with_capacity(col_count);
         for (i, hdr) in self.headers.iter().enumerate() {
             let padded = pad_visible(hdr, widths[i]);
             hdr_parts.push(palette.muted(&padded));
+            if palette.color {
+                rule_parts.push(palette.dim(&"─".repeat(widths[i])));
+            } else {
+                rule_parts.push("-".repeat(widths[i]));
+            }
         }
         lines.push(format!("  {}", hdr_parts.join("  ")));
+        lines.push(format!("  {}", rule_parts.join("  ")));
 
         for row in &self.rows {
             let mut row_parts = Vec::with_capacity(col_count);
@@ -56,25 +63,31 @@ impl Table {
 }
 
 pub fn gauge(val: u16, max: u16, width: usize, palette: &StylePalette) -> String {
+    let w = width.max(4);
     let pct = if max == 0 {
         0.0
     } else {
         (val as f64 / max as f64).clamp(0.0, 1.0)
     };
-    let filled = (pct * width as f64).round() as usize;
-    let empty = width.saturating_sub(filled);
-    let fill_str = if palette.color {
-        palette.amber(&"━".repeat(filled))
+    let knob = ((pct * (w - 1) as f64).round() as usize).min(w - 1);
+    let right = w.saturating_sub(knob + 1);
+    let left_str = if palette.color {
+        palette.amber(&"━".repeat(knob))
     } else {
-        "=".repeat(filled)
+        "=".repeat(knob)
     };
-    let empty_str = if palette.color {
-        palette.muted(&"░".repeat(empty))
+    let knob_str = if palette.color {
+        palette.bold("●")
     } else {
-        "-".repeat(empty)
+        "o".to_string()
+    };
+    let right_str = if palette.color {
+        palette.dim(&"─".repeat(right))
+    } else {
+        "-".repeat(right)
     };
     let pct_num = (pct * 100.0).round() as u16;
-    format!("{fill_str}{empty_str} {pct_num:>3}%")
+    format!("{left_str}{knob_str}{right_str} {pct_num:>3}%")
 }
 
 pub fn status_pill(ok: bool, on_label: &str, off_label: &str, palette: &StylePalette) -> String {
@@ -84,14 +97,22 @@ pub fn status_pill(ok: bool, on_label: &str, off_label: &str, palette: &StylePal
         } else {
             "*".to_string()
         };
-        format!("{dot} {on_label}")
+        if palette.color {
+            format!("{dot} {}", palette.emerald(on_label))
+        } else {
+            format!("{dot} {on_label}")
+        }
     } else {
         let dot = if palette.color {
-            palette.muted("○")
+            palette.dim("○")
         } else {
             "-".to_string()
         };
-        format!("{dot} {off_label}")
+        if palette.color {
+            format!("{dot} {}", palette.muted(off_label))
+        } else {
+            format!("{dot} {off_label}")
+        }
     }
 }
 
@@ -147,6 +168,29 @@ mod tests {
 
         let bar = gauge(72, 100, 10, &palette);
         assert!(!bar.contains('\x1b'));
+        assert!(bar.contains('o'));
+        assert!(bar.contains("72%"));
+    }
+
+    #[test]
+    fn colored_table_and_gauge_render_slider_and_hairline_rule() {
+        let palette = StylePalette { color: true };
+        let mut tbl = Table::new(&["Display", "State"]);
+        tbl.add_row(vec![
+            "PHL 499P9".into(),
+            status_pill(true, "OK", "OFF", &palette),
+        ]);
+        let rendered = tbl.render(&palette);
+        assert!(rendered.contains('\x1b'));
+        assert!(rendered.contains('─'));
+        assert!(rendered.contains("●"));
+        assert!(rendered.contains("OK"));
+
+        let bar = gauge(72, 100, 12, &palette);
+        assert!(bar.contains('\x1b'));
+        assert!(bar.contains('━'));
+        assert!(bar.contains('●'));
+        assert!(bar.contains('─'));
         assert!(bar.contains("72%"));
     }
 }
