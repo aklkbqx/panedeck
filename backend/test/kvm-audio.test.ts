@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app";
 import { createAudioController, type AudioController } from "../src/audio";
+import { extractEdenError } from "../../web/src/lib/api";
 import {
   defaultAudioConfig,
   defaultSplitConfig,
@@ -985,5 +986,241 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
       listening: true,
       peerEstablished: true,
     });
+  });
+
+  it("renders Deskflow v1.27 anti-ping-pong switchDelay, corner deadzones, heartbeat, and auto-retries kickstart once on crash", async () => {
+    const split: SplitModeConfig = {
+      ...defaultSplitConfig(),
+      macScreenName: "macmini",
+      windowsScreenName: "AKLKBQX",
+      swapCmdCtrlOnWindows: true,
+    };
+    const settings = renderDeskflowSettings(split);
+    expect(settings).toContain("enableSwitchDelay=true");
+    expect(settings).toContain("switchDelay=80");
+    expect(settings).toContain("enableHeartbeat=true");
+    expect(settings).toContain("heartbeat=5000");
+    expect(settings).toContain("win32KeepForeground=false");
+    expect(settings).toContain("switchCornerSize=24");
+    expect(settings).toContain("switchCornerTopLeft=true");
+    expect(settings).toContain("switchCornerBottomRight=true");
+
+    const dir = join(tmpdir(), `panedeck-kvm-retry-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    let kickstartCount = 0;
+    const kvm = createKvmController({
+      paths: {
+        dir,
+        settingsFile: join(dir, "Deskflow.conf"),
+        layoutFile: join(dir, "deskflow-server.conf"),
+        plistPath: join(dir, "org.deskflow.server.plist"),
+      },
+      exists: () => true,
+      sleepMs: async () => {},
+      probeHost: async () => false,
+      exec: async (cmd) => {
+        if (cmd[0] === "launchctl" && cmd[1] === "print") {
+          return { code: 0, stdout: "state = waiting", stderr: "" };
+        }
+        if (cmd[0] === "launchctl" && cmd[1] === "kickstart") {
+          kickstartCount++;
+          return { code: 0, stdout: "", stderr: "" };
+        }
+        if (cmd[0] === "netstat") {
+          // Simulate event-queue crash on first kickstart, healthy listen on retry #2
+          const listening = kickstartCount >= 2;
+          return {
+            code: 0,
+            stdout: listening ? "tcp4 0 0 *.24800 *.* LISTEN" : "",
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+
+    try {
+      const res = await kvm.start(split, { manual: true });
+      expect(kickstartCount).toBe(2);
+      expect(res.ok).toBe(true);
+      expect(res.running).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("prevents phantom local 0x60=17 from locking /api/kvm/swap-layout on mac-right when Peer Relay / USB confirm mac-left", async () => {
+    const cfg = tempCfg();
+    let hubOnMac = false;
+    const mockKvm = makeMockKvm(true);
+    const app = createApp({
+      ddc: {
+        run: async (args) => {
+          if (args[0] === "get" && args[1] === "0x60") {
+            // Degraded Mac USB-C DDC returns stale phantom 17 even after hardware swap
+            return { ok: true, current: 17, max: 19 };
+          }
+          if (args[0] === "set" && args[1] === "0xF6") {
+            hubOnMac = true;
+            return { ok: true };
+          }
+          if (args[0] === "status") {
+            return { ok: true, values: { "0x60": { code: 0x60, current: 17, max: 19, type: 0 } } };
+          }
+          return { ok: true };
+        },
+      },
+      kvm: mockKvm.controller,
+      audio: makeMockAudio(false).controller,
+      authDisabled: true,
+      configPath: cfg,
+      displayInspector: async () =>
+        makeDisplay({ pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true }),
+      usbInspector: async () => ({
+        hubAttachedToMac: hubOnMac,
+        webcamDetected: hubOnMac,
+        monitorLanDetected: hubOnMac,
+        peripherals: hubOnMac ? ["Keychron"] : [],
+      }),
+      fetchImpl: (async (url: string | URL) => {
+        const u = String(url);
+        if (u.endsWith("/health")) {
+          return new Response(JSON.stringify({ ok: true, version: "3.3.0" }), { status: 200 });
+        }
+        if (u.includes("/vcp?code=0x60") || u.includes("/vcp?code=0x60".toLowerCase())) {
+          return new Response(JSON.stringify({ ok: true, code: 0x60, current: 16, max: 19 }), {
+            status: 200,
+          });
+        }
+        if (u.endsWith("/vcp")) {
+          hubOnMac = true;
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    try {
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            modes: { mac: { inputVcp: 16 }, windows: { inputVcp: 17 } },
+            split: { layout: "mac-right" },
+            peerRelay: { enabled: true, windowsUrl: "http://192.0.2.200:3850", token: "tok" },
+          }),
+        })
+      );
+
+      const swapRes = await app.handle(
+        new Request("http://localhost/api/kvm/swap-layout", { method: "POST" })
+      );
+      expect(swapRes.status).toBe(200);
+      const swapJson = (await swapRes.json()) as {
+        layout: string;
+        pbpSwapped: boolean;
+        usbHub: { hubAttachedToMac: boolean };
+      };
+      expect(swapJson.pbpSwapped).toBe(true);
+      expect(swapJson.usbHub.hubAttachedToMac).toBe(true);
+      expect(swapJson.layout).toBe("mac-left");
+    } finally {
+      rmSync(cfg, { force: true });
+    }
+  });
+
+  it("resolves LaunchAgent plists from configured serverLabel/receiverLabel and extracts Eden JSON errors cleanly", async () => {
+    const existingFiles = new Set([
+      "/Applications/SonoBus.app/Contents/MacOS/SonoBus",
+      "/tmp/test-home/.local/bin/aoo-lan-server",
+      "/tmp/test-home/.config/panedeck/audio/secret",
+      "/tmp/test-home/Library/LaunchAgents/org.displaycontrol.aooserver.plist",
+      "/tmp/test-home/Library/LaunchAgents/org.sonobus.receiver.plist",
+      "/tmp/test-home/Library/Application Support/SonoBus/display-audio-sender.sonobus",
+    ]);
+    let aooRunning = false;
+    let macReceiverRunning = false;
+    const bootstrapped: string[] = [];
+    const writtenFiles: Record<string, string> = {};
+
+    const audio = createAudioController({
+      paths: {
+        secretFile: "/tmp/test-home/.config/panedeck/audio/secret",
+        roleFile: "/tmp/test-home/.config/panedeck/audio/role",
+        aooServerBin: "/tmp/test-home/.local/bin/aoo-lan-server",
+        receiverRunner: "/tmp/test-home/.local/bin/run-mac-sonobus-receiver.sh",
+        aooServerPlist: "/tmp/test-home/Library/LaunchAgents/dev.panedeck.aooserver.plist",
+        receiverPlist: "/tmp/test-home/Library/LaunchAgents/dev.panedeck.audio-receiver.plist",
+        setupFile: "/tmp/test-home/Library/Application Support/SonoBus/panedeck-audio-receiver.sonobus",
+        senderSetupFile: "/tmp/test-home/Library/Application Support/SonoBus/panedeck-audio-sender.sonobus",
+      },
+      exists: (p) => existingFiles.has(p),
+      probeHost: async () => false,
+      sleepMs: async () => {},
+      inspectMacAudio: async () => ({
+        defaultOutput: "Mac mini Speakers",
+        outputs: ["Mac mini Speakers", "BlackHole 2ch"],
+        inputs: ["BlackHole 2ch"],
+      }),
+      setMacOutput: async (name) => ({ ok: true, selected: name }),
+      writeTextFile: (p, c) => {
+        writtenFiles[p] = c;
+      },
+      readTextFile: (p) => writtenFiles[p] ?? null,
+      exec: async (cmd) => {
+        if (cmd[0] === "launchctl" && cmd[1] === "print") return { code: 1, stdout: "", stderr: "not loaded" };
+        if (cmd[0] === "launchctl" && cmd[1] === "bootstrap") {
+          bootstrapped.push(cmd[3] ?? "");
+          return { code: 0, stdout: "", stderr: "" };
+        }
+        if (cmd[0] === "launchctl" && cmd[1] === "kickstart") {
+          if (cmd[3]?.includes("aooserver")) aooRunning = true;
+          if (cmd[3]?.includes("sonobus")) macReceiverRunning = true;
+          return { code: 0, stdout: "", stderr: "" };
+        }
+        if (cmd[0] === "netstat" && cmd[3] === "tcp") {
+          return {
+            code: 0,
+            stdout: aooRunning ? "tcp4 0 0 *.10999 *.* LISTEN\n" : "",
+            stderr: "",
+          };
+        }
+        if (cmd[0] === "netstat" && cmd[3] === "udp") {
+          return {
+            code: 0,
+            stdout: macReceiverRunning ? "udp4 0 0 *.10997 *.*\n" : "",
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+
+    const audioCfg: AudioShareConfig = {
+      ...defaultAudioConfig(),
+      outputDevice: "Scarlett 2i2 4th Gen",
+      serverLabel: "org.displaycontrol.aooserver",
+      receiverLabel: "org.sonobus.receiver",
+    };
+
+    const stBefore = await audio.getStatus(audioCfg);
+    expect(stBefore.installed).toBe(true);
+
+    const res = await audio.start(audioCfg, { manual: true, direction: "auto" });
+    expect(res.ok).toBe(true);
+    expect(res.direction).toBe("mac-to-win");
+    expect(bootstrapped).toContain("/tmp/test-home/Library/LaunchAgents/org.displaycontrol.aooserver.plist");
+    expect(bootstrapped).toContain("/tmp/test-home/Library/LaunchAgents/org.sonobus.receiver.plist");
+    expect(
+      writtenFiles["/tmp/test-home/Library/Application Support/SonoBus/display-audio-sender.sonobus"]
+    ).toContain("BlackHole 2ch");
+
+    expect(extractEdenError({ ok: false, error: "audio_bridge_not_installed" }, "fallback")).toBe(
+      "audio_bridge_not_installed"
+    );
+    expect(extractEdenError({ message: "timeout" }, "fallback")).toBe("timeout");
+    expect(extractEdenError("raw_error", "fallback")).toBe("raw_error");
+    expect(extractEdenError({}, "fallback")).toBe("fallback");
   });
 });

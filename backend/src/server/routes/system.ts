@@ -50,8 +50,8 @@ function handleLogsQuery(ctx: AppContext, query: Record<string, string | undefin
 }
 
 function handleSseEvents(ctx: AppContext, request: Request, set: { status?: number | string }) {
-  const { sseClients, sseEncoder } = ctx;
-  if (sseClients.size >= MAX_SSE_CLIENTS) {
+  const { realtimeHub, sseEncoder } = ctx;
+  if (realtimeHub.sseClients.size >= MAX_SSE_CLIENTS) {
     set.status = 429;
     return { ok: false, error: "too_many_sse_clients" };
   }
@@ -63,14 +63,18 @@ function handleSseEvents(ctx: AppContext, request: Request, set: { status?: numb
       heartbeat = null;
     }
     if (controllerRef) {
-      sseClients.delete(controllerRef);
+      realtimeHub.removeSseClient(controllerRef);
       controllerRef = null;
     }
   };
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       controllerRef = controller;
-      sseClients.add(controller);
+      if (!realtimeHub.addSseClient(controller)) {
+        cleanup();
+        controller.close();
+        return;
+      }
       controller.enqueue(
         sseEncoder.encode(
           `event: connected\ndata: ${JSON.stringify({ service: "panedeck", version: APP_VERSION, timestamp: new Date().toISOString() })}\n\n`

@@ -259,9 +259,19 @@ export async function postDisplayGamma(brightness: number, displayId?: string) {
   return data;
 }
 
+export function extractEdenError(errValue: unknown, fallback: string): string {
+  if (typeof errValue === "string" && errValue.trim()) return errValue.trim();
+  if (errValue && typeof errValue === "object") {
+    const obj = errValue as Record<string, unknown>;
+    if (typeof obj.error === "string" && obj.error.trim()) return obj.error.trim();
+    if (typeof obj.message === "string" && obj.message.trim()) return obj.message.trim();
+  }
+  return fallback;
+}
+
 export async function getVcpDirect(code: string) {
   const { data, error } = await client.api.vcp({ code }).get();
-  if (error) return { ok: false, error: String(error.value ?? "request_failed") };
+  if (error) return { ok: false, error: extractEdenError(error.value, "request_failed") };
   return data as Record<string, unknown>;
 }
 
@@ -279,7 +289,7 @@ export async function postMode(
           }
         : {};
   const { data, error } = await client.api.mode({ modeId }).post(payload);
-  if (error) return { ok: false, error: String(error.value ?? "mode_switch_failed") };
+  if (error) return { ok: false, error: extractEdenError(error.value, "mode_switch_failed") };
   return data as {
     ok: boolean;
     mode?: "mac" | "split" | "windows";
@@ -324,13 +334,23 @@ export async function postMode(
 
 export async function postFixMirror() {
   const { data, error } = await client.api.display.mirror.post();
-  if (error) return { ok: false, error: String(error.value ?? "mirror_failed") };
+  if (error) return { ok: false, error: extractEdenError(error.value, "mirror_failed") };
   return data as { ok: boolean; mirroredCount?: number; panelCount?: number; error?: string };
 }
 
 export async function postKvmStart() {
   const { data, error } = await client.api.kvm.start.post();
-  if (error) return { ok: false, running: false, error: String(error.value ?? "kvm_start_failed") };
+  if (error) {
+    const val = (error.value && typeof error.value === "object" ? error.value : {}) as {
+      kvm?: KvmStatus;
+    };
+    return {
+      ok: false,
+      running: Boolean(val.kvm?.serverRunning),
+      ...(val.kvm ? { kvm: val.kvm } : {}),
+      error: extractEdenError(error.value, "kvm_start_failed"),
+    };
+  }
   return data as {
     ok: boolean;
     running: boolean;
@@ -342,7 +362,7 @@ export async function postKvmStart() {
 
 export async function postKvmStop() {
   const { data, error } = await client.api.kvm.stop.post();
-  if (error) return { ok: false, running: false, error: String(error.value ?? "kvm_stop_failed") };
+  if (error) return { ok: false, running: false, error: extractEdenError(error.value, "kvm_stop_failed") };
   return data as {
     ok: boolean;
     running: boolean;
@@ -354,13 +374,20 @@ export async function postKvmStop() {
 
 export async function postAudioStart() {
   const { data, error } = await client.api.audio.start.post();
-  if (error)
+  if (error) {
+    const val = (error.value && typeof error.value === "object" ? error.value : {}) as {
+      audio?: AudioStatus;
+      active?: boolean;
+      state?: AudioState;
+    };
     return {
       ok: false,
-      active: false,
-      state: "stopped" as AudioState,
-      error: String(error.value ?? "audio_start_failed"),
+      active: Boolean(val.active),
+      state: (val.state ?? "stopped") as AudioState,
+      ...(val.audio ? { audio: val.audio } : {}),
+      error: extractEdenError(error.value, "audio_start_failed"),
     };
+  }
   return data as {
     ok: boolean;
     active: boolean;
@@ -379,7 +406,7 @@ export async function postAudioStop() {
       ok: false,
       active: false,
       state: "stopped" as AudioState,
-      error: String(error.value ?? "audio_stop_failed"),
+      error: extractEdenError(error.value, "audio_stop_failed"),
     };
   return data as {
     ok: boolean;
@@ -394,13 +421,13 @@ export async function postAudioStop() {
 
 export async function postWorkflowStopAll() {
   const { data, error } = await client.api.workflow["stop-all"].post();
-  if (error) return { ok: false, error: String(error.value ?? "workflow_stop_failed") };
+  if (error) return { ok: false, error: extractEdenError(error.value, "workflow_stop_failed") };
   return data as { ok: boolean; kvm?: KvmStatus; audio?: AudioStatus; error?: string };
 }
 
 export async function postKvmSwapLayout() {
   const { data, error } = await client.api.kvm["swap-layout"].post();
-  if (error) return { ok: false, error: String(error.value ?? "swap_failed") };
+  if (error) return { ok: false, error: extractEdenError(error.value, "swap_failed") };
   return data as {
     ok: boolean;
     layout?: SplitLayout;
@@ -416,7 +443,7 @@ export async function postKvmSwapLayout() {
 
 export async function postWakeWindows() {
   const { data, error } = await client.api.windows.wake.post();
-  if (error) return { ok: false, via: "error", error: String(error.value ?? "wake_failed") };
+  if (error) return { ok: false, via: "error", error: extractEdenError(error.value, "wake_failed") };
   return data as { ok: boolean; via: string; output?: string; error?: string };
 }
 
@@ -425,7 +452,7 @@ export async function postUsbRoute(target: "mac" | "windows", returnToInput?: nu
     target,
     ...(returnToInput !== undefined ? { returnToInput } : {}),
   });
-  if (error) return { ok: false, moved: false, error: String(error.value ?? "usb_route_failed") };
+  if (error) return { ok: false, moved: false, error: extractEdenError(error.value, "usb_route_failed") };
   return data as {
     ok: boolean;
     target?: "mac" | "windows";
@@ -455,7 +482,7 @@ export async function postMacro(
 
 export async function postScan() {
   const { data, error } = await client.api.scan.post();
-  if (error) return { ok: false, error: String(error.value ?? "scan_failed") };
+  if (error) return { ok: false, error: extractEdenError(error.value, "scan_failed") };
   return data as {
     ok: boolean;
     values?: Record<string, { current: number; max: number }>;
@@ -468,7 +495,7 @@ export async function fetchCapabilities(refresh = false) {
   const { data, error } = await client.api.capabilities.get({
     query: refresh ? { refresh: "1" } : {},
   });
-  if (error) return { ok: false, error: String(error.value ?? "caps_failed") };
+  if (error) return { ok: false, error: extractEdenError(error.value, "caps_failed") };
   return data as { ok: boolean; capabilities?: string; cached?: boolean; error?: string };
 }
 export const getCapabilities = fetchCapabilities;

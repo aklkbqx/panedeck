@@ -36,6 +36,8 @@ const logger = new SystemLogger(isDemo ? { filePath: "" } : undefined);
 let syncPbpObserved: ((inPbp: boolean) => void) | null = null;
 let beginPbpTransition: (() => void) | null = null;
 let endPbpTransition: ((inPbp?: boolean) => void) | null = null;
+let emitRealtimeStateChanged: ((reason: string) => void) | null = null;
+let shutdownRealtime: (() => void) | null = null;
 
 const app = createApp({
   port,
@@ -59,6 +61,10 @@ const app = createApp({
   onModeTransitionStart: () => beginPbpTransition?.(),
   onModeTransition: (mode) => syncPbpObserved?.(mode === "split"),
   onModeTransitionEnd: (mode, ok) => endPbpTransition?.(ok ? mode === "split" : undefined),
+  onAppReady: (hooks) => {
+    emitRealtimeStateChanged = hooks.emitStateChanged;
+    shutdownRealtime = hooks.shutdownRealtime;
+  },
 });
 
 const pbpWatcher = !isDemo
@@ -70,6 +76,7 @@ const pbpWatcher = !isDemo
       kvm,
       audio,
       autoMirror: () => ddc.run(["mirror"]),
+      onStateChanged: (reason) => emitRealtimeStateChanged?.(reason),
       logger,
       intervalMs: 4000,
     })
@@ -103,6 +110,7 @@ const shutdown = async () => {
   if (draining) return;
   draining = true;
   pbpWatcher?.stop();
+  shutdownRealtime?.();
   ddc.close?.();
   if (demoCfgPath) rmSync(demoCfgPath, { force: true });
   console.log("Draining PaneDeck backend...");

@@ -27,6 +27,9 @@ import { createControlRoutes } from "./server/routes/control";
 import { createResetRoutes } from "./server/routes/reset";
 import { createSystemRoutes } from "./server/routes/system";
 import { createTelemetryRoutes } from "./server/routes/telemetry";
+import { handleStateQuery } from "./server/routes/telemetry-state";
+import { createWsRoutes } from "./server/routes/ws";
+import { createStateBroadcaster } from "./server/state-broadcaster";
 
 export type {
   ActiveMode,
@@ -42,6 +45,20 @@ export type {
 
 export function createApp(deps: AppDeps = {}) {
   const ctx = createAppContext(deps);
+  const stateBroadcaster = createStateBroadcaster({
+    hub: ctx.realtimeHub,
+    fetchState: (svc) => handleStateQuery(ctx, svc !== null ? { service: String(svc) } : {}),
+    isBusy: () => ctx.runtime.activeSyncState.active,
+  });
+  ctx.setStateChangedHook(() => stateBroadcaster.schedulePush(200));
+  const shutdownRealtime = () => {
+    stateBroadcaster.stop();
+    ctx.realtimeHub.closeAll();
+  };
+  deps.onAppReady?.({
+    emitStateChanged: (reason) => ctx.emitEvent("state_changed", { reason }),
+    shutdownRealtime,
+  });
   const {
     auth,
     distDir,
@@ -52,9 +69,10 @@ export function createApp(deps: AppDeps = {}) {
   } = ctx;
 
   const app = new Elysia({ name: "panedeck" })
+    .onStop(shutdownRealtime)
     .use(
       cors({
-        origin: (request) => isAllowedOrigin(request.headers.get("origin")),
+        origin: (request) => isAllowedOrigin(request.headers.get("origin"), request.headers.get("host")),
         credentials: true,
         methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allowedHeaders: [
@@ -102,6 +120,12 @@ export function createApp(deps: AppDeps = {}) {
         set.headers["Cache-Control"] = "no-store";
 
         const isMutating = !["GET", "HEAD", "OPTIONS"].includes(request.method);
+        const isWsPath = pathname === "/api/ws";
+
+        if (isWsPath && reqUrl.searchParams.has("token")) {
+          set.status = 410;
+          return { ok: false, error: "query_token_removed" };
+        }
 
         if (isMutating && pathname.startsWith("/api/auth/")) {
           const cap = pathname.includes("/passkey") ? 16_384 : MAX_AUTH_BODY_BYTES;
@@ -112,9 +136,9 @@ export function createApp(deps: AppDeps = {}) {
           }
         }
 
-        if (isMutating) {
+        if (isMutating || isWsPath) {
           const origin = request.headers.get("origin");
-          if (origin && !isAllowedOrigin(origin)) {
+          if (origin && !isAllowedOrigin(origin, hostHeader)) {
             set.status = 403;
             return { ok: false, error: "origin_not_allowed" };
           }
@@ -173,6 +197,7 @@ export function createApp(deps: AppDeps = {}) {
     })
     .use(createAuthRoutes(ctx))
     .use(createSystemRoutes(ctx))
+    .use(createWsRoutes(ctx, stateBroadcaster))
     .use(createResetRoutes(ctx))
     .use(createTelemetryRoutes(ctx))
     .use(createBridgeRoutes(ctx))

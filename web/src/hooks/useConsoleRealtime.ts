@@ -1,0 +1,237 @@
+import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { toast } from "sonner";
+import type { MessageKey, TranslationVars } from "../i18n";
+import {
+  subscribeRealtime,
+  type AudioStatus,
+  type DisplaySummary,
+  type KvmStatus,
+  type LogEntry,
+  type ModeInputDiagnostics,
+  type ModeSyncState,
+  type MonitorStatePayload,
+  type RealtimeHandle,
+  type RealtimeStatus,
+  type RealtimeTransport,
+  type UsbHubStatus,
+} from "../lib/api";
+
+export interface ActiveSyncToast {
+  syncId: number;
+  toastId: string | number;
+  mode: "mac" | "split" | "windows";
+}
+
+export interface ConsoleRealtimeBindings {
+  authState: "checking" | "locked" | "unlocked";
+  selectedServiceRef: MutableRefObject<number | null>;
+  busyActionRef: MutableRefObject<string | null>;
+  tRef: MutableRefObject<(key: MessageKey, vars?: TranslationVars) => string>;
+  hasStateRef: MutableRefObject<boolean>;
+  latestSyncIdRef: MutableRefObject<number>;
+  completedSyncIdsRef: MutableRefObject<Set<number>>;
+  activeSyncToastRef: MutableRefObject<ActiveSyncToast | null>;
+  sliderTimers: MutableRefObject<Map<string, ReturnType<typeof setTimeout>>>;
+  pendingVcpsRef: MutableRefObject<Record<string, boolean>>;
+  setState: Dispatch<SetStateAction<MonitorStatePayload | null>>;
+  setLoadError: Dispatch<SetStateAction<boolean>>;
+  setProgressPhase: Dispatch<SetStateAction<string | null>>;
+  setSyncState: Dispatch<SetStateAction<ModeSyncState | null>>;
+  setWinDiagnostic: Dispatch<SetStateAction<ModeInputDiagnostics | null>>;
+  setLatestLogEntry: Dispatch<SetStateAction<LogEntry | null>>;
+  setLiveBrightness: Dispatch<SetStateAction<number>>;
+  setLiveContrast: Dispatch<SetStateAction<number>>;
+  setLiveVolume: Dispatch<SetStateAction<number>>;
+  scheduleQuietRefresh: (delayMs?: number) => void;
+}
+
+function applySnapshotWithSliderGuard(
+  nextState: MonitorStatePayload,
+  b: ConsoleRealtimeBindings
+) {
+  b.hasStateRef.current = true;
+  b.setLoadError(false);
+  b.setState(nextState);
+
+  if (nextState.syncState) {
+    if (
+      nextState.syncState.syncId >= b.latestSyncIdRef.current &&
+      !b.completedSyncIdsRef.current.has(nextState.syncState.syncId)
+    ) {
+      b.latestSyncIdRef.current = nextState.syncState.syncId;
+      b.setSyncState(nextState.syncState.active ? nextState.syncState : null);
+    } else if (!nextState.syncState.active && nextState.syncState.syncId >= b.latestSyncIdRef.current) {
+      b.setSyncState(null);
+    }
+  }
+
+  const isEditing = (vcp: "0x10" | "0x12" | "0x62") =>
+    b.sliderTimers.current.has(vcp) || Boolean(b.pendingVcpsRef.current[vcp]);
+
+  const bright = nextState.ddc?.values?.["0x10"]?.current;
+  const contrast = nextState.ddc?.values?.["0x12"]?.current;
+  const vol = nextState.ddc?.values?.["0x62"]?.current;
+  if (typeof bright === "number" && !isEditing("0x10")) b.setLiveBrightness(bright);
+  if (typeof contrast === "number" && !isEditing("0x12")) b.setLiveContrast(contrast);
+  if (typeof vol === "number" && !isEditing("0x62")) b.setLiveVolume(vol);
+}
+
+function handleSyncStatusEvent(payload: Record<string, unknown>, b: ConsoleRealtimeBindings) {
+  const nextSync = payload.syncState as ModeSyncState;
+  if (nextSync.syncId < b.latestSyncIdRef.current) return;
+  b.latestSyncIdRef.current = nextSync.syncId;
+  if (!nextSync.active) {
+    b.completedSyncIdsRef.current.add(nextSync.syncId);
+    if (b.completedSyncIdsRef.current.size > 32) {
+      const oldest = b.completedSyncIdsRef.current.values().next().value;
+      if (oldest !== undefined) b.completedSyncIdsRef.current.delete(oldest);
+    }
+  }
+  b.setSyncState(nextSync.active ? nextSync : null);
+
+  const nextKvm = payload.kvm as KvmStatus | undefined;
+  const nextAudio = payload.audio as AudioStatus | undefined;
+  const nextUsb = payload.usbHub as UsbHubStatus | undefined;
+  const nextDisplay = payload.display as DisplaySummary | undefined;
+  if (nextKvm || nextAudio || nextUsb || nextDisplay) {
+    b.setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            kvm: nextKvm ?? prev.kvm,
+            audio: nextAudio ?? prev.audio,
+            usbHub: nextUsb ?? prev.usbHub,
+            display: nextDisplay ?? prev.display,
+          }
+        : prev
+    );
+  }
+
+  const diag = payload.inputDiagnostics as ModeInputDiagnostics | undefined;
+  if (!nextSync.active && nextSync.mode === "windows" && diag) {
+    b.setWinDiagnostic(diag.usbMoved ? null : diag);
+  }
+
+  if (!nextSync.active && b.activeSyncToastRef.current?.syncId === nextSync.syncId) {
+    const tracked = b.activeSyncToastRef.current;
+    b.activeSyncToastRef.current = null;
+    const tr = b.tRef.current;
+    const p1Ms = typeof payload.phase1DisplayMs === "number" ? payload.phase1DisplayMs : null;
+    const p2Ms = typeof payload.phase2SyncMs === "number" ? payload.phase2SyncMs : null;
+    const totalText =
+      p1Ms !== null && p2Ms !== null ? ` (${((p1Ms + p2Ms) / 1000).toFixed(1)}s)` : "";
+
+    if (tracked.mode === "windows" && diag && !diag.usbMoved) {
+      toast.warning(
+        tr("appToast.syncWinUsbStuck", {
+          fallback: diag.deskflowFallbackActive ? tr("appToast.deskflowFallbackSuffix") : "",
+        }),
+        { id: tracked.toastId, duration: 6000 }
+      );
+    } else if (tracked.mode === "split") {
+      const dfRunning = Boolean(payload.deskflowRunning);
+      toast.success(
+        tr("appToast.splitSynced", {
+          total: totalText,
+          dfOff: dfRunning ? "" : tr("appToast.deskflowOffSuffix"),
+        }),
+        { id: tracked.toastId }
+      );
+    } else if (tracked.mode === "windows") {
+      toast.success(tr("appToast.winUsbReady", { total: totalText }), { id: tracked.toastId });
+    } else {
+      toast.success(tr("appToast.primarySynced", { total: totalText }), { id: tracked.toastId });
+    }
+  }
+}
+
+function dispatchRealtimeEvent(
+  eventType: string,
+  payload: Record<string, unknown>,
+  transportRef: MutableRefObject<RealtimeTransport>,
+  b: ConsoleRealtimeBindings
+) {
+  if (eventType === "state_snapshot" && payload.state && typeof payload.state === "object") {
+    applySnapshotWithSliderGuard(payload.state as MonitorStatePayload, b);
+    return;
+  }
+  if (eventType === "vcp_confirmed") {
+    const code = String(payload.code ?? "").toUpperCase();
+    const val = typeof payload.value === "number" ? payload.value : null;
+    if (val !== null) {
+      if (code === "0X10" && !b.sliderTimers.current.has("0x10")) b.setLiveBrightness(val);
+      else if (code === "0X12" && !b.sliderTimers.current.has("0x12")) b.setLiveContrast(val);
+      else if (code === "0X62" && !b.sliderTimers.current.has("0x62")) b.setLiveVolume(val);
+    }
+    return;
+  }
+  if (eventType === "action_progress") {
+    const curBusy = b.busyActionRef.current;
+    const evAction = typeof payload.action === "string" ? payload.action : null;
+    if (curBusy && typeof payload.phase === "string" && (!evAction || evAction === curBusy)) {
+      b.setProgressPhase(payload.phase);
+    }
+    return;
+  }
+  if (eventType === "sync_status" && payload.syncState) {
+    handleSyncStatusEvent(payload, b);
+    return;
+  }
+  if (eventType === "mode_diagnostics" && payload.diagnostics) {
+    const evSyncId = typeof payload.syncId === "number" ? payload.syncId : 0;
+    if (evSyncId && evSyncId < b.latestSyncIdRef.current) return;
+    const diag = payload.diagnostics as ModeInputDiagnostics;
+    if (payload.mode === "windows") b.setWinDiagnostic(diag.usbMoved ? null : diag);
+    return;
+  }
+  if (eventType === "log_entry" && payload.entry) {
+    b.setLatestLogEntry(payload.entry as LogEntry);
+    return;
+  }
+  if (eventType === "kvm_changed" && payload.kvm) {
+    b.setState((prev) => (prev ? { ...prev, kvm: payload.kvm as KvmStatus } : prev));
+    return;
+  }
+  if (eventType === "audio_changed" && payload.audio) {
+    b.setState((prev) => (prev ? { ...prev, audio: payload.audio as AudioStatus } : prev));
+    return;
+  }
+  if (eventType === "state_changed" && transportRef.current !== "ws") {
+    b.scheduleQuietRefresh(350);
+  }
+}
+
+export function useConsoleRealtime(bindings: ConsoleRealtimeBindings) {
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>("connecting");
+  const [realtimeTransport, setRealtimeTransport] = useState<RealtimeTransport>("ws");
+  const transportRef = useRef<RealtimeTransport>("ws");
+  const realtimeRef = useRef<RealtimeHandle | null>(null);
+  const bindingsRef = useRef(bindings);
+  bindingsRef.current = bindings;
+
+  useEffect(() => {
+    if (bindings.authState !== "unlocked") {
+      realtimeRef.current?.close();
+      realtimeRef.current = null;
+      return;
+    }
+    const handle = subscribeRealtime({
+      serviceIndex: bindingsRef.current.selectedServiceRef.current,
+      onStatusChange: (status, transport) => {
+        transportRef.current = transport;
+        setRealtimeStatus(status);
+        setRealtimeTransport(transport);
+      },
+      onEvent: (eventType, payload) => {
+        dispatchRealtimeEvent(eventType, payload, transportRef, bindingsRef.current);
+      },
+    });
+    realtimeRef.current = handle;
+    return () => {
+      handle.close();
+      if (realtimeRef.current === handle) realtimeRef.current = null;
+    };
+  }, [bindings.authState]);
+
+  return { realtimeStatus, realtimeTransport, realtimeRef };
+}

@@ -1,0 +1,275 @@
+import { dirname, join } from "node:path";
+import {
+  normalizeAllowedPeerUrl,
+  type AudioShareConfig,
+  type PeerRelayConfig,
+  type getAudioPaths,
+} from "./config";
+import { callPeerRelayAction } from "./ddc";
+import { parseNetstatTcp, parseNetstatUdp } from "./kvm";
+
+export type AudioDirection = "win-to-mac" | "mac-to-win";
+export type ExecFn = (
+  cmd: string[],
+  timeoutMs?: number
+) => Promise<{ code: number; stdout: string; stderr: string }>;
+
+export interface MacAudioDevices {
+  defaultOutput: string;
+  outputs: string[];
+  inputs: string[];
+}
+
+export async function execQuiet(
+  cmd: string[],
+  timeoutMs = 8000
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  try {
+    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+    const timer = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // already exited
+      }
+    }, timeoutMs);
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    clearTimeout(timer);
+    return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+  } catch (err) {
+    return {
+      code: 127,
+      stdout: "",
+      stderr: err instanceof Error ? err.message : "spawn_failed",
+    };
+  }
+}
+
+export function xmlEscape(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function buildMacSenderSonoBusXml(opts: {
+  loopbackDevice: string;
+  macUdpPort: number;
+  userName: string;
+}): string {
+  const filterState = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<SonoBusAoO>`,
+    `  <PARAM id="ingain" value="1.0"/>`,
+    `  <PARAM id="dry" value="0.0"/>`,
+    `  <PARAM id="wet" value="0.0"/>`,
+    `  <PARAM id="defnetbuf" value="0.016"/>`,
+    `  <PARAM id="defnetauto" value="1"/>`,
+    `  <PARAM id="defsendqual" value="10"/>`,
+    `  <PARAM id="sendchannels" value="2"/>`,
+    `  <PARAM id="mastsendmute" value="0.0"/>`,
+    `  <PARAM id="mastinmute" value="0.0"/>`,
+    `  <PARAM id="mastrecvmute" value="1.0"/>`,
+    `  <PARAM id="mastmonsolo" value="0.0"/>`,
+    `  <PARAM id="metenabled" value="0.0"/>`,
+    `  <PARAM id="dynamicresampling" value="1.0"/>`,
+    `  <PARAM id="reconnectlast" value="0.0"/>`,
+    `  <PARAM id="defPeerLevel" value="0.0"/>`,
+    `  <ExtraState UseUdpPort="${opts.macUdpPort}" ChangeQualForAll="1" ChangeRecvQualForAll="1" reconnServLoss="1" lastUsername="${xmlEscape(opts.userName)}"/>`,
+    `</SonoBusAoO>`,
+  ].join("\n");
+  return [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    ``,
+    `<PROPERTIES>`,
+    `  <VALUE name="shouldOverrideSampleRate" val="1"/>`,
+    `  <VALUE name="shouldCheckForNewVersion" val="0"/>`,
+    `  <VALUE name="filterStateXML" val="${xmlEscape(filterState)}"/>`,
+    `  <VALUE name="audioSetup">`,
+    `    <DEVICESETUP deviceType="CoreAudio"`,
+    `                 audioOutputDeviceName=""`,
+    `                 audioInputDeviceName="${xmlEscape(opts.loopbackDevice)}"`,
+    `                 audioDeviceRate="48000"`,
+    `                 audioDeviceBufferSize="256"`,
+    `                 audioDeviceInChans="11"`,
+    `                 audioDeviceOutChans="0"/>`,
+    `  </VALUE>`,
+    `</PROPERTIES>`,
+    ``,
+  ].join("\n");
+}
+
+export function matchesAudioDevice(list: string[], query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return false;
+  return list.some((name) => {
+    const n = name.trim().toLowerCase();
+    return n === q || n.includes(q) || q.includes(n);
+  });
+}
+
+export function resolveAudioRuntimePaths(
+  paths: ReturnType<typeof getAudioPaths>,
+  cfg: AudioShareConfig,
+  pathExists: (path: string) => boolean
+) {
+  const launchAgentsDir = dirname(paths.aooServerPlist);
+  const safeServerLabel = cfg.serverLabel?.trim() || "";
+  const safeReceiverLabel = cfg.receiverLabel?.trim() || "";
+  const labelServerPlist =
+    safeServerLabel && /^[a-zA-Z0-9._-]+$/.test(safeServerLabel)
+      ? join(launchAgentsDir, `${safeServerLabel}.plist`)
+      : "";
+  const labelReceiverPlist =
+    safeReceiverLabel && /^[a-zA-Z0-9._-]+$/.test(safeReceiverLabel)
+      ? join(launchAgentsDir, `${safeReceiverLabel}.plist`)
+      : "";
+
+  const aooServerPlist =
+    labelServerPlist && pathExists(labelServerPlist) ? labelServerPlist : paths.aooServerPlist;
+  const receiverPlist =
+    labelReceiverPlist && pathExists(labelReceiverPlist) ? labelReceiverPlist : paths.receiverPlist;
+
+  const legacySecret = join(dirname(dirname(dirname(paths.secretFile))), "display-control-audio", "secret");
+  const secretFile = pathExists(paths.secretFile)
+    ? paths.secretFile
+    : pathExists(legacySecret)
+      ? legacySecret
+      : paths.secretFile;
+
+  const legacySenderSetup = join(dirname(paths.senderSetupFile), "display-audio-sender.sonobus");
+  const senderSetupFile =
+    !pathExists(paths.senderSetupFile) && pathExists(legacySenderSetup)
+      ? legacySenderSetup
+      : paths.senderSetupFile;
+
+  return { aooServerPlist, receiverPlist, secretFile, senderSetupFile };
+}
+
+function matchesRemotePeer(line: string, host: string): boolean {
+  if (!host) return false;
+  return (
+    line.includes(`->${host}:`) ||
+    line.includes(`->[${host}]:`) ||
+    line.includes(`->[::ffff:${host}]:`)
+  );
+}
+
+export async function inspectAudioTcpPort(
+  exec: ExecFn,
+  port: number,
+  peerHost: string
+): Promise<{ listening: boolean; peerEstablished: boolean }> {
+  const ns = await exec(["netstat", "-an", "-p", "tcp"], 2000);
+  if (ns.code === 0 && ns.stdout) return parseNetstatTcp(ns.stdout, port, peerHost);
+  const ssRes = await exec(["ss", "-Htan"], 2000);
+  if (ssRes.code === 0 && ssRes.stdout) return parseNetstatTcp(ssRes.stdout, port, peerHost);
+  const res = await exec(["lsof", "-nP", `-iTCP:${port}`], 2000);
+  if (res.code !== 0 || !res.stdout) return { listening: false, peerEstablished: false };
+  const cleanHost = peerHost.trim();
+  let listening = false;
+  let peerEstablished = false;
+  for (const line of res.stdout.split("\n")) {
+    if (line.includes("(LISTEN)")) listening = true;
+    else if (cleanHost && line.includes("(ESTABLISHED)") && matchesRemotePeer(line, cleanHost)) {
+      peerEstablished = true;
+    }
+  }
+  return { listening, peerEstablished };
+}
+
+export async function isAudioUdpBound(
+  exec: ExecFn,
+  port: number,
+  procHint: string
+): Promise<boolean> {
+  const ns = await exec(["netstat", "-an", "-p", "udp"], 2000);
+  if (ns.code === 0 && ns.stdout) return parseNetstatUdp(ns.stdout, port);
+  const ssRes = await exec(["ss", "-Huan"], 2000);
+  if (ssRes.code === 0 && ssRes.stdout) return parseNetstatUdp(ssRes.stdout, port);
+  const res = await exec(["lsof", "-nP", `-iUDP:${port}`], 2000);
+  return res.code === 0 && res.stdout.toLowerCase().includes(procHint.toLowerCase());
+}
+
+export async function isMacAudioProcessRunning(exec: ExecFn): Promise<boolean> {
+  const [sb, aoo] = await Promise.all([
+    exec(["pgrep", "-f", "SonoBus.*--headless"], 1500),
+    exec(["pgrep", "-f", "aoo-lan-server"], 1500),
+  ]);
+  return (sb.code === 0 && sb.stdout.length > 0) || (aoo.code === 0 && aoo.stdout.length > 0);
+}
+
+export async function runWindowsAudioControl(opts: {
+  exec: ExecFn;
+  fetchImpl: typeof fetch;
+  cfg: AudioShareConfig;
+  action: "start" | "stop";
+  keepCable?: boolean;
+  peerRelay?: PeerRelayConfig;
+  forceRestart?: boolean;
+  direction?: AudioDirection;
+}): Promise<{
+  ok: boolean;
+  via: "windows-relay" | "ssh";
+  relayError?: string;
+  restoredMonitor?: boolean;
+  error?: string;
+}> {
+  const { exec, fetchImpl, cfg, action, keepCable = false, peerRelay, forceRestart = false, direction = "win-to-mac" } = opts;
+  let relayError: string | undefined;
+  if (peerRelay?.enabled && normalizeAllowedPeerUrl(peerRelay.windowsUrl)) {
+    const targetDevice =
+      cfg.outputDevice && cfg.outputDevice !== "System Default" ? cfg.outputDevice : "";
+    const body =
+      action === "stop"
+        ? { keepCable, ...(targetDevice ? { targetDevice } : {}) }
+        : { force: forceRestart, direction, ...(targetDevice ? { targetDevice } : {}) };
+    const relayRes = await callPeerRelayAction(peerRelay, `/audio/${action}`, {
+      method: "POST",
+      body,
+      timeoutMs: direction === "mac-to-win" ? 4500 : 3000,
+      fetchImpl,
+    });
+    if (relayRes.ok) {
+      return {
+        ok: true,
+        via: "windows-relay",
+        restoredMonitor: Boolean(relayRes.data?.restoredMonitor),
+      };
+    }
+    relayError = relayRes.error ?? `relay_http_${relayRes.status}`;
+  }
+
+  const rawAlias = cfg.windowsSshAlias?.trim() || "windows";
+  const alias = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(rawAlias) ? rawAlias : "windows";
+  const keepFlag = action === "stop" && keepCable ? " -KeepCable" : "";
+  const dirFlag = action === "start" ? ` -Direction ${direction}` : "";
+  const toolsDir = cfg.windowsToolsDir || "C:\\Tools\\panedeck";
+  const remoteCmd = `powershell -NoProfile -ExecutionPolicy Bypass -File ${toolsDir}\\audio-control.ps1 -Action ${action}${dirFlag}${keepFlag}`;
+  const res = await exec(
+    [
+      "ssh",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=3",
+      "-o",
+      "ServerAliveInterval=2",
+      "--",
+      alias,
+      remoteCmd,
+    ],
+    9000
+  );
+  return {
+    ok: res.code === 0,
+    via: "ssh",
+    relayError,
+    error: res.code === 0 ? undefined : res.stderr || res.stdout || "windows_audio_ssh_failed",
+  };
+}

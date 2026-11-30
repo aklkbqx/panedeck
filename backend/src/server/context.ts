@@ -33,6 +33,7 @@ import {
   type VcpValueEntry,
 } from "../ddc";
 import { createKvmController, type KvmController } from "../kvm";
+import { createRealtimeHub, MAX_SSE_CLIENTS } from "./realtime-hub";
 import {
   SystemLogger,
   type LogCategory,
@@ -106,6 +107,7 @@ export interface AppDeps {
   onModeTransitionStart?: (mode: "mac" | "split" | "windows") => void;
   onModeTransition?: (mode: "mac" | "split" | "windows") => void;
   onModeTransitionEnd?: (mode: "mac" | "split" | "windows", ok: boolean) => void;
+  onAppReady?: (hooks: { emitStateChanged: (reason: string) => void; shutdownRealtime: () => void }) => void;
   webDistDir?: string;
 }
 
@@ -117,7 +119,7 @@ export const LINK_PREVIEW_CRAWLERS =
   /Linespider|line-poker|facebookexternalhit|Slackbot|Twitterbot|Discordbot|WhatsApp|TelegramBot|LinkedInBot|SkypeUriPreview|bingpreview/i;
 
 export const CSP_POLICY =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 export const PUBLIC_API_PATHS = new Set([
   "/api/auth/status",
@@ -131,7 +133,7 @@ export const PUBLIC_API_PATHS = new Set([
   "/api/auth/passkey/login/verify",
 ]);
 
-export const MAX_SSE_CLIENTS = 32;
+export { MAX_SSE_CLIENTS };
 
 const LOCAL_DDC_SILENT_TTL_MS = 600_000;
 
@@ -251,18 +253,16 @@ export function createAppContext(deps: AppDeps = {}) {
     });
 
   const sseEncoder = new TextEncoder();
-  const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const realtimeHub = createRealtimeHub();
+  const sseClients = realtimeHub.sseClients;
+  let onStateChangedHook: (() => void) | null = null;
+  const setStateChangedHook = (fn: (() => void) | null) => {
+    onStateChangedHook = fn;
+  };
   const emitEvent = (eventType: string, payload: Record<string, unknown>) => {
-    if (sseClients.size === 0) return;
-    const frame = sseEncoder.encode(
-      `event: ${eventType}\ndata: ${JSON.stringify({ ...payload, timestamp: new Date().toISOString() })}\n\n`
-    );
-    for (const ctrl of sseClients) {
-      try {
-        ctrl.enqueue(frame);
-      } catch {
-        sseClients.delete(ctrl);
-      }
+    realtimeHub.emit(eventType, payload);
+    if (eventType === "state_changed" || eventType === "kvm_changed" || eventType === "audio_changed") {
+      onStateChangedHook?.();
     }
   };
 
@@ -460,7 +460,7 @@ export function createAppContext(deps: AppDeps = {}) {
   const readBestVcp = async (
     config: MonitorConfig,
     codeHex: string,
-    opts?: { forceLocalFirst?: boolean; timeoutMs?: number; learnSilent?: boolean }
+    opts?: { forceLocalFirst?: boolean; preferPeer?: boolean; timeoutMs?: number; learnSilent?: boolean }
   ): Promise<{
     ok: boolean;
     via: "local" | "windows-relay";
@@ -470,17 +470,19 @@ export function createAppContext(deps: AppDeps = {}) {
     error?: string;
   }> => {
     const peerConfigured = isPeerRelayConfigured(config);
-    const peerFirst = !opts?.forceLocalFirst && isLocalDdcSilentFast(config);
+    const peerFirst =
+      !opts?.forceLocalFirst && peerConfigured && (opts?.preferPeer || isLocalDdcSilentFast(config));
     if (peerFirst) {
       const pr = await readPeerVcp(config, codeHex, opts?.timeoutMs ?? 1100);
       if (pr) {
         return { ok: true, via: "windows-relay", current: pr.current, max: pr.max };
       }
-      markLocalDdcAlive();
+      if (!opts?.preferPeer) markLocalDdcAlive();
     }
     const local = await ddc.run(["get", codeHex]);
     if (local.ok !== false && typeof local.current === "number") {
-      markLocalDdcAlive();
+      // Never clear localDdcSilent from a lone 0x60 read: degraded Apple Silicon USB-C DDC can return phantom 0x60 while 0x10/0xA5 fail
+      if (codeHex.toUpperCase() !== "0X60") markLocalDdcAlive();
       return {
         ok: true,
         via: "local",
@@ -561,7 +563,9 @@ export function createAppContext(deps: AppDeps = {}) {
         : ["set", codeHex, String(value)];
     const local = await ddc.run(localArgs);
     if (local.ok !== false) {
-      markLocalDdcAlive();
+      if (codeHex.toUpperCase() !== "0X60" || !isLocalDdcSilentFast(config)) {
+        markLocalDdcAlive();
+      }
       return {
         ok: true,
         via: "local",
@@ -630,7 +634,7 @@ export function createAppContext(deps: AppDeps = {}) {
     return false;
   };
 
-  const isAllowedOrigin = (originHeader: string | null): boolean => {
+  const isAllowedOrigin = (originHeader: string | null, requestHost?: string | null): boolean => {
     if (!originHeader) return false;
     try {
       const u = new URL(originHeader);
@@ -641,6 +645,9 @@ export function createAppContext(deps: AppDeps = {}) {
         if (u.origin === pub.origin) return true;
       } catch {
         // ignore
+      }
+      if (requestHost && u.host.toLowerCase() === requestHost.trim().toLowerCase() && isHostAllowed(host)) {
+        return true;
       }
       if (host === "localhost" || host === "127.0.0.1") {
         return u.port === "" || u.port === String(port) || u.port === "8190";
@@ -689,6 +696,8 @@ export function createAppContext(deps: AppDeps = {}) {
     distDir,
     sseEncoder,
     sseClients,
+    realtimeHub,
+    setStateChangedHook,
     emitEvent,
     emitProgress,
     emitSyncStatus,

@@ -142,6 +142,7 @@ export function scheduleSliderChange(
   sliderTimers.current.set(
     vcp,
     setTimeout(async () => {
+      sliderTimers.current.delete(vcp);
       setPendingVcps((cur) => ({ ...cur, [vcp]: true }));
       const target = activeDisplayRef.current;
       if (vcp === "0x10" && !target.ddcSupported) {

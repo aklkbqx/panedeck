@@ -257,3 +257,13 @@ export function subscribeEvents(
     es.close();
   };
 }
+
+export {
+  buildWsUrl,
+  nextBackoffMs,
+  subscribeRealtime,
+  type RealtimeHandle,
+  type RealtimeStatus,
+  type RealtimeTransport,
+  type SubscribeRealtimeOptions,
+} from "./realtime-client";

@@ -90,6 +90,8 @@ export function App() {
           displayOptions={meta.displayOptions}
           desktopView={cs.desktopView}
           hostText={meta.hostText}
+          realtimeStatus={cs.realtimeStatus}
+          realtimeTransport={cs.realtimeTransport}
           refreshing={refreshing}
           busyAction={cs.busyAction}
           theme={theme}

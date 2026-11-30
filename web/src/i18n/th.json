@@ -572,5 +572,9 @@
   "peer.noPeers": "ไม่พบ PaneDeck Peer ในวง LAN นี้",
   "inspector.contributeBtn": "ส่งโปรไฟล์ขึ้น GitHub",
   "demoBanner.label": "โหมดจำลองในเบราว์เซอร์: จำลอง 2 จอ + PBP โดยไม่ส่งคำสั่งไปที่ฮาร์ดแวร์จริง",
-  "demoBanner.backToSite": "กลับหน้าหลัก"
+  "demoBanner.backToSite": "กลับหน้าหลัก",
+  "realtime.ws": "เชื่อมต่อ Realtime (WebSocket) แล้ว",
+  "realtime.sse": "เชื่อมต่อ Realtime (SSE) แล้ว",
+  "realtime.reconnecting": "กำลังเชื่อมต่อ Realtime ใหม่…",
+  "realtime.demo": "โหมดจำลองในเบราว์เซอร์"
 }

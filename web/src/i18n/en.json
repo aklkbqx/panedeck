@@ -572,5 +572,9 @@
   "peer.noPeers": "No mDNS peers found on this subnet",
   "inspector.contributeBtn": "Contribute on GitHub",
   "demoBanner.label": "Browser Demo Mode: simulated 2-monitor + PBP workspace (no physical hardware writes).",
-  "demoBanner.backToSite": "Back to Docs & Site"
+  "demoBanner.backToSite": "Back to Docs & Site",
+  "realtime.ws": "Realtime WebSocket connected",
+  "realtime.sse": "Realtime SSE stream connected",
+  "realtime.reconnecting": "Reconnecting realtime stream…",
+  "realtime.demo": "Browser Demo simulator"
 }

@@ -10,7 +10,12 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import type { DesktopView } from "../hooks/useConsoleState";
 import { useI18n } from "../i18n";
-import type { ConnectedDisplay, MonitorStatePayload } from "../lib/api";
+import type {
+  ConnectedDisplay,
+  MonitorStatePayload,
+  RealtimeStatus,
+  RealtimeTransport,
+} from "../lib/api";
 import { EASE_OUT } from "../lib/motion";
 import { PaneDeckLogo } from "./PaneDeckLogo";
 import { SelectField, type SelectOption } from "./ui/SelectField";
@@ -26,6 +31,8 @@ interface ConsoleHeaderProps {
   displayOptions: SelectOption[];
   desktopView: DesktopView;
   hostText: string;
+  realtimeStatus: RealtimeStatus;
+  realtimeTransport: RealtimeTransport;
   refreshing: boolean;
   busyAction: string | null;
   theme: "dark" | "light";
@@ -50,6 +57,8 @@ export function ConsoleHeader({
   displayOptions,
   desktopView,
   hostText,
+  realtimeStatus,
+  realtimeTransport,
   refreshing,
   busyAction,
   theme,
@@ -63,6 +72,16 @@ export function ConsoleHeader({
   onLogout,
 }: ConsoleHeaderProps) {
   const { t } = useI18n();
+  const realtimeTitle =
+    realtimeStatus !== "connected"
+      ? t("realtime.reconnecting")
+      : realtimeTransport === "demo"
+        ? t("realtime.demo")
+        : realtimeTransport === "sse"
+          ? t("realtime.sse")
+          : t("realtime.ws");
+  const realtimeBadge =
+    realtimeTransport === "demo" ? "DEMO" : realtimeTransport === "sse" ? "SSE" : "WS";
 
   return (
     <header className="safe-top sticky top-0 z-20 border-b border-line bg-chassis/95 backdrop-blur-md">
@@ -174,6 +193,18 @@ export function ConsoleHeader({
                   ? `${t("nav.ddcRelay")} · ${hostText}`
                   : `${t("nav.ddcOnline")} · ${hostText}`
                 : `${t("nav.ddcStandby")} · ${hostText}`}
+            </span>
+            <span
+              title={realtimeTitle}
+              aria-label={realtimeTitle}
+              className="inline-flex items-center gap-1 rounded-[5px] border border-line bg-well/70 px-1.5 py-0.5 text-[10px] tracking-wider text-ink-3"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  realtimeStatus === "connected" ? "bg-lock" : "animate-pulse bg-signal"
+                }`}
+              />
+              <span>{realtimeBadge}</span>
             </span>
           </div>
           <div className="mx-1 hidden h-4 w-px bg-line lg:block" />
