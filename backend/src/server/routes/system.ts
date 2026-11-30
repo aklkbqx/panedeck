@@ -19,140 +19,222 @@ import {
 } from "../../profiles";
 import { MAX_SSE_CLIENTS, type AppContext } from "../context";
 
+const VALID_LOG_LEVELS = new Set<LogLevel>(["debug", "info", "warn", "error"]);
+const VALID_LOG_CATS = new Set<LogCategory>([
+  "mode",
+  "ddc",
+  "usb",
+  "kvm",
+  "audio",
+  "pbp-watcher",
+  "relay",
+  "http",
+  "system",
+]);
+
+function handleLogsQuery(ctx: AppContext, query: Record<string, string | undefined>) {
+  const levelRaw = typeof query.level === "string" ? query.level.trim().toLowerCase() : "";
+  const catRaw = typeof query.category === "string" ? query.category.trim().toLowerCase() : "";
+  const searchRaw = typeof query.q === "string" ? query.q.trim().slice(0, 120) : "";
+  const limitRaw = typeof query.limit === "string" ? Number.parseInt(query.limit, 10) : 100;
+  return {
+    ok: true as const,
+    entries: ctx.logger.recent({
+      level: VALID_LOG_LEVELS.has(levelRaw as LogLevel) ? (levelRaw as LogLevel) : undefined,
+      category: VALID_LOG_CATS.has(catRaw as LogCategory) ? (catRaw as LogCategory) : undefined,
+      search: searchRaw.length > 0 ? searchRaw : undefined,
+      limit: Number.isFinite(limitRaw) ? Math.max(1, Math.min(limitRaw, 300)) : 100,
+    }),
+    stats: ctx.logger.stats(),
+  };
+}
+
+function handleSseEvents(ctx: AppContext, request: Request, set: { status?: number | string }) {
+  const { sseClients, sseEncoder } = ctx;
+  if (sseClients.size >= MAX_SSE_CLIENTS) {
+    set.status = 429;
+    return { ok: false, error: "too_many_sse_clients" };
+  }
+  let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let heartbeat: ReturnType<typeof setInterval> | null = null;
+  const cleanup = () => {
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+    if (controllerRef) {
+      sseClients.delete(controllerRef);
+      controllerRef = null;
+    }
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controllerRef = controller;
+      sseClients.add(controller);
+      controller.enqueue(
+        sseEncoder.encode(
+          `event: connected\ndata: ${JSON.stringify({ service: "panedeck", version: APP_VERSION, timestamp: new Date().toISOString() })}\n\n`
+        )
+      );
+      heartbeat = setInterval(() => {
+        try {
+          controller.enqueue(sseEncoder.encode(": keepalive\n\n"));
+        } catch {
+          cleanup();
+        }
+      }, 25_000);
+      request.signal.addEventListener("abort", () => {
+        cleanup();
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
+      });
+    },
+    cancel: cleanup,
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-store, must-revalidate",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+      "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet",
+    },
+  });
+}
+
+async function handleInspectorSnapshot(ctx: AppContext, svc: string, set: { status?: number | string }) {
+  const startedAt = Date.now();
+  const snapArgs = svc ? ["safe-snapshot", "--service", svc] : ["safe-snapshot"];
+  const hwSnap = await ctx.ddc.run(snapArgs);
+  if (hwSnap.ok && hwSnap.values && typeof hwSnap.values === "object") {
+    return {
+      ok: true as const,
+      readOnly: true as const,
+      elapsedMs: Date.now() - startedAt,
+      hardBlocklist: HARD_BLOCKLIST_HEX,
+      values: hwSnap.values as Record<string, { current: number; max?: number }>,
+    };
+  }
+  const errStr = typeof hwSnap.error === "string" ? hwSnap.error : "";
+  const shouldFallback = hwSnap.ok !== false || errStr === "invalid_arguments" || errStr === "unknown_command";
+  if (!shouldFallback) {
+    set.status = 502;
+    return {
+      ok: false as const,
+      error: errStr || "ddc_unavailable",
+      readOnly: true as const,
+      elapsedMs: Date.now() - startedAt,
+      hardBlocklist: HARD_BLOCKLIST_HEX,
+    };
+  }
+  const values: Record<string, { current: number; max?: number }> = {};
+  for (const hex of SAFE_INSPECTOR_VCP_CODES) {
+    const res = await ctx.ddc.run(svc ? ["get", hex, "--service", svc] : ["get", hex]);
+    if (res.ok && typeof res.current === "number") {
+      values[hex] = { current: res.current, max: typeof res.max === "number" ? res.max : undefined };
+    }
+  }
+  return {
+    ok: true as const,
+    readOnly: true as const,
+    elapsedMs: Date.now() - startedAt,
+    hardBlocklist: HARD_BLOCKLIST_HEX,
+    values,
+  };
+}
+
+function handleSetupComplete(
+  ctx: AppContext,
+  request: Request,
+  server: Parameters<AppContext["resolvePeerIp"]>[1],
+  body: {
+    securityTier?: SecurityTier;
+    profileId?: string;
+    monitorName?: string;
+    applyProfile?: boolean;
+    modules?: Partial<ModulesConfig>;
+  },
+  set: { status?: number | string }
+) {
+  const { auth, emitEvent, requireStepUp, resolvePeerIp, store } = ctx;
+  const cur = store.read();
+  if (cur.setupCompleted) {
+    const authCtx = auth.authenticateRequest(request, resolvePeerIp(request, server));
+    const stepErr = requireStepUp(authCtx, set);
+    if (stepErr) return stepErr;
+  }
+  const patch: Partial<MonitorConfig> = {
+    setupCompleted: true,
+    securityTier: body.securityTier ?? cur.securityTier,
+    profileId: body.profileId ?? cur.profileId,
+    monitorName: body.monitorName?.trim() || cur.monitorName,
+    ...(body.modules ? { modules: { ...cur.modules, ...body.modules } } : {}),
+  };
+  if (body.applyProfile && body.profileId) {
+    const found = loadCommunityProfiles().find((p) => p.id === body.profileId);
+    if (found) {
+      patch.monitorName = found.displayName;
+      if (found.pbpVcp && found.verified === true) {
+        patch.split = {
+          ...cur.split,
+          pbpOnVcp: found.pbpVcp,
+          pbpOnValue: found.pbpOnValue,
+          pbpOffVcp: found.pbpVcp,
+          pbpOffValue: found.pbpOffValue,
+          pbpSwapVcp: found.pbpSwapVcp,
+          pbpSwapValue: found.pbpSwapValue,
+        };
+      }
+      if (found.inputs.length > 0) {
+        patch.inputs = found.inputs.map((inp) => ({
+          id: inp.id,
+          vcpValue: inp.value,
+          hex: inp.hex,
+          portLabel: inp.label,
+          deviceName: inp.label,
+        }));
+      }
+      if (typeof found.usbBounceInputVcp === "number") {
+        patch.modes = {
+          ...cur.modes,
+          mac: { ...cur.modes.mac, usbBounceInputVcp: found.usbBounceInputVcp },
+        };
+      }
+    }
+  }
+  const next = store.patch(patch);
+  emitEvent("state_changed", { reason: "setup_complete", profileId: next.profileId });
+  return { ok: true as const, config: redactConfig(next) };
+}
+
 export function createSystemRoutes(ctx: AppContext) {
-  const {
-    ddc,
-    store,
-    logger,
-    auth,
-    checkDisplay,
-    sseEncoder,
-    sseClients,
-    emitEvent,
-    runtime,
-    resolvePeerIp,
-    requireStepUp,
-  } = ctx;
+  const { auth, checkDisplay, ddc, logger, requireStepUp, resolvePeerIp, runtime, store } = ctx;
 
   return new Elysia({ prefix: "/api" })
-    .get("/logs", ({ query }) => {
-      const levelRaw = typeof query.level === "string" ? query.level.trim().toLowerCase() : "";
-      const catRaw = typeof query.category === "string" ? query.category.trim().toLowerCase() : "";
-      const searchRaw = typeof query.q === "string" ? query.q.trim().slice(0, 120) : "";
-      const limitRaw = typeof query.limit === "string" ? Number.parseInt(query.limit, 10) : 100;
-      const validLevels = new Set<LogLevel>(["debug", "info", "warn", "error"]);
-      const validCats = new Set<LogCategory>([
-        "mode",
-        "ddc",
-        "usb",
-        "kvm",
-        "audio",
-        "pbp-watcher",
-        "relay",
-        "http",
-        "system",
-      ]);
-      const level = validLevels.has(levelRaw as LogLevel) ? (levelRaw as LogLevel) : undefined;
-      const category = validCats.has(catRaw as LogCategory)
-        ? (catRaw as LogCategory)
-        : undefined;
-      const search = searchRaw.length > 0 ? searchRaw : undefined;
-      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(limitRaw, 300)) : 100;
-      return {
-        ok: true as const,
-        entries: logger.recent({ level, category, search, limit }),
-        stats: logger.stats(),
-      };
-    })
-    .get("/logs/export", () => {
-      const body = logger.exportNdjson();
-      return new Response(body, {
-        headers: {
-          "Content-Type": "application/x-ndjson; charset=utf-8",
-          "Content-Disposition": 'attachment; filename="panedeck-logs.jsonl"',
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-        },
-      });
-    })
+    .get("/logs", ({ query }) => handleLogsQuery(ctx, query))
+    .get("/logs/export", () => new Response(logger.exportNdjson(), {
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="panedeck-logs.jsonl"',
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    }))
     .delete("/logs", ({ request, set, server }) => {
       const peerIp = resolvePeerIp(request, server);
-      const clientIp = auth.extractClientIp(request, peerIp);
       const authCtx = auth.authenticateRequest(request, peerIp);
       const stepErr = requireStepUp(authCtx, set);
       if (stepErr) return stepErr;
       logger.clear();
-      auth.audit.record({
-        kind: "logs_cleared",
-        ok: true,
-        clientIp,
-        sidPrefix: authCtx.session?.sid.slice(0, 8),
-      });
+      auth.audit.record({ kind: "logs_cleared", ok: true, clientIp: auth.extractClientIp(request, peerIp), sidPrefix: authCtx.session?.sid.slice(0, 8) });
       return { ok: true as const, stats: logger.stats() };
     })
-    .get("/health", () => ({
-      ok: true,
-      service: "panedeck",
-      version: APP_VERSION,
-      time: new Date().toISOString(),
-    }))
-    .get("/events", ({ request, set }) => {
-      if (sseClients.size >= MAX_SSE_CLIENTS) {
-        set.status = 429;
-        return { ok: false, error: "too_many_sse_clients" };
-      }
-      let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
-      let heartbeat: ReturnType<typeof setInterval> | null = null;
-      const cleanup = () => {
-        if (heartbeat) {
-          clearInterval(heartbeat);
-          heartbeat = null;
-        }
-        if (controllerRef) {
-          sseClients.delete(controllerRef);
-          controllerRef = null;
-        }
-      };
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controllerRef = controller;
-          sseClients.add(controller);
-          controller.enqueue(
-            sseEncoder.encode(
-              `event: connected\ndata: ${JSON.stringify({ service: "panedeck", version: APP_VERSION, timestamp: new Date().toISOString() })}\n\n`
-            )
-          );
-          heartbeat = setInterval(() => {
-            try {
-              controller.enqueue(sseEncoder.encode(": keepalive\n\n"));
-            } catch {
-              cleanup();
-            }
-          }, 25_000);
-          request.signal.addEventListener("abort", () => {
-            cleanup();
-            try {
-              controller.close();
-            } catch {
-              // already closed
-            }
-          });
-        },
-        cancel() {
-          cleanup();
-        },
-      });
-      return new Response(stream, {
-        headers: {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-store, must-revalidate",
-          Connection: "keep-alive",
-          "X-Accel-Buffering": "no",
-          "X-Content-Type-Options": "nosniff",
-          "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet",
-        },
-      });
-    })
+    .get("/health", () => ({ ok: true, service: "panedeck", version: APP_VERSION, time: new Date().toISOString() }))
+    .get("/events", ({ request, set }) => handleSseEvents(ctx, request, set))
     .get("/profiles", async () => {
       const [display, statusRaw] = await Promise.all([checkDisplay(), ddc.run(["status"])]);
       const status = statusRaw as unknown as DdcStatusResponse;
@@ -171,78 +253,29 @@ export function createSystemRoutes(ctx: AppContext) {
         profiles,
         hardBlocklist: HARD_BLOCKLIST_HEX,
         safeInspectorCodes: SAFE_INSPECTOR_VCP_CODES,
-        parsedCapabilities: runtime.cachedCaps?.capabilities
-          ? parseMccsCapabilities(runtime.cachedCaps.capabilities)
-          : null,
+        parsedCapabilities: runtime.cachedCaps?.capabilities ? parseMccsCapabilities(runtime.cachedCaps.capabilities) : null,
       };
     })
-    .post("/inspector/snapshot", async ({ query, set }) => {
-      const startedAt = Date.now();
-      const svc =
-        typeof query.service === "string" && /^\d+$/.test(query.service) ? query.service : "";
-      const snapArgs = svc ? ["safe-snapshot", "--service", svc] : ["safe-snapshot"];
-      const hwSnap = await ddc.run(snapArgs);
-      if (hwSnap.ok && hwSnap.values && typeof hwSnap.values === "object") {
-        return {
-          ok: true as const,
-          readOnly: true as const,
-          elapsedMs: Date.now() - startedAt,
-          hardBlocklist: HARD_BLOCKLIST_HEX,
-          values: hwSnap.values as Record<string, { current: number; max?: number }>,
-        };
-      }
-      const errStr = typeof hwSnap.error === "string" ? hwSnap.error : "";
-      const shouldFallback =
-        hwSnap.ok !== false ||
-        errStr === "invalid_arguments" ||
-        errStr === "unknown_command";
-      if (!shouldFallback) {
-        set.status = 502;
-        return {
-          ok: false as const,
-          error: errStr || "ddc_unavailable",
-          readOnly: true as const,
-          elapsedMs: Date.now() - startedAt,
-          hardBlocklist: HARD_BLOCKLIST_HEX,
-        };
-      }
-      const values: Record<string, { current: number; max?: number }> = {};
-      for (const hex of SAFE_INSPECTOR_VCP_CODES) {
-        const getArgs = svc ? ["get", hex, "--service", svc] : ["get", hex];
-        const res = await ddc.run(getArgs);
-        if (res.ok && typeof res.current === "number") {
-          values[hex] = {
-            current: res.current,
-            max: typeof res.max === "number" ? res.max : undefined,
-          };
-        }
-      }
-      return {
-        ok: true as const,
-        readOnly: true as const,
-        elapsedMs: Date.now() - startedAt,
-        hardBlocklist: HARD_BLOCKLIST_HEX,
-        values,
-      };
-    })
+    .post("/inspector/snapshot", ({ query, set }) =>
+      handleInspectorSnapshot(ctx, typeof query.service === "string" && /^\d+$/.test(query.service) ? query.service : "", set)
+    )
     .post(
       "/inspector/diff",
       ({ body }) => {
         const diffs = computeVcpDiff(body.before ?? {}, body.after ?? {});
         const cfg = store.read();
-        const yaml = exportCommunityProfileYaml({
-          displayName: body.displayName?.trim() || cfg.monitorName,
-          vendor: body.vendor?.trim() || "Custom",
-          edidPnp: body.edidPnp?.trim() || "ANY",
-          aspectRatio: body.aspectRatio?.trim() || "16:9",
-          nativeWidth: body.nativeWidth,
-          nativeHeight: body.nativeHeight,
-          diffs,
-        });
         return {
           ok: true as const,
           diffs,
-          yaml,
+          yaml: exportCommunityProfileYaml({
+            displayName: body.displayName?.trim() || cfg.monitorName,
+            vendor: body.vendor?.trim() || "Custom",
+            edidPnp: body.edidPnp?.trim() || "ANY",
+            aspectRatio: body.aspectRatio?.trim() || "16:9",
+            nativeWidth: body.nativeWidth,
+            nativeHeight: body.nativeHeight,
+            diffs,
+          }),
           hardBlocklist: HARD_BLOCKLIST_HEX,
         };
       },
@@ -261,55 +294,11 @@ export function createSystemRoutes(ctx: AppContext) {
     )
     .post(
       "/setup/complete",
-      ({ request, body, set, server }) => {
-        const cur = store.read();
-        if (cur.setupCompleted) {
-          const authCtx = auth.authenticateRequest(request, resolvePeerIp(request, server));
-          const stepErr = requireStepUp(authCtx, set);
-          if (stepErr) return stepErr;
-        }
-        const patch: Partial<MonitorConfig> = {
-          setupCompleted: true,
-          securityTier: (body.securityTier as SecurityTier | undefined) ?? cur.securityTier,
-          profileId: body.profileId ?? cur.profileId,
-          monitorName: body.monitorName?.trim() || cur.monitorName,
-          ...(body.modules ? { modules: { ...cur.modules, ...(body.modules as Partial<ModulesConfig>) } } : {}),
-        };
-        if (body.applyProfile && body.profileId) {
-          const found = loadCommunityProfiles().find((p) => p.id === body.profileId);
-          if (found) {
-            patch.monitorName = found.displayName;
-            if (found.pbpVcp && found.verified === true) {
-              patch.split = {
-                ...cur.split,
-                pbpOnVcp: found.pbpVcp,
-                pbpOnValue: found.pbpOnValue,
-                pbpOffVcp: found.pbpVcp,
-                pbpOffValue: found.pbpOffValue,
-                pbpSwapVcp: found.pbpSwapVcp,
-                pbpSwapValue: found.pbpSwapValue,
-              };
-            }
-            if (found.inputs.length > 0) {
-              patch.inputs = found.inputs.map((inp) => ({
-                id: inp.id,
-                vcpValue: inp.value,
-                hex: inp.hex,
-                portLabel: inp.label,
-                deviceName: inp.label,
-              }));
-            }
-          }
-        }
-        const next = store.patch(patch);
-        emitEvent("state_changed", { reason: "setup_complete", profileId: next.profileId });
-        return { ok: true as const, config: redactConfig(next) };
-      },
+      ({ request, body, set, server }) =>
+        handleSetupComplete(ctx, request, server, body as Parameters<typeof handleSetupComplete>[3], set),
       {
         body: t.Object({
-          securityTier: t.Optional(
-            t.Union([t.Literal("localhost"), t.Literal("lan"), t.Literal("tunnel")])
-          ),
+          securityTier: t.Optional(t.Union([t.Literal("localhost"), t.Literal("lan"), t.Literal("tunnel")])),
           profileId: t.Optional(t.String()),
           monitorName: t.Optional(t.String()),
           applyProfile: t.Optional(t.Boolean()),

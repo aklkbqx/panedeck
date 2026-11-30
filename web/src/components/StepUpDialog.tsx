@@ -1,4 +1,5 @@
 import { startAuthentication } from "@simplewebauthn/browser";
+import { classifyWebAuthnError } from "../lib/webauthn-error";
 import { Fingerprint, KeyRound, Loader2, ShieldAlert } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
@@ -64,7 +65,11 @@ export function StepUpDialog({
     try {
       const opt = await postStepUpPasskeyOptions();
       if (!opt.ok || !opt.challengeId || !opt.options) {
-        setError(t("stepUp.noPasskey"));
+        setError(
+          opt.error === "no_passkey_for_origin"
+            ? t("lock.passkeyDifferentOrigin", { host: opt.rpId ?? currentHost })
+            : t("stepUp.noPasskey")
+        );
         setBusyKind(null);
         return;
       }
@@ -78,9 +83,16 @@ export function StepUpDialog({
       } else {
         setError(t("stepUp.passkeyFailed"));
       }
-    } catch {
+    } catch (err) {
       setBusyKind(null);
-      setError(t("stepUp.passkeyUnavailable"));
+      const kind = classifyWebAuthnError(err);
+      setError(
+        kind === "domain_error"
+          ? t("lock.passkeyUnavailableOrigin")
+          : kind === "cancelled_or_no_match"
+            ? t("stepUp.passkeyUnavailable")
+            : t("stepUp.passkeyFailed")
+      );
     }
   };
 

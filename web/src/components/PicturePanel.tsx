@@ -2,6 +2,7 @@ import {
   Check,
   ChevronRight,
   Loader2,
+  RotateCcw,
   SlidersHorizontal,
   Sun,
   Terminal,
@@ -9,7 +10,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import {
   COLOR_TEMP_MODES,
@@ -38,6 +39,7 @@ interface PicturePanelProps {
   onToggleMute: () => void;
   onSendVcp: (code: string, value: number, label: string) => void;
   onRunPreset: (preset: PresetEntry) => void;
+  onResetPicture?: () => void;
   onOpenInspector: () => void;
 }
 
@@ -65,9 +67,11 @@ export function PicturePanel({
   onToggleMute,
   onSendVcp,
   onRunPreset,
+  onResetPicture,
   onOpenInspector,
 }: PicturePanelProps) {
   const { t } = useI18n();
+  const [confirmReset, setConfirmReset] = useState(false);
   const isBusy = busyAction !== null;
   const values = state?.ddc?.values;
   const confirmedBrightness = values?.["0x10"]?.current ?? null;
@@ -103,9 +107,56 @@ export function PicturePanel({
     <div className="flex flex-col gap-4">
       {/* Picture & Sound Faders */}
       <section className="flex flex-col gap-4" aria-labelledby="picture-heading">
-        <h3 id="picture-heading" className="text-[20px] font-medium leading-[1.4] text-ink">
-          {t("picture.title")}
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="picture-heading" className="text-[20px] font-medium leading-[1.4] text-ink">
+            {t("picture.title")}
+          </h3>
+          {onResetPicture &&
+            (confirmReset ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  aria-busy={busyAction === "display:reset-picture" || undefined}
+                  onClick={() => {
+                    setConfirmReset(false);
+                    onResetPicture();
+                  }}
+                  className="tactile inline-flex min-h-[40px] items-center gap-1.5 rounded-[8px] bg-signal px-2.5 text-[12px] font-semibold text-signal-fg hover:opacity-92 focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-50 lg:min-h-[36px]"
+                >
+                  {busyAction === "display:reset-picture" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  )}
+                  <span>{t("picture.resetConfirm")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setConfirmReset(false)}
+                  className="tactile inline-flex min-h-[40px] items-center rounded-[8px] bg-well px-2.5 text-[12px] text-ink-2 hover:bg-keycap-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-50 lg:min-h-[36px]"
+                >
+                  {t("picture.resetCancel")}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isBusy}
+                aria-busy={busyAction === "display:reset-picture" || undefined}
+                onClick={() => setConfirmReset(true)}
+                className="tactile inline-flex min-h-[40px] items-center gap-1.5 rounded-[8px] bg-well px-2.5 text-[12px] font-medium text-ink-2 hover:bg-keycap-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-50 lg:min-h-[36px]"
+              >
+                {busyAction === "display:reset-picture" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-signal" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                <span>{t("picture.resetBtn")}</span>
+              </button>
+            ))}
+        </div>
 
         <PrecisionFader
           label={t("picture.brightness")}

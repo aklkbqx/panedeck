@@ -1,4 +1,5 @@
 import { startRegistration } from "@simplewebauthn/browser";
+import { classifyWebAuthnError } from "../lib/webauthn-error";
 import {
   Check,
   Copy,
@@ -153,8 +154,7 @@ export function SecurityPanel({
       }
     } catch (err) {
       setBusy(null);
-      const msg = err instanceof Error ? err.message : "";
-      if (/cancel|abort|NotAllowedError/i.test(msg)) {
+      if (classifyWebAuthnError(err) === "cancelled_or_no_match") {
         toast.info(t("security.pkCancelled"));
       } else {
         toast.error(t("security.pkUnavailable"));
@@ -333,7 +333,8 @@ export function SecurityPanel({
                       <div className="min-w-0">
                         <div className="truncate text-[15px] font-medium text-ink">{pk.label}</div>
                         <div className="text-[12px] text-ink-3">
-                          FIDO2 Passkey · {pk.backedUp ? "Synced" : "Hardware"} ·{" "}
+                          FIDO2 Passkey{pk.rpId ? ` · ${pk.rpId}` : ""} ·{" "}
+                          {pk.backedUp ? "Synced" : "Hardware"} ·{" "}
                           {new Date(pk.createdAt).toLocaleDateString(
                             locale === "th" ? "th-TH" : "en-US"
                           )}

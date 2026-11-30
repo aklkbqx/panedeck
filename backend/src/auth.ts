@@ -1,437 +1,249 @@
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { AuthAuditLog } from "./auth-audit";
 import {
-  generateAuthenticationOptions,
-  generateRegistrationOptions,
-  verifyAuthenticationResponse,
-  verifyRegistrationResponse,
-  type AuthenticationResponseJSON,
-  type AuthenticatorTransport,
-  type RegistrationResponseJSON,
-} from "@simplewebauthn/server";
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+  atomicWriteJson0600,
+  atomicWriteText0600,
+  formatPairCode,
+  getDefaultAuthDirs,
+  hasAnyCookieNamed,
+  isLoopbackIp,
+  isPrivateLanIp,
+  normalizeIp,
+  parseStrictCookie,
+  resolveRequestHostname,
+  safeStringEqual,
+  sha256Hex,
+  summarizeDeviceLabel,
+} from "./auth-net";
+import { createPasskeyService } from "./auth-passkeys";
 import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { AuthAuditLog, type AuthAuditEntry } from "./auth-audit";
+  CSRF_HEADER_NAME,
+  DEFAULT_TRUSTED_PROXIES,
+  DEV_CSRF_COOKIE_NAME,
+  DEV_MANUAL_LOCK_COOKIE_NAME,
+  DEV_SESSION_COOKIE_NAME,
+  GLOBAL_PAIR_LIMIT,
+  GLOBAL_PAIR_RATE_KEY,
+  GLOBAL_PIN_RATE_KEY,
+  HTTPS_CSRF_COOKIE_NAME,
+  HTTPS_MANUAL_LOCK_COOKIE_NAME,
+  HTTPS_SESSION_COOKIE_NAME,
+  INITIAL_BOOTSTRAP_STEP_UP_SEC,
+  LAST_SEEN_FLUSH_MS,
+  LAUNCH_TICKET_TTL_SEC,
+  LEGACY_SESSION_COOKIE_NAME,
+  MAX_AUTH_BODY_BYTES,
+  MAX_PAIR_CODES,
+  MAX_RATE_KEYS,
+  MAX_SESSIONS,
+  OVERFLOW_RATE_KEY,
+  PAIR_ALPHABET,
+  PAIR_CODE_TTL_SEC,
+  PER_IP_LIMIT,
+  PIN_GLOBAL_LIMIT,
+  PIN_PER_IP_LIMIT,
+  PIN_RATE_WINDOW_MS,
+  PIN_REGEX,
+  PIN_SCRYPT_OPTS,
+  RATE_WINDOW_MS,
+  SESSION_IDLE_TTL_SEC,
+  SESSION_MAX_TTL_SEC,
+  STEP_UP_TTL_SEC,
+  type AuthAuditEntry,
+  type AuthContext,
+  type AuthKeysStore,
+  type AuthManager,
+  type AuthManagerOptions,
+  type AuthMethod,
+  type PendingPairCode,
+  type PendingTicket,
+  type PublicPasskeyView,
+  type PublicSessionView,
+  type SessionRecord,
+  type SessionStoreFile,
+  type StoredPasskey,
+} from "./auth-types";
 
-export const HTTPS_SESSION_COOKIE_NAME = "__Host-panedeck-session";
-export const HTTPS_CSRF_COOKIE_NAME = "__Host-panedeck-csrf";
-export const HTTPS_MANUAL_LOCK_COOKIE_NAME = "__Host-panedeck-locked";
-export const DEV_SESSION_COOKIE_NAME = "panedeck_dev_session";
-export const DEV_CSRF_COOKIE_NAME = "panedeck_dev_csrf";
-export const DEV_MANUAL_LOCK_COOKIE_NAME = "panedeck_dev_locked";
-export const LEGACY_SESSION_COOKIE_NAME = "panedeck_session";
-export const CSRF_HEADER_NAME = "x-panedeck-csrf";
+export {
+  CSRF_HEADER_NAME,
+  DEFAULT_TRUSTED_PROXIES,
+  DEV_CSRF_COOKIE_NAME,
+  DEV_MANUAL_LOCK_COOKIE_NAME,
+  DEV_SESSION_COOKIE_NAME,
+  HTTPS_CSRF_COOKIE_NAME,
+  HTTPS_MANUAL_LOCK_COOKIE_NAME,
+  HTTPS_SESSION_COOKIE_NAME,
+  INITIAL_BOOTSTRAP_STEP_UP_SEC,
+  LAUNCH_TICKET_TTL_SEC,
+  LEGACY_SESSION_COOKIE_NAME,
+  MAX_AUTH_BODY_BYTES,
+  PAIR_CODE_TTL_SEC,
+  SESSION_IDLE_TTL_SEC,
+  SESSION_MAX_TTL_SEC,
+  STEP_UP_TTL_SEC,
+  formatPairCode,
+  getDefaultAuthDirs,
+  hasAnyCookieNamed,
+  isLoopbackIp,
+  isPrivateLanIp,
+  normalizeIp,
+  parseStrictCookie,
+  summarizeDeviceLabel,
+  type AuthAuditEntry,
+  type AuthContext,
+  type AuthManager,
+  type AuthManagerOptions,
+  type AuthMethod,
+  type PublicPasskeyView,
+  type PublicSessionView,
+  type SessionRecord,
+  type StoredPasskey,
+};
 
-/** PaneDeck session lifetimes: 14-day max, 72-hour idle, 10-minute Step-Up. */
-export const SESSION_MAX_TTL_SEC = 60 * 60 * 24 * 14;
-export const SESSION_IDLE_TTL_SEC = 60 * 60 * 72;
-export const STEP_UP_TTL_SEC = 60 * 10;
-export const INITIAL_BOOTSTRAP_STEP_UP_SEC = 60 * 5;
-export const PAIR_CODE_TTL_SEC = 60 * 3;
-export const LAUNCH_TICKET_TTL_SEC = 60;
-export const WEBAUTHN_CHALLENGE_TTL_MS = 2 * 60 * 1000;
-export const MAX_AUTH_BODY_BYTES = 4096;
-
-const PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars = 5 bits/char -> 12 chars = 60 bits
-const MAX_PAIR_CODES = 5;
-const MAX_SESSIONS = 64;
-const MAX_CHALLENGES = 64;
-const MAX_RATE_KEYS = 4096;
-const OVERFLOW_RATE_KEY = "\x00overflow";
-const GLOBAL_PAIR_RATE_KEY = "\x00pair-global";
-const GLOBAL_PIN_RATE_KEY = "\x00pin-global";
-const RATE_WINDOW_MS = 60_000;
-const PER_IP_LIMIT = 10;
-const GLOBAL_PAIR_LIMIT = 20;
-const PIN_RATE_WINDOW_MS = 15 * 60_000;
-const PIN_PER_IP_LIMIT = 5;
-const PIN_GLOBAL_LIMIT = 15;
-const PIN_REGEX = /^\d{6,8}$/;
-const PIN_SCRYPT_OPTS = { N: 16384, r: 8, p: 1 } as const;
-const LAST_SEEN_FLUSH_MS = 5 * 60 * 1000;
-
-export const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1", "::1"];
-
-export type AuthMethod = "passkey" | "pin" | "pair" | "ticket" | "token" | "local" | "lan";
-
-export interface StoredPasskey {
-  id: string;
-  label: string;
-  publicKeyB64Url: string;
-  counter: number;
-  transports?: AuthenticatorTransport[];
-  deviceType: "singleDevice" | "multiDevice";
-  backedUp: boolean;
-  createdAt: string;
-  lastUsedAt?: string;
-}
-
-export interface PublicPasskeyView {
-  id: string;
-  label: string;
-  deviceType: "singleDevice" | "multiDevice";
-  backedUp: boolean;
-  createdAt: string;
-  lastUsedAt?: string;
-}
-
-export interface SessionRecord {
-  sid: string;
-  deviceLabel: string;
-  userAgent: string;
-  authMethod: AuthMethod;
-  passkeyId?: string;
-  createdAt: string;
-  lastSeenAt: string;
-  lastIp: string;
-  expiresAt: string;
-  idleExpiresAt: string;
-  reauthUntil?: string;
-}
-
-export interface PublicSessionView {
-  sid: string;
-  current: boolean;
-  deviceLabel: string;
-  authMethod: AuthMethod;
-  createdAt: string;
-  lastSeenAt: string;
-  lastIp: string;
-  expiresAt: string;
-  idleExpiresAt: string;
-  stepUpActive: boolean;
-  reauthUntil?: string;
-}
-
-interface StoredPinHash {
-  algorithm: "scrypt-v1";
-  saltHex: string;
-  hashHex: string;
-  updatedAt: string;
-}
-
-interface AuthKeysStore {
-  version: 2;
-  signingKeyHex: string;
-  userHandleHex: string;
-  allowWebTokenLogin: "auto" | boolean;
-  pinHash?: StoredPinHash;
-  updatedAt: string;
-}
-
-interface PasskeyStoreFile {
-  version: 1;
-  credentials: StoredPasskey[];
-}
-
-interface SessionStoreFile {
-  version: 2;
-  sessions: Record<string, SessionRecord>;
-}
-
-interface PendingPairCode {
-  hashHex: string;
-  expiresAtMs: number;
-}
-
-interface PendingTicket {
-  hashHex: string;
-  expiresAtMs: number;
-}
-
-interface PendingChallenge {
-  challenge: string;
-  purpose: "register" | "login" | "stepup";
-  sid?: string;
-  rpID: string;
-  expectedOrigins: string[];
-  expiresAtMs: number;
-}
-
-export interface AuthContext {
-  authenticated: boolean;
-  viaBearer: boolean;
-  rateLimited: boolean;
-  session: SessionRecord | null;
-}
-
-export interface AuthManagerOptions {
-  enabled?: boolean;
-  configDir?: string;
-  stateDir?: string;
-  tokenOverride?: string;
-  publicOrigin?: string;
-  trustedProxies?: string[];
-  auditLogPath?: string;
-}
-
-function atomicWriteJson0600(filePath: string, data: unknown): void {
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
-  try {
-    chmodSync(tmp, 0o600);
-  } catch {
-    // ignore on non-POSIX filesystems
+function loadOrInitToken(enabled: boolean, tokenFilePath: string, override?: string): string {
+  const cleanOverride = override?.trim();
+  if (cleanOverride) return cleanOverride;
+  if (!enabled) return randomBytes(32).toString("base64url");
+  if (existsSync(tokenFilePath)) {
+    const existing = readFileSync(tokenFilePath, "utf8").trim();
+    if (existing.length >= 32) return existing;
   }
-  renameSync(tmp, filePath);
+  const fresh = randomBytes(32).toString("base64url");
+  atomicWriteText0600(tokenFilePath, fresh + "\n");
+  return fresh;
 }
 
-function atomicWriteText0600(filePath: string, content: string): void {
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
-  writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
-  try {
-    chmodSync(tmp, 0o600);
-  } catch {
-    // ignore
-  }
-  renameSync(tmp, filePath);
-}
-
-function sha256Hex(input: string): string {
-  return createHash("sha256").update(input, "utf8").digest("hex");
-}
-
-function safeStringEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a, "utf8");
-  const bb = Buffer.from(b, "utf8");
-  if (ab.length === 0 || ab.length !== bb.length) return false;
-  return timingSafeEqual(ab, bb);
-}
-
-export function normalizeIp(raw: string | null | undefined): string {
-  if (!raw) return "";
-  let s = raw.trim().toLowerCase();
-  if (s.startsWith("[")) {
-    const end = s.indexOf("]");
-    if (end > 0) s = s.slice(1, end);
-  } else if (s.includes(":") && s.split(":").length === 2) {
-    // IPv4:port
-    s = s.split(":")[0] ?? s;
-  }
-  if (s.startsWith("::ffff:")) {
-    s = s.slice(7);
-  }
-  return s;
-}
-
-export function isLoopbackIp(ip: string): boolean {
-  const n = normalizeIp(ip);
-  return n === "127.0.0.1" || n === "::1" || n === "localhost" || n.startsWith("127.");
-}
-
-/**
- * Strictly checks whether an IP address is a genuine private LAN / VPN IP
- * (RFC1918, RFC6598 100.64.0.0/10, or IPv6 ULA/link-local).
- * Excludes loopback and public/test-net addresses to keep auto-unlock fail-closed.
- */
-export function isPrivateLanIp(ip: string): boolean {
-  const n = normalizeIp(ip);
-  if (!n || isLoopbackIp(n)) return false;
-
-  const parts = n.split(".");
-  if (parts.length === 4) {
-    const octets = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
-    if (octets.some((v) => v < 0 || v > 255)) return false;
-    const [a, b] = octets as [number, number, number, number];
-    if (a === 10) return true; // 10.0.0.0/8
-    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-    if (a === 192 && b === 168) return true; // 192.168.0.0/16
-    if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10
-    return false;
-  }
-
-  if (n.includes(":")) {
-    const clean = n.split("%")[0] ?? n;
-    return clean.startsWith("fc") || clean.startsWith("fd") || clean.startsWith("fe80:");
-  }
-  return false;
-}
-
-/**
- * Strictly extracts a single cookie value. If duplicate cookies with the same
- * name are sent (cookie shadowing / subdomain tossing), returns null.
- */
-export function parseStrictCookie(cookieHeader: string | null, targetName: string): string | null {
-  if (!cookieHeader) return null;
-  let found: string | null = null;
-  let count = 0;
-  for (const part of cookieHeader.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq <= 0) continue;
-    const k = part.slice(0, eq).trim();
-    if (k !== targetName) continue;
-    count++;
-    if (count > 1) return null;
-    const rawVal = part.slice(eq + 1).trim();
+function loadOrInitKeys(enabled: boolean, keysFilePath: string): AuthKeysStore {
+  if (enabled && existsSync(keysFilePath)) {
     try {
-      found = decodeURIComponent(rawVal);
+      const parsed = JSON.parse(readFileSync(keysFilePath, "utf8")) as Partial<AuthKeysStore>;
+      if (parsed.signingKeyHex && parsed.userHandleHex) {
+        const validPin =
+          parsed.pinHash &&
+          parsed.pinHash.algorithm === "scrypt-v1" &&
+          typeof parsed.pinHash.saltHex === "string" &&
+          parsed.pinHash.saltHex.length >= 16 &&
+          typeof parsed.pinHash.hashHex === "string" &&
+          parsed.pinHash.hashHex.length >= 32
+            ? parsed.pinHash
+            : undefined;
+        return {
+          version: 2,
+          signingKeyHex: parsed.signingKeyHex,
+          userHandleHex: parsed.userHandleHex,
+          allowWebTokenLogin: parsed.allowWebTokenLogin ?? "auto",
+          ...(validPin ? { pinHash: validPin } : {}),
+          updatedAt: parsed.updatedAt ?? new Date().toISOString(),
+        };
+      }
     } catch {
-      found = rawVal;
+      // reinitialize corrupted keys file
     }
   }
-  return count === 1 ? found : null;
-}
-
-export function hasAnyCookieNamed(cookieHeader: string | null, targetName: string): boolean {
-  if (!cookieHeader) return false;
-  for (const part of cookieHeader.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq <= 0) continue;
-    if (part.slice(0, eq).trim() === targetName) return true;
-  }
-  return false;
-}
-
-export function summarizeDeviceLabel(userAgent: string | null): string {
-  const ua = (userAgent ?? "").trim();
-  if (!ua) return "Unknown Device";
-  let os = "Device";
-  if (/iPhone/i.test(ua)) os = "iPhone";
-  else if (/iPad/i.test(ua)) os = "iPad";
-  else if (/Macintosh|Mac OS X/i.test(ua)) os = "Mac";
-  else if (/Windows NT/i.test(ua)) os = "Windows";
-  else if (/Android/i.test(ua)) os = "Android";
-  else if (/Linux/i.test(ua)) os = "Linux";
-
-  let browser = "";
-  if (/Edg\//i.test(ua)) browser = "Edge";
-  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = "Chrome";
-  else if (/Firefox\//i.test(ua)) browser = "Firefox";
-  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
-  else if (/Bun|curl/i.test(ua)) browser = "CLI";
-
-  return browser ? `${os} · ${browser}` : os;
-}
-
-export function getDefaultAuthDirs() {
-  return {
-    configDir: join(homedir(), ".config", "panedeck"),
-    stateDir: join(homedir(), ".local", "state", "panedeck"),
+  const fresh: AuthKeysStore = {
+    version: 2,
+    signingKeyHex: randomBytes(32).toString("hex"),
+    userHandleHex: randomBytes(16).toString("hex"),
+    allowWebTokenLogin: "auto",
+    updatedAt: new Date().toISOString(),
   };
+  if (enabled) atomicWriteJson0600(keysFilePath, fresh);
+  return fresh;
 }
 
-export function formatPairCode(raw12: string): string {
-  const clean = raw12.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (clean.length === 12) {
-    return `${clean.slice(0, 4)}-${clean.slice(4, 8)}-${clean.slice(8, 12)}`;
-  }
-  return clean;
-}
-
-export interface AuthManager {
-  readonly enabled: boolean;
-  readonly tokenFilePath: string;
-  readonly audit: AuthAuditLog;
-  getToken(): string;
-  rotateToken(clientIp: string, sidPrefix?: string): string;
-  isTrustedProxy(peerIp: string | null | undefined): boolean;
-  extractClientIp(request: Request, peerIp?: string | null): string;
-  isHttpsRequest(request: Request, peerIp?: string | null): boolean;
-  sessionCookieName(secure: boolean): string;
-  csrfCookieName(secure: boolean): string;
-  manualLockCookieName(secure: boolean): string;
-  hasManualLockCookie(request: Request, peerIp?: string | null): boolean;
-  buildManualLockCookie(secure: boolean): string;
-  buildClearManualLockCookies(secure: boolean): string[];
-  resolveAutoUnlockScope(
-    request: Request,
-    peerIp: string | null | undefined,
-    policy: {
-      securityTier: string;
-      autoUnlockLocalhost: boolean;
-      autoUnlockLan: boolean;
+function loadSessionsFromDisk(enabled: boolean, sessionsFilePath: string): Map<string, SessionRecord> {
+  const map = new Map<string, SessionRecord>();
+  if (!enabled || !existsSync(sessionsFilePath)) return map;
+  try {
+    const parsed = JSON.parse(readFileSync(sessionsFilePath, "utf8")) as Partial<SessionStoreFile>;
+    const now = Date.now();
+    if (parsed.sessions && typeof parsed.sessions === "object") {
+      for (const [sid, rec] of Object.entries(parsed.sessions)) {
+        if (!rec || !rec.expiresAt) continue;
+        const expMs = Date.parse(rec.expiresAt);
+        const idleMs = Date.parse(rec.idleExpiresAt || rec.expiresAt);
+        if (Number.isFinite(expMs) && expMs > now && idleMs > now) {
+          map.set(sid, { ...rec, sid });
+        }
+      }
     }
-  ): "localhost" | "lan" | null;
-  isWebTokenLoginAllowed(): boolean;
-  setAllowWebTokenLogin(mode: "auto" | boolean): void;
-  hasPin(): boolean;
-  getPinUpdatedAt(): string | undefined;
-  setPin(
-    rawPin: string,
-    clientIp: string,
-    sidPrefix?: string
-  ): { ok: true; updatedAt: string } | { ok: false; error: "invalid_pin_format" };
-  clearPin(clientIp: string, sidPrefix?: string): boolean;
-  verifyPin(candidate: string): boolean;
-  checkPinRateLimit(clientIp: string): { allowed: boolean; retryAfterSec: number };
-  recordPinFailure(clientIp: string): void;
-  clearPinFailures(clientIp: string): void;
-  hasPasskeys(): boolean;
-  listPasskeys(): PublicPasskeyView[];
-  deletePasskey(id: string, clientIp: string, sidPrefix?: string): boolean;
-  beginPasskeyRegistration(
-    request: Request,
-    peerIp: string | null,
-    sid?: string
-  ): Promise<{ challengeId: string; options: Awaited<ReturnType<typeof generateRegistrationOptions>> }>;
-  finishPasskeyRegistration(params: {
-    challengeId: string;
-    response: RegistrationResponseJSON;
-    label: string;
-    clientIp: string;
-    sid?: string;
-  }): Promise<{ ok: true; passkey: PublicPasskeyView } | { ok: false; error: string }>;
-  beginPasskeyAuthentication(
-    request: Request,
-    peerIp: string | null,
-    purpose: "login" | "stepup",
-    sid?: string
-  ): Promise<
-    | { ok: true; challengeId: string; options: Awaited<ReturnType<typeof generateAuthenticationOptions>> }
-    | { ok: false; error: string }
-  >;
-  finishPasskeyAuthentication(params: {
-    challengeId: string;
-    response: AuthenticationResponseJSON;
-    purpose: "login" | "stepup";
-    clientIp: string;
-    userAgent: string | null;
-    sid?: string;
-  }): Promise<
-    | { ok: true; session?: SessionRecord; reauthUntil?: string; passkeyId: string }
-    | { ok: false; error: string }
-  >;
-  verifyMasterToken(candidate: string): boolean;
-  createPairingCode(ttlSec?: number): { code: string; formatted: string; expiresAt: string; ttlSeconds: number };
-  consumePairingCode(rawCode: string): boolean;
-  createLaunchTicket(ttlSec?: number): { ticket: string; expiresAt: string; ttlSeconds: number };
-  consumeLaunchTicket(rawTicket: string): boolean;
-  issueSession(params: {
-    authMethod: AuthMethod;
-    clientIp: string;
-    userAgent: string | null;
-    secure: boolean;
-    passkeyId?: string;
-    deviceLabel?: string;
-    grantInitialStepUp?: boolean;
-  }): { session: SessionRecord; csrfToken: string; setCookies: string[] };
-  buildClearCookies(secure: boolean): string[];
-  authenticateRequest(request: Request, peerIp?: string | null): AuthContext;
-  verifyCsrf(request: Request, peerIp?: string | null): boolean;
-  hasCsrfCookie(request: Request, peerIp?: string | null): boolean;
-  isSessionSteppedUp(session: SessionRecord | null): boolean;
-  grantSessionStepUp(sid: string): string | null;
-  listSessions(currentSid?: string): PublicSessionView[];
-  revokeSession(sid: string): boolean;
-  revokeOtherSessions(keepSid: string): number;
-  revokeAllSessions(): number;
-  checkRateLimit(clientIp: string): { allowed: boolean; retryAfterSec: number };
-  checkGlobalPairLimit(): { allowed: boolean; retryAfterSec: number };
-  recordAuthFailure(clientIp: string): void;
-  recordGlobalPairFailure(): void;
-  clearAuthFailures(clientIp: string): void;
+  } catch {
+    // start clean
+  }
+  return map;
+}
+
+function resolveMapRateKey(
+  map: Map<string, number[]>,
+  key: string,
+  now: number,
+  windowMs: number
+): string {
+  if (key === GLOBAL_PAIR_RATE_KEY || key === GLOBAL_PIN_RATE_KEY) return key;
+  if (map.has(key) || map.size < MAX_RATE_KEYS) return key;
+  const cutoff = now - windowMs;
+  for (const [k, list] of map.entries()) {
+    if (list.length === 0 || list[list.length - 1]! <= cutoff) {
+      map.delete(k);
+    }
+  }
+  return map.size < MAX_RATE_KEYS ? key : OVERFLOW_RATE_KEY;
+}
+
+function checkMapWindowLimit(
+  map: Map<string, number[]>,
+  rawKey: string,
+  limit: number,
+  windowMs: number
+): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const key = resolveMapRateKey(map, rawKey, now, windowMs);
+  const list = (map.get(key) ?? []).filter((ts) => ts > cutoff);
+  if (list.length === 0) {
+    map.delete(key);
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  map.set(key, list);
+  if (list.length >= limit) {
+    const retryMs = Math.max(1000, list[0]! + windowMs - now);
+    return { allowed: false, retryAfterSec: Math.ceil(retryMs / 1000) };
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function recordMapFailureForKey(
+  map: Map<string, number[]>,
+  rawKey: string,
+  windowMs: number
+): void {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const key = resolveMapRateKey(map, rawKey, now, windowMs);
+  const kept = (map.get(key) ?? []).filter((ts) => ts > cutoff);
+  kept.push(now);
+  map.set(key, kept);
+}
+
+function buildCookieClearList(secure: boolean): string[] {
+  const names = [
+    { name: HTTPS_SESSION_COOKIE_NAME, httpOnly: true, requireSecure: true },
+    { name: HTTPS_CSRF_COOKIE_NAME, httpOnly: false, requireSecure: true },
+    { name: DEV_SESSION_COOKIE_NAME, httpOnly: true, requireSecure: false },
+    { name: DEV_CSRF_COOKIE_NAME, httpOnly: false, requireSecure: false },
+    { name: LEGACY_SESSION_COOKIE_NAME, httpOnly: true, requireSecure: false },
+  ];
+  const out: string[] = [];
+  for (const item of names) {
+    if (item.requireSecure && !secure) continue;
+    const parts = [`${item.name}=`, "Path=/", "SameSite=Strict", "Max-Age=0"];
+    if (item.httpOnly) parts.push("HttpOnly");
+    if (secure || item.requireSecure) parts.push("Secure");
+    out.push(parts.join("; "));
+  }
+  return out;
 }
 
 export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
@@ -449,96 +261,9 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
   const trustedProxySet = new Set<string>(
     (opts.trustedProxies ?? DEFAULT_TRUSTED_PROXIES).map((ip) => normalizeIp(ip)).filter(Boolean)
   );
-
   const configuredPublicOrigin = (opts.publicOrigin ?? "http://127.0.0.1:3190")
     .trim()
     .replace(/\/+$/, "");
-
-  const loadOrInitToken = (): string => {
-    const override = opts.tokenOverride?.trim();
-    if (override) return override;
-    if (!enabled) return randomBytes(32).toString("base64url");
-    if (existsSync(tokenFilePath)) {
-      const existing = readFileSync(tokenFilePath, "utf8").trim();
-      if (existing.length >= 32) return existing;
-    }
-    const fresh = randomBytes(32).toString("base64url");
-    atomicWriteText0600(tokenFilePath, fresh + "\n");
-    return fresh;
-  };
-
-  const loadOrInitKeys = (): AuthKeysStore => {
-    if (enabled && existsSync(keysFilePath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(keysFilePath, "utf8")) as Partial<AuthKeysStore>;
-        if (parsed.signingKeyHex && parsed.userHandleHex) {
-          const validPin =
-            parsed.pinHash &&
-            parsed.pinHash.algorithm === "scrypt-v1" &&
-            typeof parsed.pinHash.saltHex === "string" &&
-            parsed.pinHash.saltHex.length >= 16 &&
-            typeof parsed.pinHash.hashHex === "string" &&
-            parsed.pinHash.hashHex.length >= 32
-              ? parsed.pinHash
-              : undefined;
-          return {
-            version: 2,
-            signingKeyHex: parsed.signingKeyHex,
-            userHandleHex: parsed.userHandleHex,
-            allowWebTokenLogin: parsed.allowWebTokenLogin ?? "auto",
-            ...(validPin ? { pinHash: validPin } : {}),
-            updatedAt: parsed.updatedAt ?? new Date().toISOString(),
-          };
-        }
-      } catch {
-        // reinitialize corrupted keys file
-      }
-    }
-    const fresh: AuthKeysStore = {
-      version: 2,
-      signingKeyHex: randomBytes(32).toString("hex"),
-      userHandleHex: randomBytes(16).toString("hex"),
-      allowWebTokenLogin: "auto",
-      updatedAt: new Date().toISOString(),
-    };
-    if (enabled) atomicWriteJson0600(keysFilePath, fresh);
-    return fresh;
-  };
-
-  const loadPasskeys = (): StoredPasskey[] => {
-    if (!enabled || !existsSync(passkeysFilePath)) return [];
-    try {
-      const parsed = JSON.parse(readFileSync(passkeysFilePath, "utf8")) as Partial<PasskeyStoreFile>;
-      if (Array.isArray(parsed.credentials)) {
-        return parsed.credentials.filter((c) => Boolean(c?.id && c?.publicKeyB64Url));
-      }
-    } catch {
-      // ignore corrupted file
-    }
-    return [];
-  };
-
-  const loadSessions = (): Map<string, SessionRecord> => {
-    const map = new Map<string, SessionRecord>();
-    if (!enabled || !existsSync(sessionsFilePath)) return map;
-    try {
-      const parsed = JSON.parse(readFileSync(sessionsFilePath, "utf8")) as Partial<SessionStoreFile>;
-      const now = Date.now();
-      if (parsed.sessions && typeof parsed.sessions === "object") {
-        for (const [sid, rec] of Object.entries(parsed.sessions)) {
-          if (!rec || !rec.expiresAt) continue;
-          const expMs = Date.parse(rec.expiresAt);
-          const idleMs = Date.parse(rec.idleExpiresAt || rec.expiresAt);
-          if (Number.isFinite(expMs) && expMs > now && idleMs > now) {
-            map.set(sid, { ...rec, sid });
-          }
-        }
-      }
-    } catch {
-      // start clean
-    }
-    return map;
-  };
 
   // Eliminate insecure legacy plaintext passcode.txt automatically when upgrading.
   if (enabled && !opts.tokenOverride && existsSync(legacyPasscodePath)) {
@@ -549,13 +274,11 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     }
   }
 
-  let masterToken = loadOrInitToken();
-  const keys = loadOrInitKeys();
-  let passkeys = loadPasskeys();
-  const sessions = loadSessions();
+  let masterToken = loadOrInitToken(enabled, tokenFilePath, opts.tokenOverride);
+  const keys = loadOrInitKeys(enabled, keysFilePath);
+  const sessions = loadSessionsFromDisk(enabled, sessionsFilePath);
   const pairCodes = new Map<string, PendingPairCode>();
   const launchTickets = new Map<string, PendingTicket>();
-  const challenges = new Map<string, PendingChallenge>();
   const failures = new Map<string, number[]>();
   const pinFailures = new Map<string, number[]>();
   const lastDiskTouch = new Map<string, number>();
@@ -564,12 +287,6 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     if (!enabled) return;
     keys.updatedAt = new Date().toISOString();
     atomicWriteJson0600(keysFilePath, keys);
-  };
-
-  const persistPasskeys = () => {
-    if (!enabled) return;
-    const payload: PasskeyStoreFile = { version: 1, credentials: passkeys };
-    atomicWriteJson0600(passkeysFilePath, payload);
   };
 
   const persistSessions = () => {
@@ -584,8 +301,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
 
   const isTrustedProxy = (peerIp: string | null | undefined): boolean => {
     const n = normalizeIp(peerIp);
-    if (!n) return false;
-    return trustedProxySet.has(n);
+    return n ? trustedProxySet.has(n) : false;
   };
 
   const extractClientIp = (request: Request, peerIp?: string | null): string => {
@@ -597,9 +313,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
           .split(",")
           .map((p) => normalizeIp(p))
           .filter(Boolean);
-        if (parts.length > 0) {
-          return parts[parts.length - 1]!;
-        }
+        if (parts.length > 0) return parts[parts.length - 1]!;
       }
       const xReal = normalizeIp(request.headers.get("x-real-ip"));
       if (xReal) return xReal;
@@ -637,38 +351,14 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
   };
 
   const buildClearManualLockCookies = (secure: boolean): string[] => {
-    const out = [
-      `${DEV_MANUAL_LOCK_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
-    ];
+    const out = [`${DEV_MANUAL_LOCK_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`];
     if (secure) {
-      out.push(
-        `${HTTPS_MANUAL_LOCK_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure`
-      );
+      out.push(`${HTTPS_MANUAL_LOCK_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure`);
     }
     return out;
   };
 
-  const resolveRequestHostname = (request: Request): string => {
-    const hostHdr = (request.headers.get("host") ?? "").trim().toLowerCase();
-    if (hostHdr) {
-      if (hostHdr.startsWith("[")) {
-        const end = hostHdr.indexOf("]");
-        return end > 0 ? hostHdr.slice(1, end) : hostHdr;
-      }
-      return hostHdr.split(":")[0] ?? hostHdr;
-    }
-    try {
-      return new URL(request.url).hostname.toLowerCase();
-    } catch {
-      return "";
-    }
-  };
-
-  const resolveAutoUnlockScope: AuthManager["resolveAutoUnlockScope"] = (
-    request,
-    peerIp,
-    policy
-  ) => {
+  const resolveAutoUnlockScope: AuthManager["resolveAutoUnlockScope"] = (request, peerIp, policy) => {
     if (!enabled || policy.securityTier === "tunnel") return null;
     if (!policy.autoUnlockLocalhost && !policy.autoUnlockLan) return null;
 
@@ -702,15 +392,9 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
         /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/.test(reqHostname);
       if (!isLocalHostHeader) return null;
       if (!isTrustedProxy(peerIp)) {
-        if (Boolean(peerIp) && isPrivateLanIp(peerIp ?? "") && !hasAnyProxyHeader) {
-          return "lan";
-        }
-        return null;
+        return Boolean(peerIp) && isPrivateLanIp(peerIp ?? "") && !hasAnyProxyHeader ? "lan" : null;
       }
-      const clientIp = extractClientIp(request, peerIp);
-      if (isPrivateLanIp(clientIp)) {
-        return "lan";
-      }
+      if (isPrivateLanIp(extractClientIp(request, peerIp))) return "lan";
     }
 
     return null;
@@ -730,9 +414,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     if (!Number.isFinite(expSec) || expSec <= Math.floor(Date.now() / 1000) || !sid || !sig) {
       return null;
     }
-    const expected = signSession(expSec, sid);
-    if (!safeStringEqual(sig, expected)) return null;
-    return sid;
+    return safeStringEqual(sig, signSession(expSec, sid)) ? sid : null;
   };
 
   const pruneExpiredSessions = () => {
@@ -749,109 +431,6 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     }
     if (changed) persistSessions();
   };
-
-  const resolveRpContext = (request: Request, peerIp: string | null) => {
-    const secure = isHttpsRequest(request, peerIp);
-    const hostHdr = (request.headers.get("host") ?? "").trim().toLowerCase();
-    let reqHost = hostHdr;
-    if (reqHost.startsWith("[")) {
-      const end = reqHost.indexOf("]");
-      reqHost = end > 0 ? reqHost.slice(1, end) : reqHost;
-    } else {
-      reqHost = reqHost.split(":")[0] ?? reqHost;
-    }
-    let pubUrl: URL | null = null;
-    try {
-      pubUrl = new URL(configuredPublicOrigin);
-    } catch {
-      pubUrl = null;
-    }
-    if (pubUrl && (secure || reqHost === pubUrl.hostname.toLowerCase())) {
-      return {
-        rpID: pubUrl.hostname.toLowerCase(),
-        expectedOrigins: [pubUrl.origin],
-      };
-    }
-    const reqUrl = new URL(request.url);
-    const effectiveHost = reqHost || reqUrl.hostname.toLowerCase();
-    const scheme = secure ? "https" : "http";
-    const origin = `${scheme}://${hostHdr || reqUrl.host}`;
-    return {
-      rpID: effectiveHost,
-      expectedOrigins: pubUrl ? [origin, pubUrl.origin] : [origin],
-    };
-  };
-
-  const pruneChallenges = () => {
-    const now = Date.now();
-    for (const [id, ch] of challenges.entries()) {
-      if (ch.expiresAtMs <= now) challenges.delete(id);
-    }
-    while (challenges.size >= MAX_CHALLENGES) {
-      const oldest = challenges.keys().next().value;
-      if (!oldest) break;
-      challenges.delete(oldest);
-    }
-  };
-
-  const resolveMapRateKey = (
-    map: Map<string, number[]>,
-    key: string,
-    now: number,
-    windowMs: number
-  ): string => {
-    if (key === GLOBAL_PAIR_RATE_KEY || key === GLOBAL_PIN_RATE_KEY) return key;
-    if (map.has(key) || map.size < MAX_RATE_KEYS) return key;
-    const cutoff = now - windowMs;
-    for (const [k, list] of map.entries()) {
-      if (list.length === 0 || list[list.length - 1]! <= cutoff) {
-        map.delete(k);
-      }
-    }
-    if (map.size < MAX_RATE_KEYS) return key;
-    return OVERFLOW_RATE_KEY;
-  };
-
-  const checkMapWindowLimit = (
-    map: Map<string, number[]>,
-    rawKey: string,
-    limit: number,
-    windowMs: number
-  ) => {
-    const now = Date.now();
-    const cutoff = now - windowMs;
-    const key = resolveMapRateKey(map, rawKey, now, windowMs);
-    const list = (map.get(key) ?? []).filter((ts) => ts > cutoff);
-    if (list.length === 0) {
-      map.delete(key);
-      return { allowed: true, retryAfterSec: 0 };
-    }
-    map.set(key, list);
-    if (list.length >= limit) {
-      const retryMs = Math.max(1000, list[0]! + windowMs - now);
-      return { allowed: false, retryAfterSec: Math.ceil(retryMs / 1000) };
-    }
-    return { allowed: true, retryAfterSec: 0 };
-  };
-
-  const recordMapFailureForKey = (
-    map: Map<string, number[]>,
-    rawKey: string,
-    windowMs: number
-  ) => {
-    const now = Date.now();
-    const cutoff = now - windowMs;
-    const key = resolveMapRateKey(map, rawKey, now, windowMs);
-    const kept = (map.get(key) ?? []).filter((ts) => ts > cutoff);
-    kept.push(now);
-    map.set(key, kept);
-  };
-
-  const checkWindowLimit = (rawKey: string, limit: number) =>
-    checkMapWindowLimit(failures, rawKey, limit, RATE_WINDOW_MS);
-
-  const recordFailureForKey = (rawKey: string) =>
-    recordMapFailureForKey(failures, rawKey, RATE_WINDOW_MS);
 
   const derivePinScrypt = (pin: string, salt: Buffer): Buffer =>
     scryptSync(pin, salt, 32, PIN_SCRYPT_OPTS) as Buffer;
@@ -871,22 +450,6 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     }
   };
 
-  const isWebTokenLoginAllowed = (): boolean => {
-    if (keys.allowWebTokenLogin === true) return true;
-    if (keys.allowWebTokenLogin === false) return false;
-    // "auto": allow master token on web login ONLY before the first Passkey is enrolled
-    return passkeys.length === 0;
-  };
-
-  const toPublicPasskey = (c: StoredPasskey): PublicPasskeyView => ({
-    id: c.id,
-    label: c.label,
-    deviceType: c.deviceType,
-    backedUp: c.backedUp,
-    createdAt: c.createdAt,
-    lastUsedAt: c.lastUsedAt,
-  });
-
   const isSessionSteppedUp = (session: SessionRecord | null): boolean => {
     if (!enabled) return true;
     if (!session?.reauthUntil) return false;
@@ -903,6 +466,16 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     persistSessions();
     return until;
   };
+
+  const passkeyService = createPasskeyService({
+    enabled,
+    passkeysFilePath,
+    configuredPublicOrigin,
+    getUserHandleHex: () => keys.userHandleHex,
+    isHttpsRequest,
+    grantSessionStepUp,
+    audit,
+  });
 
   const issueSession: AuthManager["issueSession"] = ({
     authMethod,
@@ -943,8 +516,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     const nowMs = Date.now();
     const expSec = Math.floor(nowMs / 1000) + SESSION_MAX_TTL_SEC;
     const sid = randomBytes(16).toString("hex");
-    const sig = signSession(expSec, sid);
-    const cookieVal = `${expSec}.${sid}.${sig}`;
+    const cookieVal = `${expSec}.${sid}.${signSession(expSec, sid)}`;
     const csrfToken = randomBytes(16).toString("hex");
 
     const rec: SessionRecord = {
@@ -975,46 +547,13 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
 
     const baseAttrs = ["Path=/", "SameSite=Strict", `Max-Age=${SESSION_MAX_TTL_SEC}`];
     if (secure) baseAttrs.push("Secure");
-
-    const sCookie = [
-      `${sessionCookieName(secure)}=${encodeURIComponent(cookieVal)}`,
-      "HttpOnly",
-      ...baseAttrs,
-    ].join("; ");
-
-    const cCookie = [
-      `${csrfCookieName(secure)}=${encodeURIComponent(csrfToken)}`,
-      ...baseAttrs,
-    ].join("; ");
-
+    const sCookie = [`${sessionCookieName(secure)}=${encodeURIComponent(cookieVal)}`, "HttpOnly", ...baseAttrs].join("; ");
+    const cCookie = [`${csrfCookieName(secure)}=${encodeURIComponent(csrfToken)}`, ...baseAttrs].join("; ");
     const setCookies = [sCookie, cCookie, ...buildClearManualLockCookies(secure)];
-    // Clear legacy cookie if upgrading
     if (secure) {
-      setCookies.push(
-        `${LEGACY_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure`
-      );
+      setCookies.push(`${LEGACY_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure`);
     }
-
     return { session: rec, csrfToken, setCookies };
-  };
-
-  const buildClearCookies = (secure: boolean): string[] => {
-    const names = [
-      { name: HTTPS_SESSION_COOKIE_NAME, httpOnly: true, requireSecure: true },
-      { name: HTTPS_CSRF_COOKIE_NAME, httpOnly: false, requireSecure: true },
-      { name: DEV_SESSION_COOKIE_NAME, httpOnly: true, requireSecure: false },
-      { name: DEV_CSRF_COOKIE_NAME, httpOnly: false, requireSecure: false },
-      { name: LEGACY_SESSION_COOKIE_NAME, httpOnly: true, requireSecure: false },
-    ];
-    const out: string[] = [];
-    for (const item of names) {
-      if (item.requireSecure && !secure) continue;
-      const parts = [`${item.name}=`, "Path=/", "SameSite=Strict", "Max-Age=0"];
-      if (item.httpOnly) parts.push("HttpOnly");
-      if (secure || item.requireSecure) parts.push("Secure");
-      out.push(parts.join("; "));
-    }
-    return out;
   };
 
   const verifyMasterToken = (candidate: string): boolean => {
@@ -1030,7 +569,6 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     }
     const clientIp = extractClientIp(request, peerIp);
 
-    // 1. Authorization: Bearer <256-bit token> (for CLI & automation)
     const authz = request.headers.get("authorization")?.trim() ?? "";
     const altHeader = request.headers.get("x-panedeck-token")?.trim() ?? "";
     const bearerCandidate =
@@ -1043,29 +581,20 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
         failures.delete(clientIp);
         return { authenticated: true, viaBearer: true, rateLimited: false, session: null };
       }
-      const rl = checkWindowLimit(clientIp, PER_IP_LIMIT);
+      const rl = checkMapWindowLimit(failures, clientIp, PER_IP_LIMIT, RATE_WINDOW_MS);
       if (!rl.allowed) {
         return { authenticated: false, viaBearer: false, rateLimited: true, session: null };
       }
-      recordFailureForKey(clientIp);
+      recordMapFailureForKey(failures, clientIp, RATE_WINDOW_MS);
       audit.record({ kind: "bearer_auth", ok: false, clientIp, detail: "invalid_token" });
       return { authenticated: false, viaBearer: false, rateLimited: false, session: null };
     }
 
-    // 2. Hardened Cookie Session (__Host-panedeck-session on HTTPS, panedeck_dev_session on loopback HTTP)
     const secure = isHttpsRequest(request, peerIp);
-    const cookieHeader = request.headers.get("cookie");
-    const cName = sessionCookieName(secure);
-    const raw = parseStrictCookie(cookieHeader, cName);
-    if (!raw) {
-      return { authenticated: false, viaBearer: false, rateLimited: false, session: null };
-    }
-    const sid = parseVerifiedSid(raw);
-    if (!sid) {
-      return { authenticated: false, viaBearer: false, rateLimited: false, session: null };
-    }
-    const rec = sessions.get(sid);
-    if (!rec) {
+    const raw = parseStrictCookie(request.headers.get("cookie"), sessionCookieName(secure));
+    const sid = raw ? parseVerifiedSid(raw) : null;
+    const rec = sid ? sessions.get(sid) : undefined;
+    if (!sid || !rec) {
       return { authenticated: false, viaBearer: false, rateLimited: false, session: null };
     }
     const now = Date.now();
@@ -1078,7 +607,6 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
       return { authenticated: false, viaBearer: false, rateLimited: false, session: null };
     }
 
-    // Sliding idle timeout with throttled persistence
     rec.lastSeenAt = new Date(now).toISOString();
     rec.lastIp = clientIp;
     rec.idleExpiresAt = new Date(Math.min(expMs, now + SESSION_IDLE_TTL_SEC * 1000)).toISOString();
@@ -1087,21 +615,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
       lastDiskTouch.set(sid, now);
       persistSessions();
     }
-
     return { authenticated: true, viaBearer: false, rateLimited: false, session: rec };
-  };
-
-  const hasCsrfCookie = (request: Request, peerIp?: string | null): boolean => {
-    const secure = isHttpsRequest(request, peerIp);
-    return hasAnyCookieNamed(request.headers.get("cookie"), csrfCookieName(secure));
-  };
-
-  const verifyCsrf = (request: Request, peerIp?: string | null): boolean => {
-    const secure = isHttpsRequest(request, peerIp);
-    const cookieVal = parseStrictCookie(request.headers.get("cookie"), csrfCookieName(secure));
-    const headerVal = request.headers.get(CSRF_HEADER_NAME)?.trim() ?? "";
-    if (!cookieVal || !headerVal) return false;
-    return safeStringEqual(cookieVal, headerVal);
   };
 
   return {
@@ -1125,7 +639,11 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     buildManualLockCookie,
     buildClearManualLockCookies,
     resolveAutoUnlockScope,
-    isWebTokenLoginAllowed,
+    isWebTokenLoginAllowed: () => {
+      if (keys.allowWebTokenLogin === true) return true;
+      if (keys.allowWebTokenLogin === false) return false;
+      return !passkeyService.hasPasskeys();
+    },
     setAllowWebTokenLogin: (mode) => {
       keys.allowWebTokenLogin = mode;
       persistKeys();
@@ -1134,9 +652,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     getPinUpdatedAt: () => keys.pinHash?.updatedAt,
     setPin: (rawPin, clientIp, sidPrefix) => {
       const clean = rawPin.trim();
-      if (!PIN_REGEX.test(clean)) {
-        return { ok: false, error: "invalid_pin_format" };
-      }
+      if (!PIN_REGEX.test(clean)) return { ok: false, error: "invalid_pin_format" };
       const salt = randomBytes(16);
       const hash = derivePinScrypt(clean, salt);
       const updatedAt = new Date().toISOString();
@@ -1162,17 +678,9 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     verifyPin,
     checkPinRateLimit: (clientIp) => {
       const ipLim = checkMapWindowLimit(pinFailures, clientIp, PIN_PER_IP_LIMIT, PIN_RATE_WINDOW_MS);
-      const globalLim = checkMapWindowLimit(
-        pinFailures,
-        GLOBAL_PIN_RATE_KEY,
-        PIN_GLOBAL_LIMIT,
-        PIN_RATE_WINDOW_MS
-      );
+      const globalLim = checkMapWindowLimit(pinFailures, GLOBAL_PIN_RATE_KEY, PIN_GLOBAL_LIMIT, PIN_RATE_WINDOW_MS);
       if (!ipLim.allowed || !globalLim.allowed) {
-        return {
-          allowed: false,
-          retryAfterSec: Math.max(ipLim.retryAfterSec, globalLim.retryAfterSec, 1),
-        };
+        return { allowed: false, retryAfterSec: Math.max(ipLim.retryAfterSec, globalLim.retryAfterSec, 1) };
       }
       return { allowed: true, retryAfterSec: 0 };
     },
@@ -1183,221 +691,13 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     clearPinFailures: (clientIp) => {
       pinFailures.delete(clientIp);
     },
-    hasPasskeys: () => passkeys.length > 0,
-    listPasskeys: () => passkeys.map(toPublicPasskey),
-    deletePasskey: (id, clientIp, sidPrefix) => {
-      const before = passkeys.length;
-      passkeys = passkeys.filter((c) => c.id !== id);
-      if (passkeys.length === before) return false;
-      persistPasskeys();
-      audit.record({
-        kind: "passkey_delete",
-        ok: true,
-        clientIp,
-        sidPrefix,
-        detail: `id=${id.slice(0, 12)}`,
-      });
-      return true;
-    },
-    beginPasskeyRegistration: async (request, peerIp, sid) => {
-      pruneChallenges();
-      const { rpID, expectedOrigins } = resolveRpContext(request, peerIp);
-      const options = await generateRegistrationOptions({
-        rpName: "PaneDeck",
-        rpID,
-        userName: "owner@panedeck",
-        userDisplayName: "PaneDeck Owner",
-        userID: new Uint8Array(Buffer.from(keys.userHandleHex, "hex")),
-        attestationType: "none",
-        excludeCredentials: passkeys.map((c) => ({
-          id: c.id,
-          transports: c.transports,
-        })),
-        authenticatorSelection: {
-          residentKey: "preferred",
-          userVerification: "required",
-        },
-      });
-      const challengeId = randomBytes(16).toString("hex");
-      challenges.set(challengeId, {
-        challenge: options.challenge,
-        purpose: "register",
-        sid,
-        rpID,
-        expectedOrigins,
-        expiresAtMs: Date.now() + WEBAUTHN_CHALLENGE_TTL_MS,
-      });
-      return { challengeId, options };
-    },
-    finishPasskeyRegistration: async ({ challengeId, response, label, clientIp, sid }) => {
-      const pending = challenges.get(challengeId);
-      challenges.delete(challengeId);
-      if (!pending || pending.purpose !== "register" || pending.expiresAtMs <= Date.now()) {
-        audit.record({ kind: "passkey_register", ok: false, clientIp, detail: "expired_challenge" });
-        return { ok: false, error: "expired_or_invalid_challenge" };
-      }
-      if (pending.sid && sid && pending.sid !== sid) {
-        return { ok: false, error: "session_mismatch" };
-      }
-      try {
-        const verification = await verifyRegistrationResponse({
-          response,
-          expectedChallenge: pending.challenge,
-          expectedOrigin: pending.expectedOrigins,
-          expectedRPID: pending.rpID,
-          requireUserVerification: true,
-        });
-        if (!verification.verified || !verification.registrationInfo) {
-          audit.record({ kind: "passkey_register", ok: false, clientIp, detail: "not_verified" });
-          return { ok: false, error: "verification_failed" };
-        }
-        const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
-        const cleanLabel = label.trim().slice(0, 48) || "Passkey";
-        const stored: StoredPasskey = {
-          id: credential.id,
-          label: cleanLabel,
-          publicKeyB64Url: Buffer.from(credential.publicKey).toString("base64url"),
-          counter: credential.counter,
-          transports: credential.transports as AuthenticatorTransport[] | undefined,
-          deviceType: credentialDeviceType,
-          backedUp: credentialBackedUp,
-          createdAt: new Date().toISOString(),
-        };
-        passkeys = passkeys.filter((c) => c.id !== stored.id);
-        passkeys.push(stored);
-        persistPasskeys();
-        audit.record({
-          kind: "passkey_register",
-          ok: true,
-          clientIp,
-          sidPrefix: sid?.slice(0, 8),
-          detail: `label=${cleanLabel}`,
-        });
-        return { ok: true, passkey: toPublicPasskey(stored) };
-      } catch (err) {
-        audit.record({
-          kind: "passkey_register",
-          ok: false,
-          clientIp,
-          detail: err instanceof Error ? err.message.slice(0, 80) : "verify_error",
-        });
-        return { ok: false, error: "verification_failed" };
-      }
-    },
-    beginPasskeyAuthentication: async (request, peerIp, purpose, sid) => {
-      if (passkeys.length === 0) {
-        return { ok: false, error: "no_passkeys_enrolled" };
-      }
-      pruneChallenges();
-      const { rpID, expectedOrigins } = resolveRpContext(request, peerIp);
-      const options = await generateAuthenticationOptions({
-        rpID,
-        userVerification: "required",
-        allowCredentials: passkeys.map((c) => ({
-          id: c.id,
-          transports: c.transports,
-        })),
-      });
-      const challengeId = randomBytes(16).toString("hex");
-      challenges.set(challengeId, {
-        challenge: options.challenge,
-        purpose,
-        sid,
-        rpID,
-        expectedOrigins,
-        expiresAtMs: Date.now() + WEBAUTHN_CHALLENGE_TTL_MS,
-      });
-      return { ok: true, challengeId, options };
-    },
-    finishPasskeyAuthentication: async ({
-      challengeId,
-      response,
-      purpose,
-      clientIp,
-      sid,
-    }) => {
-      const pending = challenges.get(challengeId);
-      challenges.delete(challengeId);
-      if (!pending || pending.purpose !== purpose || pending.expiresAtMs <= Date.now()) {
-        audit.record({ kind: `passkey_${purpose}`, ok: false, clientIp, detail: "expired_challenge" });
-        return { ok: false, error: "expired_or_invalid_challenge" };
-      }
-      if (purpose === "stepup" && (!sid || pending.sid !== sid)) {
-        return { ok: false, error: "session_mismatch" };
-      }
-      const cred = passkeys.find((c) => c.id === response.id);
-      if (!cred) {
-        audit.record({ kind: `passkey_${purpose}`, ok: false, clientIp, detail: "unknown_credential" });
-        return { ok: false, error: "unknown_credential" };
-      }
-      try {
-        const verification = await verifyAuthenticationResponse({
-          response,
-          expectedChallenge: pending.challenge,
-          expectedOrigin: pending.expectedOrigins,
-          expectedRPID: pending.rpID,
-          requireUserVerification: true,
-          credential: {
-            id: cred.id,
-            publicKey: new Uint8Array(Buffer.from(cred.publicKeyB64Url, "base64url")),
-            counter: cred.counter,
-            transports: cred.transports,
-          },
-        });
-        if (!verification.verified) {
-          audit.record({ kind: `passkey_${purpose}`, ok: false, clientIp, detail: "not_verified" });
-          return { ok: false, error: "verification_failed" };
-        }
-        const newCounter = verification.authenticationInfo.newCounter;
-        // Clone detection: when an authenticator tracks a non-zero counter, it must strictly advance.
-        if (cred.counter > 0 && newCounter > 0 && newCounter <= cred.counter) {
-          audit.record({
-            kind: `passkey_${purpose}`,
-            ok: false,
-            clientIp,
-            detail: "cloned_counter_detected",
-          });
-          return { ok: false, error: "authenticator_counter_anomaly" };
-        }
-        cred.counter = newCounter;
-        cred.lastUsedAt = new Date().toISOString();
-        persistPasskeys();
-
-        if (purpose === "stepup" && sid) {
-          const until = grantSessionStepUp(sid);
-          audit.record({
-            kind: "stepup_passkey",
-            ok: true,
-            clientIp,
-            sidPrefix: sid.slice(0, 8),
-            detail: `passkey=${cred.label}`,
-          });
-          return { ok: true, reauthUntil: until ?? undefined, passkeyId: cred.id };
-        }
-        audit.record({
-          kind: "passkey_login",
-          ok: true,
-          clientIp,
-          detail: `passkey=${cred.label}`,
-        });
-        return { ok: true, passkeyId: cred.id };
-      } catch (err) {
-        audit.record({
-          kind: `passkey_${purpose}`,
-          ok: false,
-          clientIp,
-          detail: err instanceof Error ? err.message.slice(0, 80) : "verify_error",
-        });
-        return { ok: false, error: "verification_failed" };
-      }
-    },
+    ...passkeyService,
+    verifyMasterToken,
     createPairingCode: (ttlSec = PAIR_CODE_TTL_SEC) => {
       const ttl = ttlSec > 0 ? ttlSec : PAIR_CODE_TTL_SEC;
       const bytes = randomBytes(12);
       let raw = "";
-      for (let i = 0; i < 12; i++) {
-        raw += PAIR_ALPHABET[bytes[i]! % PAIR_ALPHABET.length];
-      }
+      for (let i = 0; i < 12; i++) raw += PAIR_ALPHABET[bytes[i]! % PAIR_ALPHABET.length];
       const now = Date.now();
       const expiresAtMs = now + ttl * 1000;
       for (const [k, v] of pairCodes.entries()) {
@@ -1410,12 +710,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
       }
       const hashHex = sha256Hex(raw);
       pairCodes.set(hashHex, { hashHex, expiresAtMs });
-      return {
-        code: raw,
-        formatted: formatPairCode(raw),
-        expiresAt: new Date(expiresAtMs).toISOString(),
-        ttlSeconds: ttl,
-      };
+      return { code: raw, formatted: formatPairCode(raw), expiresAt: new Date(expiresAtMs).toISOString(), ttlSeconds: ttl };
     },
     consumePairingCode: (rawCode) => {
       const norm = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -1440,11 +735,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
       }
       const hashHex = sha256Hex(ticket);
       launchTickets.set(hashHex, { hashHex, expiresAtMs });
-      return {
-        ticket,
-        expiresAt: new Date(expiresAtMs).toISOString(),
-        ttlSeconds: ttl,
-      };
+      return { ticket, expiresAt: new Date(expiresAtMs).toISOString(), ttlSeconds: ttl };
     },
     consumeLaunchTicket: (rawTicket) => {
       const trimmed = rawTicket.trim();
@@ -1459,12 +750,19 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
       launchTickets.delete(hashHex);
       return entry.expiresAtMs > now;
     },
-    verifyMasterToken,
     issueSession,
-    buildClearCookies,
+    buildClearCookies: buildCookieClearList,
     authenticateRequest,
-    verifyCsrf,
-    hasCsrfCookie,
+    hasCsrfCookie: (request, peerIp) => {
+      const secure = isHttpsRequest(request, peerIp);
+      return hasAnyCookieNamed(request.headers.get("cookie"), csrfCookieName(secure));
+    },
+    verifyCsrf: (request, peerIp) => {
+      const secure = isHttpsRequest(request, peerIp);
+      const cookieVal = parseStrictCookie(request.headers.get("cookie"), csrfCookieName(secure));
+      const headerVal = request.headers.get(CSRF_HEADER_NAME)?.trim() ?? "";
+      return Boolean(cookieVal && headerVal) && safeStringEqual(cookieVal!, headerVal);
+    },
     isSessionSteppedUp,
     grantSessionStepUp,
     listSessions: (currentSid) => {
@@ -1511,14 +809,12 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
       persistSessions();
       return count;
     },
-    checkRateLimit: (clientIp) => checkWindowLimit(clientIp, PER_IP_LIMIT),
-    checkGlobalPairLimit: () => checkWindowLimit(GLOBAL_PAIR_RATE_KEY, GLOBAL_PAIR_LIMIT),
-    recordAuthFailure: (clientIp) => recordFailureForKey(clientIp),
-    recordGlobalPairFailure: () => recordFailureForKey(GLOBAL_PAIR_RATE_KEY),
+    checkRateLimit: (clientIp) => checkMapWindowLimit(failures, clientIp, PER_IP_LIMIT, RATE_WINDOW_MS),
+    checkGlobalPairLimit: () => checkMapWindowLimit(failures, GLOBAL_PAIR_RATE_KEY, GLOBAL_PAIR_LIMIT, RATE_WINDOW_MS),
+    recordAuthFailure: (clientIp) => recordMapFailureForKey(failures, clientIp, RATE_WINDOW_MS),
+    recordGlobalPairFailure: () => recordMapFailureForKey(failures, GLOBAL_PAIR_RATE_KEY, RATE_WINDOW_MS),
     clearAuthFailures: (clientIp) => {
       failures.delete(clientIp);
     },
   };
 }
-
-export type { AuthAuditEntry };

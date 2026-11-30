@@ -9,6 +9,7 @@ import {
   SMART_IMAGE_MODES,
   discoverPeers,
   fetchUsbDevices,
+  postConfigReset,
   postLearnUsbHub,
   putConfig,
   type AudioProvider,
@@ -128,6 +129,7 @@ export function ModeSettingsDialog({
   const [discoveredPeers, setDiscoveredPeers] = useState<DiscoveredPeer[]>([]);
   const [discoveringPeers, setDiscoveringPeers] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     if (!config || !open) return;
@@ -330,6 +332,21 @@ export function ModeSettingsDialog({
     if (res.ok && Array.isArray(res.peers)) {
       setDiscoveredPeers(res.peers);
       if (res.peers.length === 0) toast.info(t("peer.noPeers"));
+    }
+  };
+
+  const handleResetDisplayDefaults = async () => {
+    if (!config || resetting || saving) return;
+    setResetting(true);
+    const res = await postConfigReset({ scope: "display" });
+    setResetting(false);
+    if (res.ok && res.config) {
+      onSaved(res.config);
+      toast.success(
+        t("settingsDlg.resetDone", { profile: res.profileId ?? res.config.profileId })
+      );
+    } else {
+      toast.error(t("settingsDlg.resetFailed"));
     }
   };
 
@@ -568,6 +585,8 @@ export function ModeSettingsDialog({
                   discoveringPeers={discoveringPeers}
                   discoveredPeers={discoveredPeers}
                   onDiscoverPeers={handleDiscoverPeers}
+                  resetting={resetting}
+                  onResetDisplayDefaults={handleResetDisplayDefaults}
                 />
               </form>
 

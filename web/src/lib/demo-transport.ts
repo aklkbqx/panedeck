@@ -6,294 +6,32 @@ import type {
   DisplaySummary,
   KvmStatus,
   LogEntry,
-  MonitorProfile,
   MonitorStatePayload,
   PublicMonitorConfig,
   VcpDiffEntry,
 } from "./api";
-
-const HARD_BLOCKED_VCP = new Set([0x04, 0x05, 0x06, 0x08, 0x0a, 0xb0]);
-
-const SAFE_INSPECTOR_CODES = [
-  "0x10",
-  "0x12",
-  "0x14",
-  "0x60",
-  "0x62",
-  "0x8D",
-  "0xA5",
-  "0xD6",
-  "0xDC",
-  "0xE0",
-  "0xE1",
-  "0xE2",
-  "0xE3",
-  "0xE4",
-  "0xE5",
-  "0xE6",
-  "0xE7",
-  "0xE8",
-  "0xE9",
-  "0xEB",
-  "0xF0",
-  "0xF1",
-  "0xF4",
-  "0xF5",
-  "0xF6",
-] as const;
-
-const PHILIPS_PROFILE: MonitorProfile = {
-  schemaVersion: 1,
-  license: "CC0-1.0",
-  id: "philips-499p9h",
-  verified: true,
-  displayName: 'Philips Brilliance 499P9H (49" 32:9)',
-  vendor: "Philips",
-  edidPnp: "PHL",
-  edidProductCodes: ["0xC16F", "0xC170"],
-  modelMatchers: ["499P9", "PHL 499P9"],
-  aspectRatio: "32:9",
-  nativeWidth: 5120,
-  nativeHeight: 1440,
-  transports: ["ddc-native", "software-gamma"],
-  luminanceVcp: "0x10",
-  contrastVcp: "0x12",
-  speakerVcp: "0x62",
-  muteVcp: "0x8D",
-  pbpVcp: "0xA5",
-  pbpOnValue: 512,
-  pbpOffValue: 0,
-  pbpReadbackActiveMin: 1,
-  pbpHalfWidth: 2560,
-  pbpSwapVcp: "0xF6",
-  pbpSwapValue: 1,
-  usbBounceInputVcp: 0x10,
-  cmdDelayMs: 65,
-  wakeDelayMs: 1400,
-  inputs: [
-    { id: "dp", label: "DisplayPort", vcp: "0x60", value: 15, hex: "0x0F" },
-    { id: "usbc", label: "USB-C", vcp: "0x60", value: 16, hex: "0x10" },
-    { id: "hdmi1", label: "HDMI 1", vcp: "0x60", value: 17, hex: "0x11" },
-    { id: "hdmi2", label: "HDMI 2", vcp: "0x60", value: 18, hex: "0x12" },
-  ],
-  notes: "In-browser simulated monitor running via DemoTransport (zero real hardware writes).",
-};
-
-const GENERIC_PROFILE: MonitorProfile = {
-  ...PHILIPS_PROFILE,
-  id: "generic-mccs",
-  displayName: "Universal VESA MCCS v2.2a Baseline",
-  vendor: "Generic",
-  edidPnp: "ANY",
-  edidProductCodes: [],
-  modelMatchers: [],
-  aspectRatio: "16:9",
-  nativeWidth: 3840,
-  nativeHeight: 2160,
-  pbpVcp: "",
-  pbpOnValue: null,
-  pbpOffValue: null,
-  pbpHalfWidth: null,
-  pbpSwapVcp: "",
-  pbpSwapValue: null,
-  usbBounceInputVcp: null,
-  notes: "Universal VESA MCCS v2.2a baseline profile.",
-};
-
-interface DemoRegBank {
-  [hex: string]: { code: number; current: number; max: number; type: number };
-}
+import {
+  createInitialDemoConfig,
+  createInitialDemoRegisters,
+  GENERIC_PROFILE,
+  HARD_BLOCKED_VCP,
+  PHILIPS_PROFILE,
+  SAFE_INSPECTOR_CODES,
+  type DemoRegBank,
+} from "./demo-fixtures";
 
 type DemoEventListener = (type: string, payload: Record<string, unknown>) => void;
 
 const listeners = new Set<DemoEventListener>();
 
-let registers: Record<number, DemoRegBank> = {
-  0: {
-    "0x10": { code: 0x10, current: 70, max: 100, type: 0 },
-    "0x12": { code: 0x12, current: 50, max: 100, type: 0 },
-    "0x14": { code: 0x14, current: 5, max: 11, type: 0 },
-    "0x60": { code: 0x60, current: 15, max: 255, type: 0 },
-    "0x62": { code: 0x62, current: 45, max: 100, type: 0 },
-    "0x8D": { code: 0x8d, current: 2, max: 2, type: 0 },
-    "0xA5": { code: 0xa5, current: 0, max: 65535, type: 0 },
-    "0xDC": { code: 0xdc, current: 0, max: 16, type: 0 },
-    "0xF6": { code: 0xf6, current: 0, max: 1, type: 0 },
-  },
-  1: {
-    "0x10": { code: 0x10, current: 55, max: 100, type: 0 },
-    "0x12": { code: 0x12, current: 50, max: 100, type: 0 },
-    "0x14": { code: 0x14, current: 5, max: 11, type: 0 },
-    "0x60": { code: 0x60, current: 15, max: 255, type: 0 },
-    "0x62": { code: 0x62, current: 35, max: 100, type: 0 },
-    "0x8D": { code: 0x8d, current: 2, max: 2, type: 0 },
-  },
-};
+let registers: Record<number, DemoRegBank> = createInitialDemoRegisters();
 
 let softwareGamma = 75;
 let kvmRunning = false;
 let audioActive = false;
 let currentOutput = "Studio Monitors";
 
-let demoConfig: PublicMonitorConfig = {
-  schemaVersion: 2,
-  monitorName: "PHL 499P9 (Browser Demo)",
-  publicHost: "https://panedeck.aklkbqx.com",
-  securityTier: "localhost",
-  profileId: "philips-499p9h",
-  setupCompleted: true,
-  authAccess: { autoUnlockLocalhost: true, autoUnlockLan: false },
-  modules: {
-    pbp: true,
-    kvm: true,
-    kvmProvider: "deskflow",
-    audio: true,
-    audioProvider: "native-os",
-    peerRelay: false,
-  },
-  usbHubBinding: { vidPid: "0424:2734", label: "Monitor USB 3.2 Hub (Sim)" },
-  displays: [
-    {
-      id: "sim-phl-0",
-      name: "PHL 499P9",
-      profileId: "philips-499p9h",
-      preferSoftwareDimming: false,
-      serviceIndex: 0,
-    },
-    {
-      id: "sim-del-1",
-      name: "DELL U2723QE",
-      profileId: "generic-mccs",
-      preferSoftwareDimming: false,
-      serviceIndex: 1,
-    },
-  ],
-  hosts: [
-    { id: "primary", label: "Primary Host", os: "macos", role: "primary", inputVcp: 15 },
-    { id: "peer", label: "Peer Workstation", os: "windows", role: "peer", inputVcp: 17 },
-  ],
-  scenes: [
-    {
-      id: "mac",
-      label: "Primary Full",
-      subtitle: "DisplayPort 32:9",
-      kind: "single-host",
-      primaryHostId: "primary",
-      pbpEnabled: false,
-    },
-    {
-      id: "split",
-      label: "Split PBP",
-      subtitle: "50:50 Dual Host + KVM",
-      kind: "split-pbp",
-      primaryHostId: "primary",
-      secondaryHostId: "peer",
-      pbpEnabled: true,
-    },
-    {
-      id: "windows",
-      label: "Peer Full",
-      subtitle: "HDMI 1 Workstation",
-      kind: "single-host",
-      primaryHostId: "peer",
-      pbpEnabled: false,
-    },
-  ],
-  modes: {
-    mac: {
-      id: "mac",
-      label: "Primary Full",
-      subtitle: "DisplayPort · Fullscreen",
-      inputVcp: 15,
-      usbBounceInputVcp: 16,
-      usbVcp: "",
-      usbValue: null,
-      brightness: null,
-      contrast: null,
-      smartImage: null,
-      colorTemp: null,
-    },
-    windows: {
-      id: "windows",
-      label: "Peer Full",
-      subtitle: "HDMI 1 · Fullscreen",
-      inputVcp: 17,
-      usbBounceInputVcp: 16,
-      usbVcp: "",
-      usbValue: null,
-      brightness: null,
-      contrast: null,
-      smartImage: null,
-      colorTemp: null,
-    },
-  },
-  split: {
-    label: "Split PBP",
-    subtitle: "Primary Left · Peer Right + LAN KVM",
-    layout: "mac-left",
-    pbpOnVcp: "0xA5",
-    pbpOnValue: 512,
-    pbpOffVcp: "0xA5",
-    pbpOffValue: 0,
-    pbpSwapVcp: "0xF6",
-    pbpSwapValue: 1,
-    autoWatchPbp: true,
-    autoManageDeskflow: true,
-    autoStartDeskflowOnSplit: false,
-    swapCmdCtrlOnWindows: true,
-    macScreenName: "primary-host",
-    windowsScreenName: "peer-host",
-    deskflowPort: 24800,
-    windowsHost: "192.0.2.25",
-    launchAgentLabel: "org.deskflow.server",
-  },
-  audio: {
-    autoManageWithMode: true,
-    audioOnWindowsMode: true,
-    restoreMonitorAudioOnOff: true,
-    windowsSshAlias: "peer",
-    windowsHost: "192.0.2.25",
-    serverPort: 10999,
-    macUdpPort: 10997,
-    windowsUdpPort: 10996,
-    outputDevice: currentOutput,
-    serverLabel: "dev.panedeck.aooserver",
-    receiverLabel: "dev.panedeck.audio-receiver",
-    windowsTaskName: "PaneDeck-Audio-Sender",
-  },
-  peerRelay: {
-    enabled: false,
-    windowsUrl: "",
-    hasToken: false,
-  },
-  inputs: [
-    { id: "dp", vcpValue: 15, hex: "0x0F", portLabel: "DisplayPort", deviceName: "Primary Host" },
-    { id: "usbc", vcpValue: 16, hex: "0x10", portLabel: "USB-C", deviceName: "USB-C / Hub" },
-    { id: "hdmi1", vcpValue: 17, hex: "0x11", portLabel: "HDMI 1", deviceName: "Peer Host" },
-    { id: "hdmi2", vcpValue: 18, hex: "0x12", portLabel: "HDMI 2", deviceName: "HDMI 2" },
-  ],
-  usbControls: [],
-  presets: [
-    {
-      id: "work-day",
-      name: "Daylight Work",
-      badge: "70% · 50%",
-      actions: [
-        { vcp: "0x10", value: 70 },
-        { vcp: "0x12", value: 50 },
-      ],
-    },
-    {
-      id: "work-night",
-      name: "Late Night",
-      badge: "25% · 45%",
-      actions: [
-        { vcp: "0x10", value: 25 },
-        { vcp: "0x12", value: 45 },
-      ],
-    },
-  ],
-};
+let demoConfig: PublicMonitorConfig = createInitialDemoConfig(currentOutput);
 
 let logs: LogEntry[] = [
   {
@@ -698,6 +436,36 @@ export async function demoFetch(
     return jsonResponse({ ok: true, mirroredCount: 0, panelCount: 2, durationMs: 8 });
   }
 
+  if (method === "POST" && path === "/api/display/reset-picture") {
+    const defaults = { brightness: 70, contrast: 50, volume: 50, mute: 2, smartImage: 0, colorTemp: 5 };
+    const isSoftOnly =
+      body.serviceIndex === 2 ||
+      (typeof body.displayId === "string" && body.displayId.includes("internal"));
+    if (isSoftOnly) {
+      softwareGamma = defaults.brightness;
+      if (body.syncAllDisplays === true) {
+        registers[0]!["0x10"] = { code: 0x10, current: defaults.brightness, max: 100, type: 0 };
+        registers[1]!["0x10"] = { code: 0x10, current: defaults.brightness, max: 100, type: 0 };
+      }
+    } else {
+      const svc = typeof body.serviceIndex === "number" && body.serviceIndex === 1 ? 1 : 0;
+      registers[svc]!["0x10"] = { code: 0x10, current: defaults.brightness, max: 100, type: 0 };
+      registers[svc]!["0x12"] = { code: 0x12, current: defaults.contrast, max: 100, type: 0 };
+      registers[svc]!["0x62"] = { code: 0x62, current: defaults.volume, max: 100, type: 0 };
+      registers[svc]!["0x8D"] = { code: 0x8d, current: defaults.mute, max: 2, type: 0 };
+      registers[svc]!["0xDC"] = { code: 0xdc, current: defaults.smartImage, max: 255, type: 0 };
+      registers[svc]!["0x14"] = { code: 0x14, current: defaults.colorTemp, max: 255, type: 0 };
+      if (body.syncAllDisplays === true) {
+        registers[svc === 0 ? 1 : 0]!["0x10"] = { code: 0x10, current: defaults.brightness, max: 100, type: 0 };
+        softwareGamma = defaults.brightness;
+      }
+    }
+    const transport = isSoftOnly ? "software-gamma" : "ddc";
+    appendLog("info", "ddc", "picture.reset", true, `Reset picture & sound defaults (${transport}, Demo)`);
+    emitDemoEvent("state_changed", { reason: "picture_reset", transport });
+    return jsonResponse({ ok: true, transport, values: defaults, durationMs: 8 });
+  }
+
   if (method === "POST" && path.startsWith("/api/mode/")) {
     const modeId = path.slice("/api/mode/".length);
     if (modeId === "split") {
@@ -947,6 +715,42 @@ export async function demoFetch(
     demoConfig = { ...demoConfig, ...(body as Partial<PublicMonitorConfig>) };
     emitDemoEvent("state_changed", { reason: "config_update" });
     return jsonResponse({ ok: true, config: demoConfig });
+  }
+
+  if (method === "POST" && path === "/api/config/reset") {
+    const scope = body.scope === "all" ? "all" : "display";
+    demoConfig = {
+      ...demoConfig,
+      usbHubBinding: { vidPid: "" },
+      modes: {
+        mac: {
+          ...demoConfig.modes.mac,
+          inputVcp: 16,
+          usbBounceInputVcp: 16,
+          usbVcp: "",
+          usbValue: null,
+          brightness: null,
+          contrast: null,
+          smartImage: null,
+          colorTemp: null,
+        },
+        windows: {
+          ...demoConfig.modes.windows,
+          inputVcp: 17,
+          usbBounceInputVcp: null,
+          usbVcp: "",
+          usbValue: null,
+          brightness: null,
+          contrast: null,
+          smartImage: null,
+          colorTemp: null,
+        },
+      },
+      split: { ...demoConfig.split, layout: "mac-left" },
+    };
+    appendLog("info", "system", "config.reset", true, `Reset ${scope} settings to ${demoConfig.profileId} defaults`);
+    emitDemoEvent("state_changed", { reason: "config_reset", scope, profileId: demoConfig.profileId });
+    return jsonResponse({ ok: true, scope, profileId: demoConfig.profileId, config: demoConfig });
   }
 
   if (method === "POST" && path === "/api/setup/complete") {

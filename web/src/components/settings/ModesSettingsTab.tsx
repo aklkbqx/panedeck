@@ -1,6 +1,7 @@
 import * as Tabs from "@radix-ui/react-tabs";
-import { Loader2 } from "lucide-react";
+import { Loader2, RotateCcw } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import { useState } from "react";
 import { useI18n } from "../../i18n";
 import type { DiscoveredPeer, PublicMonitorConfig } from "../../lib/api";
 import { COLLAPSE_TRANSITION } from "../../lib/motion";
@@ -62,6 +63,8 @@ export interface ModesSettingsTabProps {
   discoveringPeers: boolean;
   discoveredPeers: DiscoveredPeer[];
   onDiscoverPeers: () => Promise<void>;
+  resetting: boolean;
+  onResetDisplayDefaults: () => Promise<void>;
 }
 
 export function ModesSettingsTab({
@@ -114,8 +117,11 @@ export function ModesSettingsTab({
   discoveringPeers,
   discoveredPeers,
   onDiscoverPeers,
+  resetting,
+  onResetDisplayDefaults,
 }: ModesSettingsTabProps) {
   const { t } = useI18n();
+  const [confirmReset, setConfirmReset] = useState(false);
 
   return (
     <Tabs.Content value="modes" className="outline-none">
@@ -324,6 +330,62 @@ export function ModesSettingsTab({
               </motion.div>
             )}
           </AnimatePresence>
+        </SettingSection>
+
+        <SettingSection title={t("settingsDlg.resetSectionTitle")} accent="neutral">
+          <div className="flex flex-col gap-3 py-1.5">
+            <p className="text-[12px] leading-[1.5] text-ink-3">
+              {t("settingsDlg.resetSectionDesc", { profile: config.profileId || "generic-mccs" })}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {confirmReset ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={resetting}
+                    aria-busy={resetting || undefined}
+                    onClick={() => {
+                      setConfirmReset(false);
+                      void onResetDisplayDefaults();
+                    }}
+                    className="tactile inline-flex min-h-[40px] items-center gap-1.5 rounded-[8px] bg-fault-dim px-3 text-[12.5px] font-semibold text-fault hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-fault/60 disabled:opacity-50 sm:min-h-[36px]"
+                  >
+                    {resetting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {resetting ? t("settingsDlg.resetBusy") : t("settingsDlg.resetConfirmBtn")}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resetting}
+                    onClick={() => setConfirmReset(false)}
+                    className="tactile inline-flex min-h-[40px] items-center rounded-[8px] bg-bay px-3 text-[12.5px] text-ink-2 hover:bg-keycap-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-50 sm:min-h-[36px]"
+                  >
+                    {t("settingsDlg.resetCancelBtn")}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={resetting}
+                  aria-busy={resetting || undefined}
+                  onClick={() => setConfirmReset(true)}
+                  className="tactile inline-flex min-h-[40px] items-center gap-1.5 rounded-[8px] bg-bay px-3 text-[12.5px] font-medium text-ink hover:bg-keycap-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-50 sm:min-h-[36px]"
+                >
+                  {resetting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-signal" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5 text-ink-2" />
+                  )}
+                  <span>{resetting ? t("settingsDlg.resetBusy") : t("settingsDlg.resetBtn")}</span>
+                </button>
+              )}
+            </div>
+          </div>
         </SettingSection>
       </div>
     </Tabs.Content>

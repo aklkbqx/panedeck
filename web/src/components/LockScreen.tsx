@@ -1,4 +1,5 @@
 import { startAuthentication } from "@simplewebauthn/browser";
+import { classifyWebAuthnError } from "../lib/webauthn-error";
 import {
   Check,
   ChevronDown,
@@ -194,9 +195,12 @@ export function LockScreen({
     try {
       const optRes = await postPasskeyLoginOptions();
       if (!optRes.ok || !optRes.challengeId || !optRes.options) {
-        setErrorMsg(
-          t("lock.noPasskeyYet")
-        );
+        if (optRes.error === "no_passkey_for_origin") {
+          setErrorMsg(t("lock.passkeyDifferentOrigin", { host: optRes.rpId ?? currentHost }));
+          setShowPairSection(true);
+        } else {
+          setErrorMsg(t("lock.noPasskeyYet"));
+        }
         setSubmittingKind(null);
         return;
       }
@@ -210,11 +214,14 @@ export function LockScreen({
       setErrorMsg(t("lock.passkeyFailed"));
     } catch (err) {
       setSubmittingKind(null);
-      const msg = err instanceof Error ? err.message : "";
-      if (/cancel|abort|NotAllowedError/i.test(msg)) {
-        setErrorMsg(t("lock.passkeyCancelled"));
-      } else {
+      const kind = classifyWebAuthnError(err);
+      if (kind === "cancelled_or_no_match") {
+        setErrorMsg(t("lock.passkeyNoMatchOrCancelled"));
+        setShowPairSection(true);
+      } else if (kind === "domain_error") {
         setErrorMsg(t("lock.passkeyUnavailableOrigin"));
+      } else {
+        setErrorMsg(t("lock.passkeyFailed"));
       }
     }
   };

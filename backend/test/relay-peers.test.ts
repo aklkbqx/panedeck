@@ -821,4 +821,84 @@ describe("Regression fixes: Relay serviceIndex=0 fallback, PBP swap USB/audio sy
     }
   });
 
+  it("falls back to Peer Relay when local USB-C DDC is degraded (phantom lone 0x60 without 0x10)", async () => {
+    const cfg = tempCfg();
+    const app = createApp({
+      ddc: {
+        run: async (args) => {
+          if (args[0] === "status") {
+            // Simulates Apple Silicon USB-C degraded DDC returning only stale 0x60=17 while 0x10/0x12/0xA5 fail
+            return {
+              ok: true,
+              serviceIndex: 0,
+              responsive: true,
+              values: { "0x60": { code: 0x60, current: 17, max: 19, type: 0 } },
+            };
+          }
+          return { ok: true };
+        },
+      },
+      kvm: makeMockKvm().controller,
+      audio: makeMockAudio().controller,
+      authDisabled: true,
+      configPath: cfg,
+      displayInspector: async () => makeDisplay({ name: "PHL 499P9", asleep: false }),
+      usbInspector: async () => ({
+        hubAttachedToMac: true,
+        webcamDetected: true,
+        monitorLanDetected: true,
+        peripherals: ["Keychron"],
+      }),
+      fetchImpl: (async (url: string | URL) => {
+        const u = String(url);
+        if (u.endsWith("/health")) {
+          return new Response(JSON.stringify({ ok: true, version: "3.3.0" }), { status: 200 });
+        }
+        if (u.includes("/vcp/batch")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              values: {
+                "0x60": { code: 0x60, current: 16, max: 19 },
+                "0x10": { code: 0x10, current: 100, max: 100 },
+                "0x12": { code: 0x12, current: 55, max: 100 },
+                "0xA5": { code: 0xa5, current: 0, max: 512 },
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ ok: false }), { status: 404 });
+      }) as typeof fetch,
+    });
+
+    try {
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            modes: {
+              mac: { inputVcp: 16 },
+              windows: { inputVcp: 17 },
+            },
+            peerRelay: { enabled: true, windowsUrl: "http://192.0.2.200:3850", token: "tok" },
+          }),
+        })
+      );
+
+      const res = await app.handle(new Request("http://localhost/api/state"));
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as {
+        activeMode: string;
+        ddc: { via: string; values: Record<string, { current: number }> };
+      };
+      expect(json.ddc.via).toBe("windows-relay");
+      expect(json.ddc.values["0x60"]?.current).toBe(16);
+      expect(json.ddc.values["0x10"]?.current).toBe(100);
+      expect(json.activeMode).toBe("mac");
+    } finally {
+      rmSync(cfg, { force: true });
+    }
+  });
 });

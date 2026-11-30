@@ -56,5 +56,33 @@ describe("Browser-Only DemoTransport", () => {
     expect(diff.status).toBe(200);
     const diffJson = (await diff.json()) as { yaml: string };
     expect(diffJson.yaml).toContain("license: CC0-1.0");
+
+    const resetPic = await demoFetch("/api/display/reset-picture", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    expect(resetPic.status).toBe(200);
+    const resetPicJson = (await resetPic.json()) as {
+      ok: boolean;
+      transport: string;
+      values: { brightness: number; contrast: number };
+    };
+    expect(resetPicJson.ok).toBe(true);
+    expect(resetPicJson.transport).toBe("ddc");
+    expect(resetPicJson.values.brightness).toBe(70);
+    expect(resetPicJson.values.contrast).toBe(50);
+
+    const resetCfg = await demoFetch("/api/config/reset", {
+      method: "POST",
+      body: JSON.stringify({ scope: "display" }),
+    });
+    expect(resetCfg.status).toBe(200);
+    const resetCfgJson = (await resetCfg.json()) as {
+      ok: boolean;
+      config: { split: { layout: string }; modes: { mac: { usbBounceInputVcp: number | null } } };
+    };
+    expect(resetCfgJson.ok).toBe(true);
+    expect(resetCfgJson.config.split.layout).toBe("mac-left");
+    expect(resetCfgJson.config.modes.mac.usbBounceInputVcp).toBe(16);
   });
 });

@@ -24,6 +24,7 @@ import {
 import { createAuthRoutes } from "./server/routes/auth";
 import { createBridgeRoutes } from "./server/routes/bridges";
 import { createControlRoutes } from "./server/routes/control";
+import { createResetRoutes } from "./server/routes/reset";
 import { createSystemRoutes } from "./server/routes/system";
 import { createTelemetryRoutes } from "./server/routes/telemetry";
 
@@ -172,6 +173,7 @@ export function createApp(deps: AppDeps = {}) {
     })
     .use(createAuthRoutes(ctx))
     .use(createSystemRoutes(ctx))
+    .use(createResetRoutes(ctx))
     .use(createTelemetryRoutes(ctx))
     .use(createBridgeRoutes(ctx))
     .use(createControlRoutes(ctx))

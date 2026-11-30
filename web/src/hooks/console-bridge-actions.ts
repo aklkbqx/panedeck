@@ -1,0 +1,184 @@
+import { toast } from "sonner";
+import {
+  postAudioStart,
+  postAudioStop,
+  postKvmStart,
+  postKvmStop,
+  postKvmSwapLayout,
+  postSetAudioOutput,
+  postWakeWindows,
+  postWorkflowStopAll,
+} from "../lib/api";
+import type { ConsoleStateHandle } from "./useConsoleState";
+
+export async function runToggleDeskflow(cs: ConsoleStateHandle) {
+  const { t, state, busyAction, setBusyAction, setProgressPhase, setState } = cs;
+  if (busyAction) return;
+  const running = Boolean(state?.kvm?.serverRunning);
+  setBusyAction("kvm:toggle");
+  setProgressPhase(running ? "stopping_kvm" : "starting_kvm");
+  const toastId = toast.loading(running ? t("appToast.kvmStopping") : t("appToast.kvmStarting"));
+  let res: Awaited<ReturnType<typeof postKvmStart>>;
+  try {
+    res = running ? await postKvmStop() : await postKvmStart();
+  } catch {
+    res = { ok: false, running, error: "network_error" };
+  } finally {
+    setBusyAction(null);
+  }
+  if (res.kvm) setState((prev) => (prev ? { ...prev, kvm: res.kvm! } : prev));
+  if (res.ok) {
+    toast.success(running ? t("appToast.kvmStopped") : t("appToast.kvmStarted"), { id: toastId });
+  } else {
+    toast.error(t("appToast.kvmFailed", { error: res.error ?? "check_deskflow" }), { id: toastId });
+  }
+}
+
+export async function runSelectAudioOutput(cs: ConsoleStateHandle, deviceName: string) {
+  const { t, busyAction, setBusyAction, scheduleQuietRefresh } = cs;
+  if (!deviceName.trim() || busyAction) return;
+  setBusyAction("audio:output");
+  const toastId = toast.loading(t("appToast.audioOutputSwitching", { device: deviceName }));
+  let res: Awaited<ReturnType<typeof postSetAudioOutput>>;
+  try {
+    res = await postSetAudioOutput(deviceName, true);
+  } catch {
+    res = { ok: false, error: "network_error" };
+  } finally {
+    setBusyAction(null);
+  }
+  if (res.ok) {
+    toast.success(t("appToast.audioOutputSet", { device: res.selected ?? deviceName }), {
+      id: toastId,
+    });
+    scheduleQuietRefresh(150);
+  } else {
+    toast.error(res.error ?? t("appToast.audioOutputFailed"), { id: toastId });
+  }
+}
+
+export async function runToggleAudio(cs: ConsoleStateHandle) {
+  const { t, state, busyAction, setBusyAction, setProgressPhase, setState } = cs;
+  if (busyAction) return;
+  const active = Boolean(state?.audio?.active);
+  setBusyAction("audio:toggle");
+  setProgressPhase(active ? "stopping_audio" : "starting_audio");
+  const toastId = toast.loading(active ? t("appToast.audioStopping") : t("appToast.audioStarting"));
+  let res: Awaited<ReturnType<typeof postAudioStart>>;
+  try {
+    res = active ? await postAudioStop() : await postAudioStart();
+  } catch {
+    res = { ok: false, active, state: state?.audio?.state ?? "stopped", error: "network_error" };
+  } finally {
+    setBusyAction(null);
+  }
+  if (res.audio) setState((prev) => (prev ? { ...prev, audio: res.audio! } : prev));
+  if (res.ok) {
+    const dirBadge =
+      res.direction === "mac-to-win"
+        ? " (Mac → Win)"
+        : res.direction === "win-to-mac"
+          ? " (Win → Mac)"
+          : "";
+    toast.success(
+      active ? t("appToast.audioStopped") : t("appToast.audioStarted", { dir: dirBadge }),
+      { id: toastId }
+    );
+  } else if (res.error === "mac_loopback_missing") {
+    toast.warning(t("appToast.blackholeMissing"), { id: toastId, duration: 7000 });
+  } else {
+    toast.error(t("appToast.audioFailed", { error: res.error ?? "check_audio" }), { id: toastId });
+  }
+}
+
+export async function runStopAllWorkflow(cs: ConsoleStateHandle) {
+  const { t, busyAction, setBusyAction, setProgressPhase, setState } = cs;
+  if (busyAction) return;
+  setBusyAction("workflow:stop-all");
+  setProgressPhase("stopping_bridges");
+  const toastId = toast.loading(t("appToast.stopAllLoading"));
+  let res: Awaited<ReturnType<typeof postWorkflowStopAll>>;
+  try {
+    res = await postWorkflowStopAll();
+  } catch {
+    res = { ok: false, error: "network_error" };
+  } finally {
+    setBusyAction(null);
+  }
+  if (res.kvm || res.audio) {
+    setState((prev) =>
+      prev ? { ...prev, kvm: res.kvm ?? prev.kvm, audio: res.audio ?? prev.audio } : prev
+    );
+  }
+  if (res.ok) {
+    toast.success(t("appToast.stopAllDone"), { id: toastId });
+  } else {
+    toast.error(t("appToast.stopAllFailed", { error: res.error ?? "partial_stop" }), {
+      id: toastId,
+    });
+  }
+}
+
+export async function runSwapLayout(cs: ConsoleStateHandle) {
+  const { t, busyAction, setBusyAction, setProgressPhase, setState, scheduleQuietRefresh } = cs;
+  if (busyAction) return;
+  setBusyAction("kvm:swap");
+  setProgressPhase("swapping_sides");
+  const toastId = toast.loading(t("appToast.swapLoading"));
+  let res: Awaited<ReturnType<typeof postKvmSwapLayout>>;
+  try {
+    res = await postKvmSwapLayout();
+  } catch {
+    res = { ok: false, error: "network_error" };
+  } finally {
+    setBusyAction(null);
+  }
+  if (res.ok) {
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            kvm: res.kvm ?? prev.kvm,
+            audio: res.audio ?? prev.audio,
+            usbHub: res.usbHub ?? prev.usbHub,
+            config: res.config ?? prev.config,
+          }
+        : prev
+    );
+    if (res.usbMovedToPeer) {
+      toast.warning(t("appToast.swapDoneWithUsb", { layout: String(res.layout ?? "") }), {
+        id: toastId,
+        duration: 6500,
+      });
+    } else {
+      toast.success(t("appToast.swapDone", { layout: String(res.layout ?? "") }), { id: toastId });
+    }
+    scheduleQuietRefresh(450);
+  } else {
+    toast.error(t("appToast.swapFailed", { error: res.error ?? "error" }), { id: toastId });
+  }
+}
+
+export async function runWakeWindows(cs: ConsoleStateHandle) {
+  const { t, busyAction, setBusyAction, setProgressPhase, scheduleQuietRefresh } = cs;
+  if (busyAction) return;
+  setBusyAction("win:wake");
+  setProgressPhase("waking_peer");
+  const toastId = toast.loading(t("appToast.wakeLoading"));
+  let res: Awaited<ReturnType<typeof postWakeWindows>>;
+  try {
+    res = await postWakeWindows();
+  } catch {
+    res = { ok: false, via: "error", error: "network_error" };
+  } finally {
+    setBusyAction(null);
+  }
+  if (res.ok) {
+    toast.success(t("appToast.wakeDone"), { id: toastId });
+    scheduleQuietRefresh(4000);
+  } else {
+    toast.error(t("appToast.wakeFailed", { error: res.error ?? "wol_unavailable" }), {
+      id: toastId,
+    });
+  }
+}
