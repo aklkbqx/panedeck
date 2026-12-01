@@ -142,7 +142,7 @@ export function TopContextBar({
 
       {/* Compact Mobile (<640px) Multi-Monitor Switcher Strip — prevents clipping in 48px bar */}
       {meta.displays.length > 1 && (
-        <div className="flex items-center justify-between gap-2 border-b border-line bg-chassis px-3.5 py-1 sm:hidden">
+        <div className="flex items-center justify-between gap-2 bg-chassis px-3.5 py-1 sm:hidden">
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-4">
             <span
               className={`h-1.5 w-1.5 rounded-full ${

@@ -36,7 +36,7 @@ export function KvmBridgeCard({
   const isInputLeap = state?.config.modules?.kvmProvider === "input-leap";
 
   return (
-    <section className="flex flex-col gap-3 rounded-[12px] border border-line bg-well p-4">
+    <section className="flex flex-col gap-3 rounded-[14px] bg-well/85 p-4">
       <div className="flex items-center justify-between gap-2">
         <div className="inline-flex min-w-0 items-center gap-2">
           <MousePointer2 className="h-4 w-4 shrink-0 text-signal" />
@@ -68,7 +68,7 @@ export function KvmBridgeCard({
         </span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 rounded-[10px] border border-line/70 bg-chassis/70 p-3 text-xs">
+      <div className="grid grid-cols-2 gap-3 rounded-[10px] bg-chassis/65 p-3 text-xs">
         <div className="min-w-0">
           <div className="text-[11px] text-ink-3">{t("kvmLab.peerHost")}</div>
           <div className="mt-0.5 truncate font-mono font-medium text-ink tabular-nums">
@@ -173,7 +173,7 @@ export function AudioBridgeCard({
   const selectedOutput = audio?.macDefaultOutput || audio?.outputDevice || "System Default";
 
   return (
-    <section className="flex flex-col gap-3 rounded-[12px] border border-line bg-well p-4">
+    <section className="flex flex-col gap-3 rounded-[14px] bg-well/85 p-4">
       <div className="flex items-center justify-between gap-2">
         <div className="inline-flex min-w-0 items-center gap-2">
           <Headphones className="h-4 w-4 shrink-0 text-lock" />
@@ -203,7 +203,7 @@ export function AudioBridgeCard({
         </span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 rounded-[10px] border border-line/70 bg-chassis/70 p-3 text-xs">
+      <div className="grid grid-cols-2 gap-3 rounded-[10px] bg-chassis/65 p-3 text-xs">
         <div className="min-w-0">
           <div className="text-[11px] text-ink-3">{t("kvmLab.outputDevice")}</div>
           <div className="mt-0.5 truncate font-mono font-medium text-ink">

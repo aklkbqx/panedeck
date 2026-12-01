@@ -19,27 +19,27 @@ const TONE_MAP: Record<
 > = {
   signal: {
     status: "warning",
-    container: "border border-signal/40 bg-well text-ink",
+    container: "bg-signal-dim text-ink",
     icon: "text-signal",
   },
   fault: {
     status: "danger",
-    container: "border border-fault/40 bg-fault-dim text-fault",
+    container: "bg-fault-dim text-fault",
     icon: "text-fault",
   },
   lock: {
     status: "success",
-    container: "border border-lock-border bg-lock-dim text-ink",
+    container: "bg-lock-dim text-ink",
     icon: "text-lock",
   },
   info: {
     status: "accent",
-    container: "border border-line bg-well text-ink",
+    container: "bg-well/85 text-ink",
     icon: "text-info",
   },
   neutral: {
     status: "default",
-    container: "border border-line bg-well text-ink",
+    container: "bg-well/85 text-ink",
     icon: "text-ink-2",
   },
 };

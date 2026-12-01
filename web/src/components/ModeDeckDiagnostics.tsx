@@ -67,7 +67,7 @@ export function ModeDeckDiagnostics({
           >
             <div
               role="status"
-              className="rounded-[12px] border border-signal/65 bg-well p-3.5 text-[12.5px] leading-[1.55]"
+              className="rounded-[12px] bg-signal-dim p-3.5 text-[12.5px] leading-[1.55]"
             >
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-signal" />
@@ -129,7 +129,7 @@ export function ModeDeckDiagnostics({
           >
             <div
               role="status"
-              className="rounded-[12px] border border-signal/65 bg-well p-3.5 text-[12.5px] leading-[1.55]"
+              className="rounded-[12px] bg-signal-dim p-3.5 text-[12.5px] leading-[1.55]"
             >
               <div className="flex items-start justify-between gap-2.5">
                 <div className="flex min-w-0 items-start gap-2.5">

@@ -18,7 +18,7 @@ export function ConsoleView() {
         <ModeDeck compactStage={!isTabletOrUp} />
       </div>
       <aside
-        className={`view-enter-up-delay min-w-0 md:border-t md:border-line md:pt-5 xl:sticky xl:top-[68px] xl:border-t-0 xl:border-l xl:border-line xl:pt-0 xl:pl-5 2xl:pl-6 ${
+        className={`view-enter-up-delay min-w-0 md:pt-2 xl:sticky xl:top-[68px] xl:pt-0 xl:pl-2 ${
           tab !== "picture" ? "max-md:hidden" : ""
         }`}
       >

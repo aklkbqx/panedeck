@@ -246,12 +246,6 @@ export function MonitorScreenGlass({
         className="pointer-events-none absolute inset-0 transition-[background-color,opacity] duration-150 ease-out"
       />
 
-      {/* Crisp 1px Anti-Glare Inner Glass Specular Edge */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-white/[0.09]"
-      />
-
       <LayoutGroup id={compact ? "glass-stage-mobile" : "glass-stage-desktop"}>
         <div className="relative z-10 flex w-full flex-1 items-stretch">
           <AnimatePresence mode="popLayout" initial={false}>
@@ -292,7 +286,7 @@ export function MonitorScreenGlass({
                     loading={swapping}
                     onClick={onSwapLayout}
                     aria-label={t("mode.swapSides")}
-                    className={`rounded-[8px] border border-[#caa278]/85 bg-[#12151c] text-[#caa278] shadow-[0_4px_14px_rgba(0,0,0,0.65)] hover:bg-[#1a1e28] ${
+                    className={`rounded-[8px] bg-[#161a23]/95 text-[#caa278] shadow-[0_6px_18px_rgba(0,0,0,0.65)] hover:bg-[#1f2430] ${
                       compact ? "h-9 w-9 min-h-[36px] min-w-[36px]" : "h-10 w-9"
                     }`}
                   >
@@ -314,7 +308,7 @@ export function MonitorScreenGlass({
       {/* Authentic Standby Overlay when Display is Asleep */}
       {asleep && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/35">
-          <span className="inline-flex items-center gap-2 rounded-[6px] border border-[#d99b52]/35 bg-[#0c0e12]/90 px-2.5 py-1 font-mono text-[10.5px] tracking-[0.06em] text-[#d99b52] uppercase">
+          <span className="inline-flex items-center gap-2 rounded-[8px] bg-[#0c0e12]/90 px-3 py-1 font-mono text-[10.5px] tracking-[0.06em] text-[#d99b52] uppercase">
             <span className="status-pulse h-1.5 w-1.5 rounded-full bg-[#d99b52]" />
             <span>{t("deck.standby")}</span>
           </span>

@@ -68,17 +68,17 @@ export function MonitorChassisFrame({
 
   return (
     <div className="flex flex-col">
-      {/* Machined Hardware Enclosure */}
+      {/* Borderless Monolithic Hardware Enclosure */}
       <div
-        className={`relative rounded-[12px] border bg-[#111318] shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_1px_2px_rgba(0,0,0,0.18)] transition-colors duration-200 ${
+        className={`relative rounded-[14px] bg-[#101217] shadow-[0_14px_34px_-18px_rgba(0,0,0,0.65)] transition-shadow duration-200 ${
           compact ? "p-[6px] pb-[7px]" : "p-[8px] pb-[8px]"
-        } ${isTransitioning ? "border-signal" : "border-[#2a2f3b]"}`}
+        } ${isTransitioning ? "ring-1 ring-signal/55" : ""}`}
       >
         <BezelLuminanceBar isTransitioning={isTransitioning} asleep={asleep} />
 
         {/* Dark Optical Glass Aperture (dark in BOTH themes — real panels have dark glass) */}
         <div
-          className={`relative flex w-full overflow-hidden rounded-[6px] bg-[#060709] ring-1 ring-inset ring-white/[0.07] ${aspect.frameClass}`}
+          className={`relative flex w-full overflow-hidden rounded-[8px] bg-[#060709] ${aspect.frameClass}`}
         >
           {children}
         </div>
@@ -107,14 +107,10 @@ export function MonitorChassisFrame({
         </div>
       </div>
 
-      {/* Minimal Anodized Architectural Stand Plinth */}
+      {/* Minimal Borderless Stand Plinth */}
       <div className="flex flex-col items-center" aria-hidden="true">
-        <div
-          className={`border-x border-line-2/80 bg-well/90 ${aspect.standColumnClass}`}
-        />
-        <div
-          className={`rounded-full bg-line-2 shadow-[0_1px_0_rgba(255,255,255,0.06)] ${aspect.standFootClass}`}
-        />
+        <div className={`bg-well ${aspect.standColumnClass}`} />
+        <div className={`rounded-full bg-well/90 ${aspect.standFootClass}`} />
       </div>
     </div>
   );

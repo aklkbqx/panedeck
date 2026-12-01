@@ -121,7 +121,7 @@ export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
                     variant="bay"
                     size="xs"
                     onClick={() => form.setPeerUrl(p.url)}
-                    className="border border-line px-2.5 font-mono text-[11px] hover:border-signal"
+                    className="px-2.5 font-mono text-[11px] hover:text-signal"
                   >
                     <span className="h-1.5 w-1.5 rounded-full bg-lock" />
                     <span>

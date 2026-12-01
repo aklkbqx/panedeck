@@ -51,7 +51,7 @@ export function MonitorPortRail({
   return (
     <div
       aria-label={t("mode.directInput")}
-      className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-line bg-well/70 px-2.5 py-1.5"
+      className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-well/75 px-2.5 py-1.5"
     >
       {/* Physical Video Input Ports (0x60) */}
       <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -77,12 +77,12 @@ export function MonitorPortRail({
               aria-pressed={active}
               aria-busy={switching || undefined}
               onClick={() => onSwitchInput?.(inp)}
-              className={`h-8 min-h-[32px] gap-1.5 rounded-[6px] border px-2 font-mono text-[11px] ${
+              className={`h-8 min-h-[32px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] ${
                 switching
-                  ? "border-signal opacity-100"
+                  ? "opacity-100"
                   : active
-                    ? "border-line-2 text-ink"
-                    : "border-transparent font-normal text-ink-3 hover:border-line"
+                    ? "text-ink shadow-(--specular)"
+                    : "font-normal text-ink-3 hover:text-ink"
               }`}
             >
               {switching ? (
@@ -103,7 +103,7 @@ export function MonitorPortRail({
             variant="bay"
             size="xs"
             onClick={() => setActiveView("bridges")}
-            className="h-8 min-h-[32px] gap-1.5 rounded-[6px] border border-line px-2 font-mono text-[11px] font-normal text-ink-2 tabular-nums hover:border-line-2 hover:text-ink"
+            className="h-8 min-h-[32px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] font-normal text-ink-2 tabular-nums hover:text-ink"
           >
             <Usb className={`h-3 w-3 shrink-0 ${hubOnMac ? "text-signal" : "text-lock"}`} />
             <span>HUB → {usbTargetShort}</span>
@@ -121,12 +121,10 @@ export function MonitorPortRail({
               variant={kvmLive ? "lock-soft" : kvmRunning ? "signal-soft" : "bay"}
               size="xs"
               onClick={() => setActiveView("bridges")}
-              className={`h-8 min-h-[32px] gap-1.5 rounded-[6px] border px-2 font-mono text-[11px] ${
-                kvmLive
-                  ? "border-lock-border"
-                  : kvmRunning
-                    ? "border-signal/40"
-                    : "border-line font-normal text-ink-3 hover:border-line-2 hover:text-ink"
+              className={`h-8 min-h-[32px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] ${
+                kvmLive || kvmRunning
+                  ? ""
+                  : "font-normal text-ink-3 hover:text-ink"
               }`}
             >
               <MousePointer2 className="h-3 w-3 shrink-0" />
@@ -150,12 +148,10 @@ export function MonitorPortRail({
               variant={audioLive ? "lock-soft" : audioActive ? "signal-soft" : "bay"}
               size="xs"
               onClick={() => setActiveView("bridges")}
-              className={`h-8 min-h-[32px] gap-1.5 rounded-[6px] border px-2 font-mono text-[11px] ${
-                audioLive
-                  ? "border-lock-border"
-                  : audioActive
-                    ? "border-signal/40"
-                    : "border-line font-normal text-ink-3 hover:border-line-2 hover:text-ink"
+              className={`h-8 min-h-[32px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] ${
+                audioLive || audioActive
+                  ? ""
+                  : "font-normal text-ink-3 hover:text-ink"
               }`}
             >
               <Headphones className="h-3 w-3 shrink-0" />

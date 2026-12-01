@@ -63,7 +63,7 @@
   --signal-fg: #0e1015;
   --signal-dim: rgba(202, 162, 120, 0.12);
   --signal-border: #caa278;
-  --switch-on: var(--ink);
+  --switch-on: var(--signal);
   --lock: #7bb395;
   --lock-ui: #7bb395;
   --lock-dim: rgba(123, 179, 149, 0.12);
@@ -682,33 +682,27 @@ summary,
  * ========================================================================== */
 
 .sidebar-hairline {
-  background: var(--chassis);
-  border-right: 1px solid var(--line);
+  background: color-mix(in oklab, var(--well) 52%, var(--chassis));
 }
 
 .topbar-hairline {
-  background: color-mix(in oklab, var(--chassis) 92%, transparent);
-  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklab, var(--chassis) 88%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
 
 .rail-hairline-left {
-  border-left: 1px solid var(--line);
+  border-left: none;
 }
 
 /* Optical dark glass hardware stage (dark glass even in Light Warm Braun Bone) */
 .stage-optical-chassis {
   background: var(--stage-bezel);
-  border: 1px solid var(--stage-bezel-rim);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 1px 2px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 14px 34px -18px rgba(0, 0, 0, 0.65);
 }
 
 .stage-optical-glass {
   background: var(--stage-glass);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
 }
 
 .stage-split-seam {
@@ -717,7 +711,6 @@ summary,
 
 .stage-port-rail {
   background: var(--well);
-  border-top: 1px solid var(--line);
 }
 
 /* Responsive Workspace Main Canvas Safe-Area Padding

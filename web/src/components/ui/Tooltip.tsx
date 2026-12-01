@@ -41,7 +41,7 @@ export function HintTooltip({
       )}
       <Tooltip.Content
         placement={placement}
-        className="rounded-[8px] border border-line bg-bay px-2.5 py-1.5 text-[11.5px] font-medium leading-[1.35] break-normal text-ink shadow-(--popover-shadow)"
+        className="rounded-[8px] bg-bay px-2.5 py-1.5 text-[11.5px] font-medium leading-[1.35] break-normal text-ink shadow-(--popover-shadow)"
       >
         {content}
       </Tooltip.Content>

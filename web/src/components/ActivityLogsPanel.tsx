@@ -138,8 +138,8 @@ export function ActivityLogsPanel({
                 size="xs"
                 aria-pressed={selected}
                 onClick={() => logs.setCategory(c.id)}
-                className={`min-h-[40px] rounded-[7px] px-2.5 text-[12px] lg:min-h-[32px] ${
-                  selected ? "border border-signal text-ink" : "text-ink-3 hover:text-ink"
+                className={`min-h-[40px] rounded-[8px] px-2.5 text-[12px] lg:min-h-[32px] ${
+                  selected ? "text-ink shadow-(--specular)" : "text-ink-3 hover:text-ink"
                 }`}
               >
                 {c.labelKey ? t(c.labelKey) : c.label}
@@ -157,8 +157,8 @@ export function ActivityLogsPanel({
                 size="xs"
                 aria-pressed={selected}
                 onClick={() => logs.setLevel(lv.id)}
-                className={`min-h-[40px] rounded-[7px] px-2.5 font-mono text-[11px] lg:min-h-[32px] lg:px-2 ${
-                  selected ? "border border-signal text-signal" : "text-ink-3 hover:text-ink"
+                className={`min-h-[40px] rounded-[8px] px-2.5 font-mono text-[11px] lg:min-h-[32px] lg:px-2 ${
+                  selected ? "text-signal shadow-(--specular)" : "text-ink-3 hover:text-ink"
                 }`}
               >
                 {lv.label}
@@ -169,7 +169,7 @@ export function ActivityLogsPanel({
       </div>
 
       <div
-        className={`panedeck-scroll overflow-y-auto rounded-[12px] border border-line bg-well px-3.5 py-1 ${
+        className={`panedeck-scroll overflow-y-auto rounded-[14px] bg-well/85 px-4 py-1.5 ${
           compact
             ? "max-h-[280px]"
             : fullHeight

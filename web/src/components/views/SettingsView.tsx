@@ -76,7 +76,7 @@ export function SettingsView() {
             </div>
           </div>
 
-          <div className="flex items-center justify-end border-t border-line pt-4">
+          <div className="flex items-center justify-end pt-2">
             <ActionButton
               type="submit"
               variant="signal"

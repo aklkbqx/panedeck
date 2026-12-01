@@ -46,7 +46,7 @@ function DemoModeBanner() {
   if (!isBrowserDemoMode()) return null;
 
   return (
-    <div className="border-b border-signal-border bg-signal-dim px-4 py-1.5 text-[12px] text-ink">
+    <div className="bg-signal-dim px-4 py-1.5 text-[12px] text-ink">
       <div className="mx-auto flex max-w-[1520px] flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-ink-2">{t("demoBanner.label")}</span>
         <a

@@ -100,4 +100,29 @@ describe("Web UI HeroUI v3, CSP & No-Built-in-Widgets Invariants", () => {
     }
     expect(toasterCount).toBe(1);
   });
+
+  it("enforces borderless tonal surfaces on primary console views and high-contrast ToggleSwitch ON state", () => {
+    const borderlessTargets = [
+      ...walkFiles(join(WEB_SRC, "components", "stage"), /\.tsx$/),
+      ...walkFiles(join(WEB_SRC, "components", "deck"), /\.tsx$/),
+      join(WEB_SRC, "components", "shell", "ConsoleView.tsx"),
+      join(WEB_SRC, "components", "PicturePanel.tsx"),
+      join(WEB_SRC, "components", "ui", "StatusChip.tsx"),
+    ];
+    const borderRe = /\bborder-(?:line|line-2|signal|lock-border|fault)\b/;
+    const violations: string[] = [];
+    for (const file of borderlessTargets) {
+      const content = readFileSync(file, "utf8");
+      if (borderRe.test(content)) {
+        violations.push(file.slice(REPO_ROOT.length + 1));
+      }
+    }
+    expect(violations).toEqual([]);
+
+    const css = readFileSync(join(WEB_SRC, "styles.css"), "utf8");
+    expect(css).not.toContain("--switch-on: var(--ink);");
+    const toggleSrc = readFileSync(join(WEB_SRC, "components", "ui", "ToggleSwitch.tsx"), "utf8");
+    expect(toggleSrc).toContain("!bg-signal-fg");
+    expect(toggleSrc).toContain("!m-0");
+  });
 });

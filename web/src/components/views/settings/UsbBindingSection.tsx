@@ -103,7 +103,7 @@ export function UsbBindingSection({
                 {t("settings.usbManualDesc")}
               </p>
             </div>
-            <div className="inline-flex h-10 shrink-0 items-center gap-1 rounded-[10px] border border-line bg-chassis p-1">
+            <div className="inline-flex h-10 shrink-0 items-center gap-1 rounded-[10px] bg-chassis/80 p-1">
               <ActionButton
                 variant={
                   busyAction === "usb:mac"
@@ -118,7 +118,7 @@ export function UsbBindingSection({
                 onClick={() => onRouteUsb("mac")}
                 className={`rounded-[7px] px-3 text-[12.5px] ${
                   busyAction === "usb:mac" || usbHub?.hubAttachedToMac !== false
-                    ? "border border-signal text-ink"
+                    ? "text-ink shadow-(--specular)"
                     : "text-ink-3 hover:text-ink"
                 }`}
               >
@@ -138,7 +138,7 @@ export function UsbBindingSection({
                 onClick={() => onRouteUsb("windows")}
                 className={`rounded-[7px] px-3 text-[12.5px] ${
                   busyAction === "usb:windows" || usbHub?.hubAttachedToMac === false
-                    ? "border border-signal text-ink"
+                    ? "text-ink shadow-(--specular)"
                     : "text-ink-3 hover:text-ink"
                 }`}
               >

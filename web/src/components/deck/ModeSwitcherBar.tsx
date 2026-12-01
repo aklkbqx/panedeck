@@ -75,11 +75,11 @@ export function ModeSwitcherBar({
 
   return (
     <div className="flex flex-col gap-2">
-      {/* 3-Key Hardware Deck */}
+      {/* Borderless 3-Key Hardware Deck */}
       <div
         role="group"
         aria-label={t("hero.activeMode")}
-        className={`grid h-[50px] gap-1.5 rounded-[12px] border border-line bg-well p-1.5 lg:h-[54px] ${
+        className={`grid h-[50px] gap-1.5 rounded-[12px] bg-well/85 p-1.5 lg:h-[54px] ${
           pbpEnabled ? "grid-cols-3" : "grid-cols-2"
         }`}
       >
@@ -99,7 +99,7 @@ export function ModeSwitcherBar({
               onClick={() => onActivateMode(m.id)}
               className={`relative flex h-full min-h-0 w-full min-w-0 items-center justify-center gap-2 overflow-hidden rounded-[8px] px-2 text-[13px] hover:[--button-bg:transparent] sm:px-3 lg:text-[14px] ${
                 spinning
-                  ? "border border-signal bg-signal-dim font-medium text-ink opacity-100"
+                  ? "bg-signal-dim font-medium text-ink opacity-100"
                   : active
                     ? "font-medium text-ink"
                     : "font-normal text-ink-2 hover:bg-keycap-hover/60 hover:text-ink"
@@ -109,7 +109,7 @@ export function ModeSwitcherBar({
                 <motion.span
                   layoutId="mode-key-active"
                   transition={SPRING_TACTILE}
-                  className="pointer-events-none absolute inset-0 rounded-[8px] border border-signal bg-bay shadow-(--specular)"
+                  className="pointer-events-none absolute inset-0 rounded-[8px] bg-bay shadow-(--specular)"
                 >
                   <span className="absolute inset-x-3 bottom-0 h-[2px] rounded-t-full bg-signal" />
                 </motion.span>
@@ -173,7 +173,7 @@ export function ModeSwitcherBar({
           {peerConfigured && (
             <div className="flex items-center gap-2">
               {windowsOnline ? (
-                <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-lock-border bg-lock-dim px-2.5 py-1 font-mono text-[11px] font-medium text-lock">
+                <span className="inline-flex items-center gap-1.5 rounded-[8px] bg-lock-dim px-2.5 py-1 font-mono text-[11px] font-medium text-lock">
                   <span className="h-1.5 w-1.5 rounded-full bg-lock" />
                   <span>{t("system.peerOnline")}</span>
                 </span>
@@ -185,7 +185,7 @@ export function ModeSwitcherBar({
                     disabled={isBusy}
                     loading={wakeBusy}
                     onClick={onWakeWindows}
-                    className="min-h-[36px] rounded-[8px] border border-signal/40 px-2.5 text-[12px] lg:min-h-[32px]"
+                    className="min-h-[36px] rounded-[8px] px-2.5 text-[12px] lg:min-h-[32px]"
                   >
                     {!wakeBusy && <Zap className="h-3.5 w-3.5" />}
                     <span>

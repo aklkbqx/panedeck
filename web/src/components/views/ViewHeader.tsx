@@ -13,7 +13,7 @@ interface ViewHeaderProps {
  */
 export function ViewHeader({ title, description, badge, action }: ViewHeaderProps) {
   return (
-    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
+    <header className="flex flex-wrap items-start justify-between gap-3 pb-2">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-[20px] font-medium leading-[1.3] tracking-tight text-ink sm:text-[22px]">

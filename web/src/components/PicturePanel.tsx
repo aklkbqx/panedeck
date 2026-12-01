@@ -230,14 +230,14 @@ const PresetsSection = memo(function PresetsSection({
                 disabled={isBusy}
                 aria-busy={applying || undefined}
                 onClick={() => onRunPreset(p)}
-                className={`w-full rounded-[8px] whitespace-normal ${
+                className={`w-full rounded-[9px] whitespace-normal ${
                   isRail
-                    ? "h-auto min-h-[38px] justify-start px-2 py-1.5 text-left text-[11.5px] leading-[1.3]"
+                    ? "h-auto min-h-[38px] justify-start px-2.5 py-1.5 text-left text-[11.5px] leading-[1.3]"
                     : "h-auto min-h-[44px] px-3 py-2 text-[13px] leading-[1.3]"
                 } ${
                   active || applying
-                    ? "border border-signal font-medium text-ink"
-                    : "border border-transparent font-normal hover:border-line"
+                    ? "[--button-bg:var(--signal-dim)] [--button-bg-hover:var(--signal-dim)] font-medium text-ink"
+                    : "font-normal text-ink-2 hover:text-ink"
                 }`}
               >
                 {applying ? (
@@ -385,8 +385,8 @@ export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
     <div
       className={`flex flex-col ${
         isRail
-          ? "gap-3.5"
-          : "gap-4 rounded-[12px] border border-line bg-well/40 p-4 sm:p-5"
+          ? "gap-5"
+          : "gap-5 rounded-[14px] bg-well/55 p-4 sm:p-5"
       }`}
     >
       {/* Picture & Sound Faders */}
@@ -427,8 +427,6 @@ export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
           onToggleMute={handleToggleMute}
         />
       </section>
-
-      <div className="h-px w-full bg-line" />
 
       {/* Presets & Calibration */}
       <section className={`flex flex-col ${isRail ? "gap-2.5" : "gap-3"}`} aria-labelledby="presets-heading">
@@ -483,8 +481,6 @@ export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
           </div>
         </div>
       </section>
-
-      <div className="h-px w-full bg-line" />
 
       {/* Monitor Inspector & VCP Diff Recorder Link */}
       <ActionButton

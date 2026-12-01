@@ -54,7 +54,7 @@ function KvmQuickRow({
         : "bg-ink-4";
 
   return (
-    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[10px] border border-line bg-well/65 px-3 py-2">
+    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5 transition-colors hover:bg-well">
       <div className="flex min-w-0 items-center gap-2.5">
         <MousePointer2 className="h-4 w-4 shrink-0 text-ink-2" />
         <div className="min-w-0">
@@ -124,7 +124,7 @@ function AudioQuickRow({
 
     const fallbackDevice = audio?.outputDevice || "System Default";
     return (
-      <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[10px] border border-line bg-well/65 px-3 py-2">
+      <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5 transition-colors hover:bg-well">
         <div className="flex min-w-0 items-center gap-2.5">
           <Headphones className="h-4 w-4 shrink-0 text-ink-2" />
           <div className="min-w-0">
@@ -162,7 +162,7 @@ function AudioQuickRow({
       : "bg-ink-4";
 
   return (
-    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[10px] border border-line bg-well/65 px-3 py-2">
+    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5 transition-colors hover:bg-well">
       <div className="flex min-w-0 items-center gap-2.5">
         <Headphones className="h-4 w-4 shrink-0 text-ink-2" />
         <div className="min-w-0">
@@ -275,7 +275,7 @@ export function BridgeQuickStrip({
   return (
     <section
       aria-labelledby="bridges-quick-heading"
-      className="flex flex-col gap-2 border-t border-line pt-3"
+      className="flex flex-col gap-2.5 pt-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">

@@ -64,8 +64,8 @@ export function AppSidebar({
     >
       {/* Top Brand & Active Hardware Slot */}
       <div
-        className={`flex shrink-0 flex-col border-b border-line ${
-          collapsed ? "items-center px-2 py-3" : "gap-2.5 px-3.5 py-3"
+        className={`flex shrink-0 flex-col ${
+          collapsed ? "items-center px-2 py-3.5" : "gap-3 px-3.5 py-3.5"
         }`}
       >
         {collapsed ? (
@@ -111,7 +111,7 @@ export function AppSidebar({
                 />
               </div>
             ) : (
-              <div className="flex items-center gap-2 rounded-[8px] border border-line/80 bg-well/65 px-2.5 py-1.5">
+              <div className="flex items-center gap-2 rounded-[9px] bg-bay/75 px-2.5 py-1.5">
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                     meta.ddcOnline ? "status-pulse bg-lock" : "bg-signal"
@@ -159,8 +159,8 @@ export function AppSidebar({
 
       {/* Bottom Utility Footer */}
       <div
-        className={`flex shrink-0 flex-col border-t border-line ${
-          collapsed ? "items-center gap-1.5 px-2 py-2.5" : "gap-2 px-3 py-2.5"
+        className={`flex shrink-0 flex-col ${
+          collapsed ? "items-center gap-1.5 px-2 py-3" : "gap-2 px-3 py-3"
         }`}
       >
         {/* Live WS / DDC Health Row */}
@@ -210,7 +210,7 @@ export function AppSidebar({
         )}
 
         {isHubMode && !collapsed && (
-          <div className="flex items-center justify-between gap-1.5 rounded-[7px] border border-line/70 bg-well/55 px-2 py-1 font-mono text-[10.5px]">
+          <div className="flex items-center justify-between gap-1.5 rounded-[8px] bg-bay/70 px-2.5 py-1.5 font-mono text-[10.5px]">
             <span className="inline-flex min-w-0 items-center gap-1.5 text-ink-3">
               <span
                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${primaryOnline ? "bg-lock" : "bg-signal"}`}

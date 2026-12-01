@@ -32,7 +32,7 @@ export function MobileNavBar() {
   return (
     <nav
       aria-label={t("nav.mobileNav")}
-      className="safe-bottom-nav fixed inset-x-0 bottom-0 z-30 border-t border-line bg-chassis/95 pt-1.5 backdrop-blur-md md:hidden"
+      className="safe-bottom-nav fixed inset-x-0 bottom-0 z-30 bg-chassis/92 pt-1.5 backdrop-blur-md md:hidden"
     >
       <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
         <MobileNavBtn

@@ -32,7 +32,7 @@ export function VcpDiffDiagram({
   const { t } = useI18n();
 
   return (
-    <div className="rounded-[12px] border border-line bg-well p-4 text-ink">
+    <div className="rounded-[14px] bg-well/85 p-4 text-ink">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
         <span className="font-medium tracking-[0.04em] text-signal">
           SAFE 2-TIER VCP DIFF RECORDER · READ-ONLY
@@ -50,7 +50,7 @@ export function VcpDiffDiagram({
       </div>
 
       <div className="grid grid-cols-1 items-stretch gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.15fr)] xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.2fr)_minmax(0,0.95fr)]">
-        <div className="min-w-0 rounded-[8px] border border-line/70 bg-bay p-2.5 font-mono text-[10px] leading-[1.7] tabular-nums">
+        <div className="min-w-0 rounded-[9px] bg-bay p-2.5 font-mono text-[10px] leading-[1.7] tabular-nums">
           <div className="mb-1 text-[9px] tracking-[0.04em] text-ink-3">SNAPSHOT A · BEFORE OSD</div>
           {scanningStep === "snapA" ? (
             <InspectorScanSkeleton rows={4} />
@@ -77,7 +77,7 @@ export function VcpDiffDiagram({
           <span className="text-[14px] leading-none">→</span>
         </div>
 
-        <div className="min-w-0 rounded-[8px] border border-signal/70 bg-bay p-2.5 font-mono text-[10px] leading-[1.7] tabular-nums">
+        <div className="min-w-0 rounded-[9px] bg-bay p-2.5 font-mono text-[10px] leading-[1.7] tabular-nums shadow-(--specular)">
           <div className="mb-1 text-[9px] tracking-[0.04em] text-signal">
             {diffs.length > 0 ? `SNAPSHOT B · DELTA FOUND (${diffs.length})` : "SNAPSHOT B · DELTA"}
           </div>
@@ -102,7 +102,7 @@ export function VcpDiffDiagram({
           )}
         </div>
 
-        <div className="min-w-0 rounded-[8px] border border-fault/25 bg-fault-dim p-2.5 font-mono text-[10px] leading-[1.7] sm:col-span-3 xl:col-span-1">
+        <div className="min-w-0 rounded-[9px] bg-fault-dim p-2.5 font-mono text-[10px] leading-[1.7] sm:col-span-3 xl:col-span-1">
           <div className="mb-1 flex items-center justify-between gap-2 text-[9px] font-medium tracking-[0.06em]">
             <span className="text-fault">HARD BLOCKLIST</span>
             <span className="text-ink-3 xl:hidden">Blocked at Rust IPC</span>
@@ -119,7 +119,7 @@ export function VcpDiffDiagram({
         </div>
       </div>
 
-      <div className="mt-2.5 truncate rounded-[7px] border border-line/60 bg-chassis px-3 py-1.5 font-mono text-[10px] text-ink-3">
+      <div className="mt-2.5 truncate rounded-[8px] bg-chassis/75 px-3 py-1.5 font-mono text-[10px] text-ink-3">
         {capsText ? `0xF3: ${capsText}` : `Profile: profiles/${profileId}.yaml · EDID ${edidPnp}`}
       </div>
     </div>

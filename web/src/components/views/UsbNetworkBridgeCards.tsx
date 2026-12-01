@@ -25,7 +25,7 @@ export function UsbHubCard({
   const usbSyncing = Boolean(syncState?.active && syncState.targets.usb);
 
   return (
-    <section className="flex flex-col gap-3 rounded-[12px] border border-line bg-well p-4">
+    <section className="flex flex-col gap-3 rounded-[14px] bg-well/85 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex items-center gap-2">
           <Usb className="h-4 w-4 text-ink-2" />
@@ -48,18 +48,18 @@ export function UsbHubCard({
       </div>
 
       {onRouteUsb && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-line/70 bg-chassis/70 px-3 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-chassis/65 px-3 py-2.5">
           <span className="text-[12.5px] text-ink-2">{t("bridges.usbTitle")}</span>
-          <div className="inline-flex h-9 items-center gap-1 rounded-[8px] border border-line bg-well p-0.5">
+          <div className="inline-flex h-9 items-center gap-1 rounded-[9px] bg-well p-0.5">
             <ActionButton
               variant={busyAction === "usb:mac" ? "signal-soft" : hubOnMac ? "bay" : "ghost"}
               size="xs"
               disabled={Boolean(busyAction)}
               loading={busyAction === "usb:mac"}
               onClick={() => onRouteUsb("mac")}
-              className={`h-7 min-h-0 rounded-[6px] px-3 text-[12px] ${
+              className={`h-7 min-h-0 rounded-[7px] px-3 text-[12px] ${
                 busyAction === "usb:mac" || hubOnMac
-                  ? "border border-signal text-ink"
+                  ? "text-ink shadow-(--specular)"
                   : "text-ink-3 hover:text-ink"
               }`}
             >
@@ -71,9 +71,9 @@ export function UsbHubCard({
               disabled={Boolean(busyAction)}
               loading={busyAction === "usb:windows"}
               onClick={() => onRouteUsb("windows")}
-              className={`h-7 min-h-0 rounded-[6px] px-3 text-[12px] ${
+              className={`h-7 min-h-0 rounded-[7px] px-3 text-[12px] ${
                 busyAction === "usb:windows" || !hubOnMac
-                  ? "border border-signal text-ink"
+                  ? "text-ink shadow-(--specular)"
                   : "text-ink-3 hover:text-ink"
               }`}
             >
@@ -83,7 +83,7 @@ export function UsbHubCard({
         </div>
       )}
 
-      <div className="rounded-[10px] border border-line/70 bg-chassis/70 p-3">
+      <div className="rounded-[10px] bg-chassis/65 p-3">
         {peripherals.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
             {peripherals.map((dev) => (
@@ -131,12 +131,12 @@ export function NetworkEndpointsCard({ state }: { state: MonitorStatePayload | n
   };
 
   return (
-    <section className="flex flex-col gap-2.5 rounded-[12px] border border-line bg-well p-4">
+    <section className="flex flex-col gap-2.5 rounded-[14px] bg-well/85 p-4">
       <div className="inline-flex items-center gap-2">
         <Globe className="h-4 w-4 text-ink-2" />
         <h2 className="text-[15px] font-medium text-ink">{t("kvmLab.networkEndpoints")}</h2>
       </div>
-      <div className="divide-y divide-line rounded-[10px] border border-line/70 bg-chassis/70 px-3.5">
+      <div className="divide-y divide-line/35 rounded-[10px] bg-chassis/65 px-3.5">
         {allUrls.map((entry) => (
           <div key={entry.url} className="flex items-center justify-between gap-2 py-2.5">
             <div className="min-w-0">

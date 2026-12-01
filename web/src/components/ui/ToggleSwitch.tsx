@@ -26,11 +26,16 @@ export function ToggleSwitch({
   loading = false,
 }: ToggleSwitchProps) {
   const isBraun = variant === "braun";
-  const checkedBg = isBraun
-    ? "group-data-[selected=true]:bg-(--switch-on)"
-    : tone === "signal"
-      ? "group-data-[selected=true]:bg-signal"
-      : "group-data-[selected=true]:bg-lock";
+  const braunTrackTone = checked
+    ? tone === "lock"
+      ? "!bg-lock"
+      : "!bg-signal"
+    : "!bg-line";
+  const pillTrackTone = checked
+    ? tone === "signal"
+      ? "!bg-signal"
+      : "!bg-lock"
+    : "!bg-line";
 
   return (
     <Switch
@@ -47,24 +52,34 @@ export function ToggleSwitch({
         <Switch.Control
           className={
             isBraun
-              ? `relative inline-flex h-6 w-11 items-center rounded-[8px] bg-well p-0 transition-colors duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-data-[focus-visible=true]:ring-2 group-data-[focus-visible=true]:ring-signal/60 ${
+              ? `relative inline-flex h-6 w-11 items-center rounded-[8px] !p-0 transition-colors duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-data-[focus-visible=true]:ring-2 group-data-[focus-visible=true]:ring-signal/60 ${
                   loading ? "ring-2 ring-signal/65" : "group-data-[disabled=true]:opacity-55"
-                } ${checkedBg}`
-              : `relative inline-flex h-6 w-[42px] items-center rounded-full bg-keycap-hover p-[3px] transition-colors duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-data-[focus-visible=true]:ring-2 group-data-[focus-visible=true]:ring-signal/60 ${
+                } ${braunTrackTone}`
+              : `relative inline-flex h-6 w-[42px] items-center rounded-full !p-[3px] transition-colors duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-data-[focus-visible=true]:ring-2 group-data-[focus-visible=true]:ring-signal/60 ${
                   loading ? "ring-2 ring-signal/55" : "group-data-[disabled=true]:opacity-50"
-                } ${checkedBg}`
+                } ${pillTrackTone}`
           }
         >
           <Switch.Thumb
             className={
               isBraun
-                ? `flex h-4 w-4 translate-x-1 items-center justify-center rounded-[4px] transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-data-[selected=true]:translate-x-6 ${
+                ? `!m-0 flex h-4 w-4 items-center justify-center rounded-[5px] shadow-xs transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                    checked ? "!translate-x-6" : "!translate-x-1"
+                  } ${
                     loading
-                      ? "bg-bay ring-1 ring-signal/60"
-                      : "bg-ink-3 group-data-[selected=true]:bg-ink-inverse"
+                      ? "!bg-bay ring-1 ring-signal/60"
+                      : checked
+                        ? "!bg-signal-fg"
+                        : "!bg-ink-2"
                   }`
-                : `flex h-[18px] w-[18px] translate-x-0 items-center justify-center rounded-full shadow-xs transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-data-[selected=true]:translate-x-[18px] ${
-                    loading ? "bg-bay ring-1 ring-signal/60" : "bg-white"
+                : `!m-0 flex h-[18px] w-[18px] items-center justify-center rounded-full shadow-xs transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+                    checked ? "!translate-x-[18px]" : "!translate-x-0"
+                  } ${
+                    loading
+                      ? "!bg-bay ring-1 ring-signal/60"
+                      : checked
+                        ? "!bg-signal-fg"
+                        : "!bg-ink-2"
                   }`
             }
           >

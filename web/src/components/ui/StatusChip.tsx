@@ -12,11 +12,11 @@ interface StatusChipProps {
 }
 
 const TONE_CLASSES: Record<StatusChipTone, string> = {
-  neutral: "bg-well text-ink-3 border-line",
-  signal: "bg-signal-dim text-signal border-signal/35",
-  lock: "bg-lock-dim text-lock border-lock-border",
-  fault: "bg-fault-dim text-fault border-fault/35",
-  info: "bg-well text-info border-line",
+  neutral: "bg-well text-ink-3",
+  signal: "bg-signal-dim text-signal",
+  lock: "bg-lock-dim text-lock",
+  fault: "bg-fault-dim text-fault",
+  info: "bg-well text-info",
 };
 
 const SIZE_CLASSES: Record<"xs" | "sm", string> = {
@@ -25,7 +25,7 @@ const SIZE_CLASSES: Record<"xs" | "sm", string> = {
 };
 
 /**
- * PaneDeck thin adapter over HeroUI v3 Chip for hardware badges, transport pills, and tier tags.
+ * PaneDeck thin adapter over HeroUI v3 Chip for borderless tonal hardware badges, transport pills, and tier tags.
  */
 export function StatusChip({
   tone = "neutral",
@@ -38,7 +38,7 @@ export function StatusChip({
     <Chip
       size="sm"
       variant="soft"
-      className={`inline-flex items-center gap-1 rounded-[6px] border font-medium ${
+      className={`inline-flex items-center gap-1 rounded-[6px] font-medium ${
         mono ? "font-mono" : ""
       } ${TONE_CLASSES[tone]} ${SIZE_CLASSES[size]} ${className}`}
     >

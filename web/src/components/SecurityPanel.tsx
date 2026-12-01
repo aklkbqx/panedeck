@@ -102,14 +102,12 @@ export function SecurityPanel({
         <SecuritySkeleton />
       ) : layout === "grid" ? (
         <div className="view-enter-up grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <div className="flex flex-col gap-4 rounded-[12px] border border-line bg-well p-4">
+          <div className="flex flex-col gap-5 rounded-[14px] bg-well/85 p-4">
             {passkeyNode}
-            <div className="h-px w-full bg-line" />
             {pinNode}
           </div>
-          <div className="flex flex-col gap-4 rounded-[12px] border border-line bg-well p-4">
+          <div className="flex flex-col gap-5 rounded-[14px] bg-well/85 p-4">
             {sessionsNode}
-            <div className="h-px w-full bg-line" />
             <AuditSection audit={sec.audit} defaultOpen />
           </div>
         </div>

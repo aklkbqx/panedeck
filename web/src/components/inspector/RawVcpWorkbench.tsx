@@ -37,7 +37,7 @@ export function RawVcpWorkbench({
   const { t } = useI18n();
 
   return (
-    <div className="rounded-[12px] border border-line bg-well p-3.5">
+    <div className="rounded-[14px] bg-well/85 p-3.5">
       <CollapsibleRow
         title={t("inspector.rawTitle")}
         leading={<Terminal className="h-4 w-4 shrink-0 text-signal" />}
@@ -106,7 +106,7 @@ export function RawVcpWorkbench({
             </ActionButton>
           </div>
 
-          <pre className="panedeck-scroll max-h-36 overflow-auto rounded-[10px] border border-line bg-chassis p-3 pr-4 font-mono text-[11px] text-ink-2 whitespace-pre-wrap">
+          <pre className="panedeck-scroll max-h-36 overflow-auto rounded-[10px] bg-chassis/75 p-3 pr-4 font-mono text-[11px] text-ink-2 whitespace-pre-wrap">
             {rawBusy === "get" || rawBusy === "set" ? <InspectorScanSkeleton rows={3} /> : rawLog}
           </pre>
 
@@ -125,12 +125,12 @@ export function RawVcpWorkbench({
           </div>
 
           {rawBusy === "caps" ? (
-            <div className="rounded-[10px] border border-line bg-chassis p-3">
+            <div className="rounded-[10px] bg-chassis/75 p-3">
               <InspectorScanSkeleton rows={2} />
             </div>
           ) : (
             capsText && (
-              <pre className="panedeck-scroll max-h-32 overflow-auto rounded-[10px] border border-line bg-chassis p-3 pr-4 font-mono text-[11px] text-ink-2 break-all whitespace-pre-wrap">
+              <pre className="panedeck-scroll max-h-32 overflow-auto rounded-[10px] bg-chassis/75 p-3 pr-4 font-mono text-[11px] text-ink-2 break-all whitespace-pre-wrap">
                 {capsText}
               </pre>
             )

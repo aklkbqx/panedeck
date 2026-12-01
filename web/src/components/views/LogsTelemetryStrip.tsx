@@ -11,7 +11,7 @@ export function LogsTelemetryStrip({ stats }: { stats: LogStats }) {
   const { t } = useI18n();
 
   return (
-    <div className="grid grid-cols-2 gap-3 rounded-[12px] border border-line bg-well p-3.5 font-mono text-[11px] tabular-nums sm:grid-cols-4">
+    <div className="grid grid-cols-2 gap-3 rounded-[14px] bg-well/85 p-3.5 font-mono text-[11px] tabular-nums sm:grid-cols-4">
       <div className="min-w-0">
         <div className="truncate font-sans text-[11px] text-ink-3">{t("logs.p50p95Mode")}</div>
         <div className="mt-0.5 truncate text-[13px] font-medium text-ink">

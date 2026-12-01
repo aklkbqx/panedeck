@@ -51,7 +51,7 @@ export function VcpDiffRecorder({
   const { t } = useI18n();
 
   return (
-    <div className="flex flex-col gap-4 rounded-[12px] border border-line bg-well p-4">
+    <div className="flex flex-col gap-4 rounded-[14px] bg-well/85 p-4">
       <div className="flex flex-col gap-1">
         <h3 className="text-[17px] font-medium leading-[1.4] text-ink">
           {t("inspectorUi.guidedTitle")}
@@ -65,7 +65,7 @@ export function VcpDiffRecorder({
           disabled={scanning}
           aria-busy={scanningStep === "snapA" || undefined}
           onClick={onSnapA}
-          className="tactile flex items-center justify-between gap-3 border-b border-line py-3 text-left hover:opacity-90 disabled:opacity-60"
+          className="tactile flex items-center justify-between gap-3 py-3 text-left hover:opacity-90 disabled:opacity-60"
         >
           <div className="min-w-0">
             <div className="text-[13px] font-medium text-ink">{t("inspector.step1")}</div>
@@ -90,7 +90,7 @@ export function VcpDiffRecorder({
           </span>
         </button>
 
-        <div className="flex items-center justify-between gap-3 border-b border-line py-3">
+        <div className="flex items-center justify-between gap-3 py-3">
           <div className="min-w-0">
             <div className="text-[13px] font-medium text-ink">{t("inspector.step2")}</div>
             <div className="text-[12px] text-ink-3">{t("inspectorUi.step2Hint")}</div>
@@ -128,8 +128,6 @@ export function VcpDiffRecorder({
         </button>
       </div>
 
-      <div className="h-px w-full bg-line" />
-
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[13px] font-medium text-ink-2">{t("inspector.yamlTitle")}</span>
@@ -154,7 +152,7 @@ export function VcpDiffRecorder({
             </ActionButton>
           </div>
         </div>
-        <div className="rounded-[10px] border border-line bg-chassis p-3.5 font-mono text-[12px] leading-[1.75]">
+        <div className="rounded-[10px] bg-chassis/75 p-3.5 font-mono text-[12px] leading-[1.75]">
           {yamlText ? (
             <pre className="panedeck-scroll max-h-40 overflow-auto pr-3 whitespace-pre-wrap text-ink-2">
               {yamlText}

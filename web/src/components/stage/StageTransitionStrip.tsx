@@ -68,7 +68,7 @@ export function StageTransitionStrip({
             <div
               role="status"
               aria-live="polite"
-              className="mt-2 flex items-center justify-between gap-2 rounded-[8px] border border-signal/45 bg-bay px-3 py-1.5 text-[12px]"
+              className="mt-2 flex items-center justify-between gap-2 rounded-[10px] bg-bay px-3.5 py-2 text-[12px]"
             >
               <span className="inline-flex min-w-0 items-center gap-2 font-medium text-ink">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-signal" />
@@ -91,7 +91,7 @@ export function StageTransitionStrip({
             <div
               role="status"
               aria-live="polite"
-              className="mt-2 flex items-center justify-between gap-2 rounded-[8px] border border-line-2 bg-well/85 px-3 py-1.5 text-[12px]"
+              className="mt-2 flex items-center justify-between gap-2 rounded-[10px] bg-well/85 px-3.5 py-2 text-[12px]"
             >
               <span className="inline-flex min-w-0 items-center gap-2 text-ink-2">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-signal" />
@@ -122,7 +122,7 @@ export function StageTransitionStrip({
               disabled={Boolean(busyAction)}
               aria-busy={fixingMirror || undefined}
               onClick={onFixMirror}
-              className="tactile mt-2 flex w-full items-center justify-between gap-2 rounded-[8px] border border-signal bg-signal-dim px-3 py-2 text-xs font-medium text-signal disabled:opacity-60"
+              className="tactile mt-2 flex w-full items-center justify-between gap-2 rounded-[10px] bg-signal-dim px-3.5 py-2 text-xs font-medium text-signal disabled:opacity-60"
             >
               <span className="inline-flex min-w-0 items-center gap-2">
                 {fixingMirror ? (

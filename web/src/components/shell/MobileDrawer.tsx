@@ -64,10 +64,10 @@ export function MobileDrawer({
         >
           <Modal.Dialog
             aria-label={t("nav.workspaceNav")}
-            className="safe-drawer my-0 flex h-[100dvh] w-[min(296px,86vw)] max-w-none flex-col overflow-hidden rounded-none border-r border-line bg-chassis p-0 text-ink shadow-(--modal-shadow) focus:outline-none"
+            className="safe-drawer my-0 flex h-[100dvh] w-[min(296px,86vw)] max-w-none flex-col overflow-hidden rounded-none bg-chassis p-0 text-ink shadow-(--modal-shadow) focus:outline-none"
           >
             {/* Drawer Header */}
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
+            <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-3.5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <PaneDeckLogo size={26} split={isSplitActive} theme={theme} />
                 <div className="min-w-0">
@@ -88,7 +88,7 @@ export function MobileDrawer({
             </div>
 
             {/* Active Monitor Slot */}
-            <div className="shrink-0 border-b border-line px-4 py-3">
+            <div className="shrink-0 px-4 pb-3">
               {meta.displays.length > 1 ? (
                 <SelectField
                   variant="field"
@@ -98,7 +98,7 @@ export function MobileDrawer({
                   ariaLabel={t("display.switchMonitor")}
                 />
               ) : (
-                <div className="flex items-center gap-2 rounded-[8px] border border-line/80 bg-well/70 px-3 py-2">
+                <div className="flex items-center gap-2 rounded-[9px] bg-well/80 px-3 py-2">
                   <span
                     className={`h-2 w-2 shrink-0 rounded-full ${
                       meta.ddcOnline ? "status-pulse bg-lock" : "bg-signal"
@@ -136,7 +136,7 @@ export function MobileDrawer({
             </nav>
 
             {/* Drawer Utility Footer */}
-            <div className="flex shrink-0 flex-col gap-2.5 border-t border-line px-4 py-3.5">
+            <div className="flex shrink-0 flex-col gap-2.5 bg-well/35 px-4 py-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <span

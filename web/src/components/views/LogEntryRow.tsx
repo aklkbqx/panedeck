@@ -73,7 +73,7 @@ export function LogEntryRow({ entry, locale, isOpen, onToggle }: LogEntryRowProp
         </div>
       </button>
       {isOpen && entry.meta && (
-        <pre className="panedeck-scroll mt-2 max-h-48 overflow-auto rounded-[8px] border border-line bg-chassis p-2.5 font-mono text-[11px] leading-[1.55] text-ink-2 whitespace-pre-wrap break-all">
+        <pre className="panedeck-scroll mt-2 max-h-48 overflow-auto rounded-[10px] bg-chassis/85 p-3 font-mono text-[11px] leading-[1.55] text-ink-2 whitespace-pre-wrap break-all">
           {JSON.stringify(entry.meta, null, 2)}
         </pre>
       )}
