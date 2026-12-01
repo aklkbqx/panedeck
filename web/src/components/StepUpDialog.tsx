@@ -1,6 +1,6 @@
 import { startAuthentication } from "@simplewebauthn/browser";
 import { classifyWebAuthnError } from "../lib/webauthn-error";
-import { Fingerprint, KeyRound, Loader2, ShieldAlert } from "lucide-react";
+import { Fingerprint, KeyRound, ShieldAlert } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n";
@@ -11,6 +11,8 @@ import {
   postStepUpToken,
 } from "../lib/api";
 import { COLLAPSE_TRANSITION } from "../lib/motion";
+import { AlertBanner } from "./ui/AlertBanner";
+import { ActionButton } from "./ui/Button";
 import { FieldInput } from "./ui/FieldPrimitives";
 import { ModalBody, ModalHeader, ModalShell } from "./ui/ModalShell";
 
@@ -139,7 +141,7 @@ export function StepUpDialog({
       open={open}
       onOpenChange={(v) => !v && onCancel()}
       maxWidthClass="w-[min(420px,calc(100vw-24px))]"
-      zIndexClass="z-[60]"
+      zIndexClass="z-[100010]"
     >
       <ModalHeader
         leading={
@@ -157,24 +159,21 @@ export function StepUpDialog({
 
       <ModalBody className="flex flex-col gap-3">
         {canUsePasskey && (
-          <button
-            type="button"
+          <ActionButton
+            variant="signal"
+            size="lg"
             disabled={isBusy}
-            aria-busy={busyKind === "passkey" || undefined}
+            loading={busyKind === "passkey"}
             onClick={handlePasskey}
-            className="tactile inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-signal px-4 text-sm font-semibold text-signal-fg hover:opacity-92 focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-50"
+            className="w-full"
           >
-            {busyKind === "passkey" ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Fingerprint className="h-4 w-4" />
-            )}
+            {busyKind !== "passkey" && <Fingerprint className="h-4 w-4" />}
             <span>
               {busyKind === "passkey"
                 ? t("stepUp.passkeyWaiting")
-                : t("stepUp.passkeyVerify")
-            }</span>
-          </button>
+                : t("stepUp.passkeyVerify")}
+            </span>
+          </ActionButton>
         )}
 
         {pinEnabled && (
@@ -191,34 +190,32 @@ export function StepUpDialog({
               onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 8))}
               placeholder={t("stepUp.pinPlaceholder")}
             />
-            <button
+            <ActionButton
               type="submit"
+              variant={canUsePasskey ? "signal-soft" : "signal"}
+              size="md"
               disabled={isBusy || pin.length < 6}
-              aria-busy={busyKind === "pin" || undefined}
-              className={`tactile inline-flex h-10 items-center justify-center gap-2 rounded-[10px] px-3 text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-40 ${
-                canUsePasskey
-                  ? "bg-signal-dim text-signal hover:bg-signal hover:text-signal-fg"
-                  : "bg-signal text-signal-fg hover:opacity-92"
-              }`}
+              loading={busyKind === "pin"}
+              className="w-full text-xs"
             >
-              {busyKind === "pin" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <span>
                 {busyKind === "pin"
                   ? t("stepUp.pinVerifying")
-                  : t("stepUp.pinVerify")
-              }</span>
-            </button>
+                  : t("stepUp.pinVerify")}
+              </span>
+            </ActionButton>
           </form>
         )}
 
         {(canUsePasskey || pinEnabled) && !showToken && (
-          <button
-            type="button"
+          <ActionButton
+            variant="ghost"
+            size="xs"
             onClick={() => setShowToken(true)}
-            className="py-1 text-center text-xs text-ink-3 underline-offset-2 hover:text-ink hover:underline"
+            className="mx-auto h-auto min-h-0 py-1 text-xs font-normal text-ink-3 underline-offset-2 hover:[--button-bg:transparent] hover:underline"
           >
             {t("stepUp.useTokenBtn")}
-          </button>
+          </ActionButton>
         )}
 
         <AnimatePresence initial={false}>
@@ -242,19 +239,20 @@ export function StepUpDialog({
                   onChange={(e) => setToken(e.target.value)}
                   placeholder={t("stepUp.tokenPlaceholder")}
                 />
-                <button
+                <ActionButton
                   type="submit"
+                  variant="signal-soft"
+                  size="md"
                   disabled={isBusy || !token.trim()}
-                  aria-busy={busyKind === "token" || undefined}
-                  className="tactile inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-signal-dim px-3 text-xs font-semibold text-signal hover:bg-signal hover:text-signal-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-40"
+                  loading={busyKind === "token"}
+                  className="w-full text-xs"
                 >
-                  {busyKind === "token" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>
                     {busyKind === "token"
                       ? t("stepUp.tokenVerifying")
-                      : t("stepUp.tokenVerify")
-                  }</span>
-                </button>
+                      : t("stepUp.tokenVerify")}
+                  </span>
+                </ActionButton>
               </div>
             </motion.form>
           )}
@@ -264,16 +262,13 @@ export function StepUpDialog({
           {error && (
             <motion.div
               key="stepup-error"
-              role="alert"
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: "auto", opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
               transition={COLLAPSE_TRANSITION}
               className="overflow-hidden"
             >
-              <div className="rounded-[10px] bg-fault-dim px-3 py-2 text-xs text-fault">
-                {error}
-              </div>
+              <AlertBanner tone="fault" title={error} className="px-3 py-2 text-xs" />
             </motion.div>
           )}
         </AnimatePresence>

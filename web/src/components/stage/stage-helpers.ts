@@ -1,0 +1,262 @@
+import {
+  COLOR_TEMP_MODES,
+  type ActiveMode,
+  type InputEntry,
+  type MonitorStatePayload,
+  type SplitLayout,
+} from "../../lib/api";
+
+export interface StageAspectMeta {
+  label: string;
+  frameClass: string;
+  standColumnClass: string;
+  standFootClass: string;
+}
+
+export interface StageGlassOptics {
+  clampedBrightness: number;
+  tintColor: string;
+  backlightOpacity: number;
+  contentOpacity: number;
+  kelvinLabel: string | null;
+}
+
+export interface StageTelemetry {
+  activeMode: ActiveMode;
+  isSplit: boolean;
+  isWin: boolean;
+  layout: SplitLayout;
+  macLabel: string;
+  winLabel: string;
+  macPortLabel: string;
+  winPortLabel: string;
+  macInputVcp: number | undefined;
+  winInputVcp: number | undefined;
+  activeInputVal: number | null;
+  hubOnMac: boolean;
+  peripheralCount: number;
+  kvmModuleEnabled: boolean;
+  kvmRunning: boolean;
+  kvmLive: boolean;
+  audioModuleEnabled: boolean;
+  audioActive: boolean;
+  audioLive: boolean;
+  audioDirShort: string | null;
+  hz: string | null;
+  resDisplay: string;
+  splitResWide: string;
+  splitResCompact: string;
+  ddcViaRelay: boolean;
+  asleep: boolean;
+  ghostRisk: boolean;
+  colorTempCode: number | undefined;
+  colorTempLabel: string | null;
+  modelStamp: string;
+  aspectRatio: string;
+}
+
+const TRANSITION_PREFIXES = ["mode:", "usb:", "input:", "preset:", "kvm:", "audio:"] as const;
+const TRANSITION_EXACT = new Set(["workflow:stop-all", "display:mirror", "win:wake"]);
+
+export function isStageHardwareTransitioning(busyAction: string | null): boolean {
+  if (!busyAction) return false;
+  if (TRANSITION_EXACT.has(busyAction)) return true;
+  return TRANSITION_PREFIXES.some((prefix) => busyAction.startsWith(prefix));
+}
+
+export function formatShortPort(label: string): string {
+  return label.replace(/^DisplayPort\b/i, "DP").trim();
+}
+
+export function resolveStageAspect(
+  aspectRatio: string | null | undefined,
+  pixelWidth?: number | null,
+  pixelHeight?: number | null,
+  compact = false
+): StageAspectMeta {
+  const raw = (aspectRatio ?? "").trim();
+  const ratio =
+    pixelWidth && pixelHeight && pixelHeight > 0 ? pixelWidth / pixelHeight : undefined;
+
+  const isSuperWide =
+    /^32\s*:\s*9$/i.test(raw) || (ratio !== undefined && ratio >= 3.0) || !raw;
+  if (isSuperWide) {
+    return {
+      label: raw || "32:9",
+      frameClass: compact
+        ? "min-h-[144px] sm:aspect-[32/10] sm:min-h-[156px]"
+        : "min-h-[156px] sm:aspect-[32/10] sm:min-h-[172px] lg:aspect-[32/9.5] lg:min-h-[184px]",
+      standColumnClass: compact ? "h-2 w-12" : "h-2.5 w-16",
+      standFootClass: compact ? "h-[2px] w-24" : "h-[2px] w-36",
+    };
+  }
+
+  const isUltrawide = /^21\s*:\s*9$/i.test(raw) || (ratio !== undefined && ratio >= 2.15);
+  if (isUltrawide) {
+    return {
+      label: raw || "21:9",
+      frameClass: compact
+        ? "min-h-[148px] sm:aspect-[21/9]"
+        : "min-h-[172px] sm:aspect-[21/9] lg:max-h-[248px]",
+      standColumnClass: compact ? "h-2 w-11" : "h-2.5 w-14",
+      standFootClass: compact ? "h-[2px] w-22" : "h-[2px] w-32",
+    };
+  }
+
+  return {
+    label: raw || "16:9",
+    frameClass: compact
+      ? "min-h-[152px] sm:aspect-[16/9] sm:max-h-[220px]"
+      : "min-h-[180px] sm:aspect-[16/9] sm:max-h-[256px]",
+    standColumnClass: compact ? "h-2 w-10" : "h-2.5 w-12",
+    standFootClass: compact ? "h-[2px] w-20" : "h-[2px] w-28",
+  };
+}
+
+export function computeGlassOptics(
+  brightness: number,
+  colorTempCode: number | undefined,
+  asleep: boolean
+): StageGlassOptics {
+  const clampedBrightness = Math.max(0, Math.min(100, Math.round(brightness)));
+  const kelvinLabel =
+    COLOR_TEMP_MODES.find((c) => c.value === colorTempCode)?.label ?? null;
+
+  let tintColor = "rgba(236, 240, 246, 1)";
+  switch (colorTempCode) {
+    case 0x04: // 5000K Warm
+      tintColor = "rgba(255, 206, 150, 1)";
+      break;
+    case 0x05: // 6500K Neutral D65
+      tintColor = "rgba(240, 244, 248, 1)";
+      break;
+    case 0x06: // 7500K Cool
+      tintColor = "rgba(212, 232, 255, 1)";
+      break;
+    case 0x08: // 9300K Studio Cool
+      tintColor = "rgba(182, 214, 255, 1)";
+      break;
+    case 0x01: // sRGB
+      tintColor = "rgba(244, 245, 247, 1)";
+      break;
+    default:
+      tintColor = "rgba(236, 240, 246, 1)";
+      break;
+  }
+
+  if (asleep) {
+    return {
+      clampedBrightness,
+      tintColor,
+      backlightOpacity: 0.015,
+      contentOpacity: 0.42,
+      kelvinLabel,
+    };
+  }
+
+  const backlightOpacity = Number((0.025 + (clampedBrightness / 100) * 0.12).toFixed(3));
+  const contentOpacity = Number((0.62 + (clampedBrightness / 100) * 0.38).toFixed(3));
+
+  return {
+    clampedBrightness,
+    tintColor,
+    backlightOpacity,
+    contentOpacity,
+    kelvinLabel,
+  };
+}
+
+export function resolvePortRailInputs(state: MonitorStatePayload | null): InputEntry[] {
+  const inputs = state?.config.inputs ?? [];
+  const seen = new Set<number>();
+  const deduped: InputEntry[] = [];
+  for (const inp of inputs) {
+    if (seen.has(inp.vcpValue)) continue;
+    seen.add(inp.vcpValue);
+    deduped.push(inp);
+  }
+  return deduped;
+}
+
+function deriveBridgeTelemetry(state: MonitorStatePayload | null) {
+  const modules = state?.config.modules;
+  const kvmModuleEnabled =
+    modules?.kvm !== false &&
+    modules?.kvmProvider !== "hardware-usb" &&
+    modules?.kvmProvider !== "none";
+  const audioModuleEnabled =
+    modules?.audio !== false && modules?.audioProvider !== "none";
+  const audioDirShort =
+    state?.audio?.direction === "mac-to-win"
+      ? "Mac → Win"
+      : state?.audio?.direction === "win-to-mac"
+        ? "Win → Mac"
+        : null;
+
+  return {
+    kvmModuleEnabled,
+    kvmRunning: Boolean(state?.kvm?.serverRunning),
+    kvmLive: Boolean(state?.kvm?.serverRunning && state?.kvm?.windowsClientConnected),
+    audioModuleEnabled,
+    audioActive: Boolean(state?.audio?.active),
+    audioLive: state?.audio?.state === "streaming",
+    audioDirShort,
+  };
+}
+
+function derivePanelTelemetry(state: MonitorStatePayload | null, isWin: boolean) {
+  const hz = state?.display?.refreshHz ? `${Math.round(state.display.refreshHz)} Hz` : null;
+  const pbpW =
+    state?.matchedProfile?.profile?.pbpHalfWidth ??
+    (state?.display?.pixelWidth ? Math.round(state.display.pixelWidth / 2) : 2560);
+  const pbpH = state?.display?.pixelHeight ?? 1440;
+  const colorTempCode = state?.ddc?.values?.["0x14"]?.current;
+  const rawName = state?.display?.name?.trim() || "";
+  const cleanName = rawName && !/^spdisplays_/i.test(rawName) ? rawName : "";
+
+  return {
+    hz,
+    resDisplay: state?.display?.resolution ?? "Standby",
+    splitResWide: `${pbpW} × ${pbpH}`,
+    splitResCompact: `${pbpW}×${pbpH}`,
+    ddcViaRelay: state?.ddc?.via === "windows-relay",
+    asleep: Boolean(state?.display?.asleep && !isWin),
+    ghostRisk: Boolean(state?.display?.ghostExtendedRisk && !isWin),
+    colorTempCode,
+    colorTempLabel: COLOR_TEMP_MODES.find((c) => c.value === colorTempCode)?.label ?? null,
+    modelStamp: (cleanName || state?.config.monitorName || "Universal Display")
+      .replace(/^Philips Brilliance\s+/i, "Philips ")
+      .trim(),
+    aspectRatio:
+      state?.matchedProfile?.profile?.aspectRatio || state?.display?.aspectRatio || "32:9",
+  };
+}
+
+export function deriveStageTelemetry(state: MonitorStatePayload | null): StageTelemetry {
+  const activeMode: ActiveMode =
+    state?.activeMode ??
+    (state?.usbHub && !state.usbHub.hubAttachedToMac ? "windows" : "mac");
+  const isWin = activeMode === "windows";
+  const macInputVcp = state?.config.modes.mac.inputVcp;
+  const winInputVcp = state?.config.modes.windows.inputVcp;
+  const macInputEntry = state?.config.inputs.find((i) => i.vcpValue === macInputVcp);
+  const winInputEntry = state?.config.inputs.find((i) => i.vcpValue === winInputVcp);
+
+  return {
+    activeMode,
+    isSplit: activeMode === "split",
+    isWin,
+    layout: state?.config.split?.layout ?? "mac-left",
+    macLabel: state?.config.modes.mac.label ?? "Primary Host",
+    winLabel: state?.config.modes.windows.label ?? "Peer Host",
+    macPortLabel: formatShortPort(macInputEntry?.portLabel ?? "DP"),
+    winPortLabel: formatShortPort(winInputEntry?.portLabel ?? "HDMI 1"),
+    macInputVcp,
+    winInputVcp,
+    activeInputVal: state?.ddc?.values?.["0x60"]?.current ?? null,
+    hubOnMac: state?.usbHub?.hubAttachedToMac ?? true,
+    peripheralCount: state?.usbHub?.peripherals?.length ?? 0,
+    ...deriveBridgeTelemetry(state),
+    ...derivePanelTelemetry(state, isWin),
+  };
+}

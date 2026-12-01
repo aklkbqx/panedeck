@@ -1,6 +1,6 @@
-import * as Dialog from "@radix-ui/react-dialog";
+import { Modal } from "@heroui/react/modal";
 import { X } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useI18n } from "../../i18n";
 
 interface ModalShellProps {
@@ -12,37 +12,37 @@ interface ModalShellProps {
 }
 
 /**
- * Unified PaneDeck Modal Shell:
- * - Layered shadow elevation (`modal-surface`) on `bg-chassis`
- * - Moves focus into the dialog container on open so keyboard Tab/Escape navigation works cleanly
+ * Unified PaneDeck Modal Shell backed by HeroUI v3 Modal (React Aria):
+ * - Layered shadow elevation (`--modal-shadow`) on `bg-chassis`
+ * - Uses HeroUI `--z-index-overlay` (100000) and supports elevated z-index for nested modals
+ * - Preserves PWA safe-area sizing and focus-trap / Escape return
  */
 export function ModalShell({
   open,
   onOpenChange,
   maxWidthClass = "w-[min(560px,calc(100vw-24px))]",
-  zIndexClass = "z-50",
+  zIndexClass,
   children,
 }: ModalShellProps) {
-  const contentRef = useRef<HTMLDivElement>(null);
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay
-          className={`modal-overlay fixed inset-0 ${zIndexClass} bg-(--overlay) backdrop-blur-[6px]`}
-        />
-        <Dialog.Content
-          ref={contentRef}
-          tabIndex={-1}
-          onOpenAutoFocus={(e) => {
-            e.preventDefault();
-            contentRef.current?.focus();
-          }}
-          className={`modal-panel modal-surface safe-modal-panel fixed left-1/2 ${zIndexClass} flex ${maxWidthClass} -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[20px] bg-chassis text-ink focus:outline-none`}
+    <Modal isOpen={open} onOpenChange={onOpenChange}>
+      <Modal.Backdrop
+        variant="blur"
+        className={`bg-(--scrim) backdrop-blur-[6px] ${zIndexClass ?? ""}`}
+      >
+        <Modal.Container
+          placement="center"
+          scroll="inside"
+          className="items-center justify-center p-3 sm:p-6"
         >
-          {children}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+          <Modal.Dialog
+            className={`safe-modal-panel flex max-w-none flex-col overflow-hidden rounded-[20px] border border-transparent bg-chassis p-0 text-ink shadow-(--modal-shadow) focus:outline-none ${maxWidthClass}`}
+          >
+            {children}
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
+    </Modal>
   );
 }
 
@@ -66,31 +66,29 @@ export function ModalHeader({
   const { t } = useI18n();
   const resolvedCloseLabel = closeLabel ?? t("modal.close");
   return (
-    <div className="flex shrink-0 items-center justify-between gap-3 px-5 pt-4 pb-3.5">
+    <Modal.Header className="flex shrink-0 flex-row items-center justify-between gap-3 px-5 pt-4 pb-3.5">
       <div className="flex min-w-0 items-center gap-3">
         {leading}
         <div className="min-w-0">
-          <Dialog.Title className="truncate text-[15px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink">
+          <Modal.Heading className="truncate text-[15px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink">
             {title}
-          </Dialog.Title>
+          </Modal.Heading>
           {description && (
-            <Dialog.Description className="mt-0.5 truncate text-[12px] leading-[1.45] text-ink-3">
-              {description}
-            </Dialog.Description>
+            <p className="mt-0.5 truncate text-[12px] leading-[1.45] text-ink-3">{description}</p>
           )}
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {trailing}
-        <Dialog.Close
-          onClick={onClose}
-          className="tactile inline-flex h-10 w-10 items-center justify-center rounded-[10px] bg-well/70 text-ink-3 hover:bg-keycap-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 lg:h-8 lg:w-8"
+        <Modal.CloseTrigger
+          onPress={onClose}
           aria-label={resolvedCloseLabel}
+          className="tactile static inline-flex h-10 w-10 items-center justify-center rounded-[10px] bg-well/70 text-ink-3 hover:bg-keycap-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 lg:h-8 lg:w-8"
         >
           <X className="h-4 w-4" />
-        </Dialog.Close>
+        </Modal.CloseTrigger>
       </div>
-    </div>
+    </Modal.Header>
   );
 }
 
@@ -102,9 +100,11 @@ export function ModalBody({
   children: ReactNode;
 }) {
   return (
-    <div className={`panedeck-scroll min-h-0 flex-1 overflow-y-auto py-4 pr-4 pl-5 ${className}`}>
+    <Modal.Body
+      className={`panedeck-scroll min-h-0 flex-1 overflow-y-auto py-4 pr-4 pl-5 ${className}`}
+    >
       {children}
-    </div>
+    </Modal.Body>
   );
 }
 
@@ -116,10 +116,10 @@ export function ModalFooter({
   children: ReactNode;
 }) {
   return (
-    <div
-      className={`flex shrink-0 items-center justify-end gap-2 bg-well/45 px-5 py-3.5 ${className}`}
+    <Modal.Footer
+      className={`mt-0 flex shrink-0 items-center justify-end gap-2 bg-well/45 px-5 py-3.5 ${className}`}
     >
       {children}
-    </div>
+    </Modal.Footer>
   );
 }

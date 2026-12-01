@@ -1,3 +1,4 @@
+import { Skeleton as HeroSkeleton } from "@heroui/react/skeleton";
 import type { HTMLAttributes } from "react";
 
 interface SkeletonProps extends HTMLAttributes<HTMLDivElement> {
@@ -5,13 +6,14 @@ interface SkeletonProps extends HTMLAttributes<HTMLDivElement> {
 }
 
 /**
- * GPU-composited directional shimmer block matching PaneDeck's Obsidian / Warm Braun surfaces.
+ * GPU-composited directional shimmer block backed by HeroUI v3 Skeleton
+ * matching PaneDeck's Obsidian / Warm Braun surfaces.
  */
 export function Skeleton({ className = "", ...rest }: SkeletonProps) {
   return (
-    <div
+    <HeroSkeleton
       aria-hidden="true"
-      className={`skeleton-block rounded-[8px] ${className}`}
+      className={`rounded-[8px] bg-(--skeleton-base) ${className}`}
       {...rest}
     />
   );
@@ -267,7 +269,7 @@ export function SecuritySkeleton() {
 }
 
 /**
- * Borderless tonal section skeleton for ModeSettingsDialog when opened during hydration.
+ * Borderless tonal section skeleton for SettingsView when opened during hydration.
  */
 export function SettingsModalSkeleton() {
   return (

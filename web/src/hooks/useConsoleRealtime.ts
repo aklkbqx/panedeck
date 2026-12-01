@@ -15,6 +15,7 @@ import {
   type RealtimeTransport,
   type UsbHubStatus,
 } from "../lib/api";
+import { normalizeVcpKey, type VcpStore } from "../state/vcp-store";
 
 export interface ActiveSyncToast {
   syncId: number;
@@ -33,6 +34,7 @@ export interface ConsoleRealtimeBindings {
   activeSyncToastRef: MutableRefObject<ActiveSyncToast | null>;
   sliderTimers: MutableRefObject<Map<string, ReturnType<typeof setTimeout>>>;
   pendingVcpsRef: MutableRefObject<Record<string, boolean>>;
+  vcpStore?: VcpStore;
   setState: Dispatch<SetStateAction<MonitorStatePayload | null>>;
   setLoadError: Dispatch<SetStateAction<boolean>>;
   setProgressPhase: Dispatch<SetStateAction<string | null>>;
@@ -43,12 +45,21 @@ export interface ConsoleRealtimeBindings {
   setLiveContrast: Dispatch<SetStateAction<number>>;
   setLiveVolume: Dispatch<SetStateAction<number>>;
   scheduleQuietRefresh: (delayMs?: number) => void;
+  onSessionRevoked?: (reason?: string) => void;
 }
 
 function applySnapshotWithSliderGuard(
   nextState: MonitorStatePayload,
   b: ConsoleRealtimeBindings
 ) {
+  if (
+    b.selectedServiceRef.current !== null &&
+    typeof nextState.selectedServiceIndex === "number" &&
+    nextState.selectedServiceIndex !== b.selectedServiceRef.current
+  ) {
+    return;
+  }
+
   b.hasStateRef.current = true;
   b.setLoadError(false);
   b.setState(nextState);
@@ -65,6 +76,11 @@ function applySnapshotWithSliderGuard(
     }
   }
 
+  if (b.vcpStore) {
+    b.vcpStore.syncFromState(nextState);
+    return;
+  }
+
   const isEditing = (vcp: "0x10" | "0x12" | "0x62") =>
     b.sliderTimers.current.has(vcp) || Boolean(b.pendingVcpsRef.current[vcp]);
 
@@ -74,6 +90,55 @@ function applySnapshotWithSliderGuard(
   if (typeof bright === "number" && !isEditing("0x10")) b.setLiveBrightness(bright);
   if (typeof contrast === "number" && !isEditing("0x12")) b.setLiveContrast(contrast);
   if (typeof vol === "number" && !isEditing("0x62")) b.setLiveVolume(vol);
+}
+
+function handleVcpConfirmedEvent(payload: Record<string, unknown>, b: ConsoleRealtimeBindings) {
+  const rawCode = String(payload.code ?? "").trim();
+  const val = typeof payload.value === "number" ? payload.value : null;
+  if (!rawCode || val === null) return;
+
+  const evSvc = typeof payload.serviceIndex === "number" ? payload.serviceIndex : null;
+  const curSvc = b.selectedServiceRef.current;
+  if (evSvc !== null && curSvc !== null && evSvc !== curSvc) return;
+
+  const normCode = normalizeVcpKey(rawCode);
+  const isEditing =
+    b.sliderTimers.current.has(normCode) ||
+    Boolean(b.pendingVcpsRef.current[normCode]) ||
+    Boolean(b.vcpStore?.hasActiveTimer(normCode)) ||
+    Boolean(b.vcpStore?.isPending(normCode));
+
+  if (b.vcpStore) {
+    b.vcpStore.applyConfirmedVcp(normCode, val);
+  } else if (!isEditing) {
+    if (normCode === "0x10") b.setLiveBrightness(val);
+    else if (normCode === "0x12") b.setLiveContrast(val);
+    else if (normCode === "0x62") b.setLiveVolume(val);
+  }
+
+  // Patch state.ddc.values[code].current in-place so PrecisionFader's green confirmed tick updates immediately.
+  b.setState((prev) => {
+    if (!prev?.ddc) return prev;
+    const existingValues = prev.ddc.values ?? {};
+    const existing = existingValues[normCode];
+    if (existing && existing.current === val) return prev;
+    const numericCode = Number.parseInt(normCode, 16);
+    return {
+      ...prev,
+      ddc: {
+        ...prev.ddc,
+        values: {
+          ...existingValues,
+          [normCode]: {
+            code: existing?.code ?? (Number.isFinite(numericCode) ? numericCode : 0),
+            current: val,
+            max: existing?.max ?? 100,
+            type: existing?.type ?? 0,
+          },
+        },
+      },
+    };
+  });
 }
 
 function handleSyncStatusEvent(payload: Record<string, unknown>, b: ConsoleRealtimeBindings) {
@@ -151,18 +216,16 @@ function dispatchRealtimeEvent(
   transportRef: MutableRefObject<RealtimeTransport>,
   b: ConsoleRealtimeBindings
 ) {
+  if (eventType === "session_revoked") {
+    b.onSessionRevoked?.(typeof payload.reason === "string" ? payload.reason : undefined);
+    return;
+  }
   if (eventType === "state_snapshot" && payload.state && typeof payload.state === "object") {
     applySnapshotWithSliderGuard(payload.state as MonitorStatePayload, b);
     return;
   }
   if (eventType === "vcp_confirmed") {
-    const code = String(payload.code ?? "").toUpperCase();
-    const val = typeof payload.value === "number" ? payload.value : null;
-    if (val !== null) {
-      if (code === "0X10" && !b.sliderTimers.current.has("0x10")) b.setLiveBrightness(val);
-      else if (code === "0X12" && !b.sliderTimers.current.has("0x12")) b.setLiveContrast(val);
-      else if (code === "0X62" && !b.sliderTimers.current.has("0x62")) b.setLiveVolume(val);
-    }
+    handleVcpConfirmedEvent(payload, b);
     return;
   }
   if (eventType === "action_progress") {
@@ -207,7 +270,10 @@ export function useConsoleRealtime(bindings: ConsoleRealtimeBindings) {
   const transportRef = useRef<RealtimeTransport>("ws");
   const realtimeRef = useRef<RealtimeHandle | null>(null);
   const bindingsRef = useRef(bindings);
-  bindingsRef.current = bindings;
+
+  useEffect(() => {
+    bindingsRef.current = bindings;
+  }, [bindings]);
 
   useEffect(() => {
     if (bindings.authState !== "unlocked") {

@@ -1,0 +1,368 @@
+import { ChevronRight, Headphones, Loader2, MousePointer2, Square } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { useI18n } from "../../i18n";
+import type { ModeSyncState, MonitorStatePayload } from "../../lib/api";
+import { EASE_OUT } from "../../lib/motion";
+import { useConsoleNav } from "../../state";
+import { ActionButton } from "../ui/Button";
+import { SelectField } from "../ui/SelectField";
+import { StatusChip } from "../ui/StatusChip";
+import { ToggleSwitch } from "../ui/ToggleSwitch";
+
+interface BridgeQuickStripProps {
+  state: MonitorStatePayload | null;
+  busyAction: string | null;
+  syncState: ModeSyncState | null;
+  onToggleDeskflow: () => void;
+  onToggleAudio: () => void;
+  onSelectAudioOutput: (deviceName: string) => void;
+  onStopAllWorkflow: () => void;
+}
+
+function KvmQuickRow({
+  title,
+  statusLabel,
+  layoutLabel,
+  running,
+  connected,
+  loading,
+  disabled,
+  onToggle,
+}: {
+  title: string;
+  statusLabel: string;
+  layoutLabel: string;
+  running: boolean;
+  connected: boolean;
+  loading: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  const statusTone = loading
+    ? "text-signal"
+    : running && connected
+      ? "text-lock"
+      : running
+        ? "text-signal"
+        : "text-ink-3";
+
+  const dotClass =
+    running && connected
+      ? "status-pulse bg-lock"
+      : running
+        ? "bg-signal"
+        : "bg-ink-4";
+
+  return (
+    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[10px] border border-line bg-well/65 px-3 py-2">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <MousePointer2 className="h-4 w-4 shrink-0 text-ink-2" />
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-medium text-ink">{title}</div>
+          <div className="flex items-center gap-1.5 truncate text-[11.5px]">
+            {loading ? (
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-signal" />
+            ) : (
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
+            )}
+            <span className={`truncate font-medium ${statusTone}`}>{statusLabel}</span>
+            <span className="hidden truncate text-ink-4 xl:inline">· {layoutLabel}</span>
+          </div>
+        </div>
+      </div>
+
+      <ToggleSwitch
+        variant="braun"
+        checked={running}
+        disabled={disabled}
+        loading={loading}
+        onCheckedChange={onToggle}
+        ariaLabel={title}
+      />
+    </div>
+  );
+}
+
+function AudioQuickRow({
+  state,
+  statusLabel,
+  audioDirShort,
+  isNativeAudioOnly,
+  audioActive,
+  audioStreaming,
+  loading,
+  disabled,
+  onToggleAudio,
+  onSelectAudioOutput,
+}: {
+  state: MonitorStatePayload | null;
+  statusLabel: string;
+  audioDirShort: string | null;
+  isNativeAudioOnly: boolean;
+  audioActive: boolean;
+  audioStreaming: boolean;
+  loading: boolean;
+  disabled: boolean;
+  onToggleAudio: () => void;
+  onSelectAudioOutput: (deviceName: string) => void;
+}) {
+  const { t } = useI18n();
+  const audio = state?.audio;
+
+  if (isNativeAudioOnly && !audioActive) {
+    const outputs = Array.from(
+      new Set(
+        [
+          ...(audio?.availableOutputs ?? []),
+          audio?.macDefaultOutput,
+          audio?.outputDevice && audio.outputDevice !== "System Default"
+            ? audio.outputDevice
+            : undefined,
+        ].filter((x): x is string => Boolean(x && x.trim()))
+      )
+    ).map((name) => ({ value: name, label: name }));
+
+    const fallbackDevice = audio?.outputDevice || "System Default";
+    return (
+      <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[10px] border border-line bg-well/65 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Headphones className="h-4 w-4 shrink-0 text-ink-2" />
+          <div className="min-w-0">
+            <div className="truncate text-[13px] font-medium text-ink">
+              {t("bridges.nativeAudioTitle")}
+            </div>
+            <div className="truncate text-[11.5px] text-ink-3">
+              {t("bridges.nativeAudioDesc")}
+            </div>
+          </div>
+        </div>
+        <SelectField
+          variant="inline"
+          value={audio?.macDefaultOutput || fallbackDevice}
+          onValueChange={onSelectAudioOutput}
+          options={outputs.length > 0 ? outputs : [{ value: fallbackDevice, label: fallbackDevice }]}
+          ariaLabel={t("bridges.nativeAudioTitle")}
+        />
+      </div>
+    );
+  }
+
+  const statusTone = loading
+    ? "text-signal"
+    : audioStreaming
+      ? "text-lock"
+      : audioActive
+        ? "text-signal"
+        : "text-ink-3";
+
+  const dotClass = audioStreaming
+    ? "status-pulse bg-lock"
+    : audioActive
+      ? "bg-signal"
+      : "bg-ink-4";
+
+  return (
+    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[10px] border border-line bg-well/65 px-3 py-2">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <Headphones className="h-4 w-4 shrink-0 text-ink-2" />
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-medium text-ink">
+            {t("bridges.audioTitle")}
+          </div>
+          <div className="flex items-center gap-1.5 truncate text-[11.5px]">
+            {loading ? (
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-signal" />
+            ) : (
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
+            )}
+            <span className={`truncate font-medium ${statusTone}`}>
+              {audioStreaming && audioDirShort
+                ? `${statusLabel} · ${audioDirShort}`
+                : statusLabel}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <ToggleSwitch
+        variant="braun"
+        checked={audioActive}
+        disabled={disabled}
+        loading={loading}
+        onCheckedChange={onToggleAudio}
+        ariaLabel={t("bridges.audioTitle")}
+      />
+    </div>
+  );
+}
+
+/**
+ * Single responsive bridge control strip shared across ALL viewports (zero desktop/mobile JSX duplication):
+ * - Cross-screen KVM (Deskflow / Input Leap) toggle + live status
+ * - 48 kHz PCM Audio bridge toggle OR Native OS output picker
+ * - Stop All action when any bridge is running + direct link to full Bridges & USB view
+ */
+export function BridgeQuickStrip({
+  state,
+  busyAction,
+  syncState,
+  onToggleDeskflow,
+  onToggleAudio,
+  onSelectAudioOutput,
+  onStopAllWorkflow,
+}: BridgeQuickStripProps) {
+  const { t } = useI18n();
+  const { setActiveView } = useConsoleNav();
+
+  const isBusy = busyAction !== null;
+  const modules = state?.config.modules;
+  const layout = state?.config.split?.layout ?? "mac-left";
+  const pbpEnabled = modules?.pbp !== false;
+  const splitAutoKvm = Boolean(state?.config.split?.autoStartDeskflowOnSplit);
+
+  const kvmRunning = Boolean(state?.kvm?.serverRunning);
+  const kvmConnected = Boolean(state?.kvm?.windowsClientConnected);
+  const audioActive = Boolean(state?.audio?.active);
+  const audioStreaming = state?.audio?.state === "streaming";
+  const anyBridgeRunning = kvmRunning || audioActive;
+
+  const showKvm =
+    (modules?.kvm !== false &&
+      modules?.kvmProvider !== "hardware-usb" &&
+      modules?.kvmProvider !== "none") ||
+    kvmRunning;
+  const showAudio =
+    (modules?.audio !== false && modules?.audioProvider !== "none") || audioActive;
+  if (!showKvm && !showAudio) return null;
+
+  const kvmBusy = busyAction === "kvm:toggle" || busyAction === "workflow:stop-all";
+  const audioBusy = busyAction === "audio:toggle" || busyAction === "workflow:stop-all";
+  const kvmSyncing = Boolean(syncState?.active && syncState.targets.kvm);
+  const audioSyncing = Boolean(syncState?.active && syncState.targets.audio);
+  const stopAllBusy = busyAction === "workflow:stop-all";
+
+  const kvmStatusLabel = kvmBusy
+    ? kvmRunning
+      ? t("deck.stopping")
+      : t("deck.starting")
+    : kvmSyncing
+      ? t("bridges.syncing")
+      : kvmRunning && kvmConnected
+        ? t("bridges.connected")
+        : kvmRunning
+          ? t("bridges.waiting")
+          : t("bridges.stopped");
+
+  const audioStatusLabel = audioBusy
+    ? audioActive
+      ? t("deck.stopping")
+      : t("deck.starting")
+    : audioSyncing
+      ? t("bridges.syncing")
+      : audioStreaming
+        ? t("bridges.streaming")
+        : audioActive
+          ? t("bridges.waiting")
+          : t("bridges.stopped");
+
+  const audioDirShort =
+    state?.audio?.direction === "mac-to-win"
+      ? "Mac → Win"
+      : state?.audio?.direction === "win-to-mac"
+        ? "Win → Mac"
+        : null;
+
+  return (
+    <section
+      aria-labelledby="bridges-quick-heading"
+      className="flex flex-col gap-2 border-t border-line pt-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <h3
+            id="bridges-quick-heading"
+            className="truncate text-[14px] font-medium tracking-tight text-ink sm:text-[15px]"
+          >
+            {t("bridges.title")}
+          </h3>
+          {pbpEnabled && (
+            <StatusChip tone="neutral" size="xs" className="hidden border-transparent sm:inline-flex">
+              {splitAutoKvm ? t("mode.splitWithKvm") : t("mode.splitAudioOnly")}
+            </StatusChip>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <AnimatePresence>
+            {anyBridgeRunning && (
+              <motion.div
+                key="bridge-stop-all"
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.16, ease: EASE_OUT }}
+              >
+                <ActionButton
+                  variant="fault-soft"
+                  size="xs"
+                  disabled={isBusy}
+                  loading={stopAllBusy}
+                  onClick={onStopAllWorkflow}
+                  className="h-8 min-h-[32px] rounded-[7px] px-2.5 text-[12px]"
+                >
+                  {!stopAllBusy && <Square className="h-3 w-3" />}
+                  <span>{t("bridges.stopAll")}</span>
+                </ActionButton>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <ActionButton
+            variant="ghost"
+            size="xs"
+            onClick={() => setActiveView("bridges")}
+            aria-label={t("bridges.title")}
+            className="group h-8 min-h-[32px] gap-1 rounded-[7px] px-2 text-[12px] text-ink-3 hover:text-ink"
+          >
+            <span className="font-mono text-[11px]">USB · LAN</span>
+            <ChevronRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+          </ActionButton>
+        </div>
+      </div>
+
+      <div className={`grid grid-cols-1 gap-2 ${showKvm && showAudio ? "md:grid-cols-2" : ""}`}>
+        {showKvm && (
+          <KvmQuickRow
+            title={
+              modules?.kvmProvider === "input-leap"
+                ? t("bridges.inputLeapTitle")
+                : t("bridges.kvmTitle")
+            }
+            statusLabel={kvmStatusLabel}
+            layoutLabel={layout === "mac-left" ? "Mac → Win" : "Win → Mac"}
+            running={kvmRunning}
+            connected={kvmConnected}
+            loading={kvmBusy || kvmSyncing}
+            disabled={isBusy || kvmSyncing}
+            onToggle={onToggleDeskflow}
+          />
+        )}
+
+        {showAudio && (
+          <AudioQuickRow
+            state={state}
+            statusLabel={audioStatusLabel}
+            audioDirShort={audioDirShort}
+            isNativeAudioOnly={modules?.audioProvider === "native-os"}
+            audioActive={audioActive}
+            audioStreaming={audioStreaming}
+            loading={audioBusy || audioSyncing}
+            disabled={isBusy || audioSyncing}
+            onToggleAudio={onToggleAudio}
+            onSelectAudioOutput={onSelectAudioOutput}
+          />
+        )}
+      </div>
+    </section>
+  );
+}

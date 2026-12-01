@@ -19,6 +19,7 @@ export interface SubscribeRealtimeOptions {
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const PONG_TIMEOUT_MS = 8_000;
 const MAX_WS_FAILURES_BEFORE_SSE = 3;
+export const WS_CLOSE_SESSION_REVOKED = 4401;
 
 const SSE_EVENT_TYPES = [
   "connected",
@@ -32,11 +33,17 @@ const SSE_EVENT_TYPES = [
   "log_entry",
 ] as const;
 
-export function buildWsUrl(httpOrigin: string): string {
+export function buildWsUrl(httpOrigin: string, serviceIndex?: number | null): string {
   const clean = httpOrigin.replace(/\/+$/, "");
-  if (clean.startsWith("https://")) return `wss://${clean.slice("https://".length)}/api/ws`;
-  if (clean.startsWith("http://")) return `ws://${clean.slice("http://".length)}/api/ws`;
-  return `ws://${clean}/api/ws`;
+  const base = clean.startsWith("https://")
+    ? `wss://${clean.slice("https://".length)}/api/ws`
+    : clean.startsWith("http://")
+      ? `ws://${clean.slice("http://".length)}/api/ws`
+      : `ws://${clean}/api/ws`;
+  if (typeof serviceIndex === "number" && Number.isInteger(serviceIndex) && serviceIndex >= 0) {
+    return `${base}?service=${serviceIndex}`;
+  }
+  return base;
 }
 
 export function nextBackoffMs(attempt: number): number {
@@ -74,52 +81,72 @@ function openSseFallback(
   };
 }
 
+function createWsHeartbeat(
+  getSocket: () => WebSocket | null,
+  sendJson: (msg: Record<string, unknown>) => void
+) {
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let pongTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearPong = () => {
+    if (pongTimer) {
+      clearTimeout(pongTimer);
+      pongTimer = null;
+    }
+  };
+
+  const stop = () => {
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    clearPong();
+  };
+
+  const start = () => {
+    stop();
+    pingTimer = setInterval(() => {
+      const ws = getSocket();
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      sendJson({ type: "ping", ts: Date.now() });
+      clearPong();
+      pongTimer = setTimeout(() => {
+        getSocket()?.close(4000, "pong_timeout");
+      }, PONG_TIMEOUT_MS);
+    }, HEARTBEAT_INTERVAL_MS);
+  };
+
+  return { start, stop, clearPong };
+}
+
 function createWsSession(opts: SubscribeRealtimeOptions): RealtimeHandle {
   let closed = false;
   let currentServiceIndex: number | null = opts.serviceIndex ?? null;
   let ws: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let pingTimer: ReturnType<typeof setInterval> | null = null;
-  let pongTimer: ReturnType<typeof setTimeout> | null = null;
   let attempt = 0;
   let consecutiveFailures = 0;
   let sseCleanup: (() => void) | null = null;
 
-  const clearTimers = () => {
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    if (pingTimer) clearInterval(pingTimer);
-    if (pongTimer) clearTimeout(pongTimer);
-    reconnectTimer = null;
-    pingTimer = null;
-    pongTimer = null;
-  };
-
   const sendJson = (msg: Record<string, unknown>) => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
-    }
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
 
-  const startHeartbeat = () => {
-    if (pingTimer) clearInterval(pingTimer);
-    pingTimer = setInterval(() => {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      sendJson({ type: "ping", ts: Date.now() });
-      if (pongTimer) clearTimeout(pongTimer);
-      pongTimer = setTimeout(() => {
-        ws?.close(4000, "pong_timeout");
-      }, PONG_TIMEOUT_MS);
-    }, HEARTBEAT_INTERVAL_MS);
+  const heartbeat = createWsHeartbeat(() => ws, sendJson);
+
+  const clearTimers = () => {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    heartbeat.stop();
   };
 
   const handleMessage = (raw: unknown) => {
     try {
       const parsed = JSON.parse(String(raw)) as { type?: string; payload?: Record<string, unknown> };
       if (parsed.type === "pong") {
-        if (pongTimer) {
-          clearTimeout(pongTimer);
-          pongTimer = null;
-        }
+        heartbeat.clearPong();
         return;
       }
       if (parsed.type) opts.onEvent(parsed.type, parsed.payload ?? {});
@@ -131,7 +158,8 @@ function createWsSession(opts: SubscribeRealtimeOptions): RealtimeHandle {
   const connect = () => {
     if (closed || sseCleanup) return;
     opts.onStatusChange?.(attempt === 0 ? "connecting" : "reconnecting", "ws");
-    const socket = new WebSocket(buildWsUrl(origin));
+    const connectServiceIndex = currentServiceIndex;
+    const socket = new WebSocket(buildWsUrl(origin, connectServiceIndex));
     ws = socket;
 
     socket.onopen = () => {
@@ -142,18 +170,26 @@ function createWsSession(opts: SubscribeRealtimeOptions): RealtimeHandle {
       attempt = 0;
       consecutiveFailures = 0;
       opts.onStatusChange?.("connected", "ws");
-      if (currentServiceIndex !== null) {
+      // Only send subscribe if display selection changed while handshake was in-flight;
+      // initial non-null selection was already conveyed via ?service=<idx> on upgrade URL.
+      if (currentServiceIndex !== connectServiceIndex) {
         sendJson({ type: "subscribe", serviceIndex: currentServiceIndex });
       }
-      startHeartbeat();
+      heartbeat.start();
     };
 
     socket.onmessage = (ev) => handleMessage(ev.data);
 
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
       clearTimers();
       if (ws === socket) ws = null;
       if (closed) return;
+      if (ev.code === WS_CLOSE_SESSION_REVOKED) {
+        closed = true;
+        opts.onStatusChange?.("offline", "ws");
+        opts.onEvent("session_revoked", { reason: ev.reason || "session_revoked" });
+        return;
+      }
       consecutiveFailures++;
       if (consecutiveFailures >= MAX_WS_FAILURES_BEFORE_SSE) {
         sseCleanup = openSseFallback(opts.onEvent, opts.onStatusChange);

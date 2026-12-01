@@ -9,9 +9,9 @@ import {
   postWakeWindows,
   postWorkflowStopAll,
 } from "../lib/api";
-import type { ConsoleStateHandle } from "./useConsoleState";
+import type { ConsoleActionDeps } from "./console-action-deps";
 
-export async function runToggleDeskflow(cs: ConsoleStateHandle) {
+export async function runToggleDeskflow(cs: ConsoleActionDeps) {
   const { t, state, busyAction, setBusyAction, setProgressPhase, setState } = cs;
   if (busyAction) return;
   const running = Boolean(state?.kvm?.serverRunning);
@@ -34,7 +34,7 @@ export async function runToggleDeskflow(cs: ConsoleStateHandle) {
   }
 }
 
-export async function runSelectAudioOutput(cs: ConsoleStateHandle, deviceName: string) {
+export async function runSelectAudioOutput(cs: ConsoleActionDeps, deviceName: string) {
   const { t, busyAction, setBusyAction, scheduleQuietRefresh } = cs;
   if (!deviceName.trim() || busyAction) return;
   setBusyAction("audio:output");
@@ -57,7 +57,7 @@ export async function runSelectAudioOutput(cs: ConsoleStateHandle, deviceName: s
   }
 }
 
-export async function runToggleAudio(cs: ConsoleStateHandle) {
+export async function runToggleAudio(cs: ConsoleActionDeps) {
   const { t, state, busyAction, setBusyAction, setProgressPhase, setState } = cs;
   if (busyAction) return;
   const active = Boolean(state?.audio?.active);
@@ -91,7 +91,7 @@ export async function runToggleAudio(cs: ConsoleStateHandle) {
   }
 }
 
-export async function runStopAllWorkflow(cs: ConsoleStateHandle) {
+export async function runStopAllWorkflow(cs: ConsoleActionDeps) {
   const { t, busyAction, setBusyAction, setProgressPhase, setState } = cs;
   if (busyAction) return;
   setBusyAction("workflow:stop-all");
@@ -119,7 +119,7 @@ export async function runStopAllWorkflow(cs: ConsoleStateHandle) {
   }
 }
 
-export async function runSwapLayout(cs: ConsoleStateHandle) {
+export async function runSwapLayout(cs: ConsoleActionDeps) {
   const { t, busyAction, setBusyAction, setProgressPhase, setState, scheduleQuietRefresh } = cs;
   if (busyAction) return;
   setBusyAction("kvm:swap");
@@ -159,7 +159,7 @@ export async function runSwapLayout(cs: ConsoleStateHandle) {
   }
 }
 
-export async function runWakeWindows(cs: ConsoleStateHandle) {
+export async function runWakeWindows(cs: ConsoleActionDeps) {
   const { t, busyAction, setBusyAction, setProgressPhase, scheduleQuietRefresh } = cs;
   if (busyAction) return;
   setBusyAction("win:wake");

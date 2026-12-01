@@ -164,21 +164,32 @@ export const VENDOR_CODES = ["0xE0", "0xE6", "0xE9", "0xEB", "0xF0"] as const;
 export async function fetchState(opts?: {
   full?: boolean;
   serviceIndex?: number | null;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<{
   state: MonitorStatePayload | null;
   unauthorized: boolean;
+  aborted?: boolean;
+  timedOut?: boolean;
 }> {
-  try {
-    const query: Record<string, string> = {};
-    if (opts?.full) query.full = "1";
-    if (typeof opts?.serviceIndex === "number") query.service = String(opts.serviceIndex);
-    const { data, error, status } = await client.api.state.get({ query });
-    if (status === 401) return { state: null, unauthorized: true };
-    if (error || !data) return { state: null, unauthorized: false };
-    return { state: data as unknown as MonitorStatePayload, unauthorized: false };
-  } catch {
-    return { state: null, unauthorized: false };
+  const qs = new URLSearchParams();
+  if (opts?.full) qs.set("full", "1");
+  if (typeof opts?.serviceIndex === "number") qs.set("service", String(opts.serviceIndex));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const { status, data, aborted, timedOut } = await deckFetch<MonitorStatePayload>(
+    `/api/state${suffix}`,
+    {
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+      skipStepUpRetry: true,
+    }
+  );
+  if (aborted) return { state: null, unauthorized: false, aborted: true };
+  if (status === 401) return { state: null, unauthorized: true };
+  if (status !== 200 || !data || !data.ok) {
+    return { state: null, unauthorized: false, ...(timedOut ? { timedOut: true } : {}) };
   }
+  return { state: data, unauthorized: false };
 }
 
 export async function fetchLogs(params?: {

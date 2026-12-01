@@ -19,6 +19,7 @@ export default defineConfig({
       "/api": {
         target: apiTarget,
         changeOrigin: true,
+        ws: true,
       },
       "/healthz": {
         target: apiTarget,
@@ -33,5 +34,33 @@ export default defineConfig({
   build: {
     outDir: process.env.VITE_OUT_DIR || "dist",
     emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: "vendor-heroui-aria",
+              test: /[\\/]node_modules[\\/](@heroui|@react-aria|@react-stately|@react-types|@internationalized|react-aria|react-aria-components|tailwind-variants|tailwind-merge|clsx)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "vendor-motion",
+              test: /[\\/]node_modules[\\/](motion|framer-motion|motion-dom|motion-utils)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: "vendor-icons",
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
   },
 });

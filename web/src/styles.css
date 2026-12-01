@@ -1,7 +1,36 @@
+@layer theme, base, components, utilities;
+
 @import "tailwindcss";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 @import "@fontsource-variable/anuphan";
+
+/* HeroUI v3 granular styles — load only primitives PaneDeck uses to keep CSS lean */
+@import "@heroui/styles/base" layer(base);
+@import "@heroui/styles/base/scrollbar.css" layer(base);
+@import "@heroui/styles/themes/default" layer(theme);
+@import "@heroui/styles/components/alert.css" layer(components);
+@import "@heroui/styles/components/button.css" layer(components);
+@import "@heroui/styles/components/chip.css" layer(components);
+@import "@heroui/styles/components/close-button.css" layer(components);
+@import "@heroui/styles/components/disclosure.css" layer(components);
+@import "@heroui/styles/components/input.css" layer(components);
+@import "@heroui/styles/components/input-group.css" layer(components);
+@import "@heroui/styles/components/label.css" layer(components);
+@import "@heroui/styles/components/list-box.css" layer(components);
+@import "@heroui/styles/components/list-box-item.css" layer(components);
+@import "@heroui/styles/components/modal.css" layer(components);
+@import "@heroui/styles/components/popover.css" layer(components);
+@import "@heroui/styles/components/search-field.css" layer(components);
+@import "@heroui/styles/components/select.css" layer(components);
+@import "@heroui/styles/components/skeleton.css" layer(components);
+@import "@heroui/styles/components/slider.css" layer(components);
+@import "@heroui/styles/components/switch.css" layer(components);
+@import "@heroui/styles/components/tabs.css" layer(components);
+@import "@heroui/styles/components/textfield.css" layer(components);
+@import "@heroui/styles/components/tooltip.css" layer(components);
+@import "@heroui/styles/utilities";
+@import "@heroui/styles/variants";
 
 @custom-variant hover {
   @media (hover: hover) and (pointer: fine) {
@@ -12,7 +41,9 @@
 }
 
 /* PaneDeck DTCG Tokens — Dark Obsidian & Light Warm Braun Bone */
-:root {
+:root,
+.dark,
+[data-theme="dark"] {
   color-scheme: dark;
   --chassis: #090a0c;
   --well: #12141a;
@@ -41,7 +72,7 @@
   --fault: #bf847f;
   --fault-dim: rgba(191, 132, 127, 0.12);
   --specular: inset 0 1px 0 rgba(244, 245, 247, 0.04);
-  --overlay: rgba(5, 6, 8, 0.78);
+  --scrim: rgba(5, 6, 8, 0.78);
   --modal-shadow:
     0 0 0 1px rgba(244, 245, 247, 0.07),
     inset 0 1px 0 rgba(244, 245, 247, 0.06),
@@ -56,11 +87,64 @@
   --scroll-thumb-active: rgba(202, 162, 120, 0.84);
   --skeleton-base: rgba(255, 255, 255, 0.055);
   --skeleton-sheen: rgba(255, 255, 255, 0.075);
+  --stage-bezel: #0d0f14;
+  --stage-bezel-rim: rgba(244, 245, 247, 0.09);
+  --stage-glass: #060709;
+  --stage-glass-seam: rgba(244, 245, 247, 0.14);
+  --stage-stand: #1d212b;
   --ease-out-expo: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-expo: cubic-bezier(0.77, 0, 0.175, 1);
+
+  /* HeroUI v3 semantic bridge — Dark Obsidian */
+  --radius: 0.625rem;
+  --field-radius: 0.625rem;
+  --background: var(--chassis);
+  --foreground: var(--ink);
+  --surface: var(--well);
+  --surface-foreground: var(--ink);
+  --surface-secondary: var(--bay);
+  --surface-secondary-foreground: var(--ink);
+  --surface-tertiary: var(--keycap-hover);
+  --surface-tertiary-foreground: var(--ink);
+  --overlay: var(--bay);
+  --overlay-foreground: var(--ink);
+  --muted: var(--ink-3);
+  --default: var(--well);
+  --default-foreground: var(--ink);
+  --default-hover: var(--keycap-hover);
+  --accent: var(--signal);
+  --accent-foreground: var(--signal-fg);
+  --success: var(--lock);
+  --success-foreground: var(--ink-inverse);
+  --warning: var(--signal);
+  --warning-foreground: var(--signal-fg);
+  --danger: var(--fault);
+  --danger-foreground: var(--ink-inverse);
+  --segment: var(--bay);
+  --segment-foreground: var(--ink);
+  --border: var(--line);
+  --separator: var(--line);
+  --focus: var(--signal);
+  --link: var(--signal);
+  --backdrop: var(--scrim);
+  --field-background: var(--bay);
+  --field-foreground: var(--ink);
+  --field-placeholder: var(--ink-4);
+  --field-hover: var(--keycap-hover);
+  --field-focus: var(--bay);
+  --field-border: transparent;
+  --field-border-width: 0px;
+  --surface-shadow: var(--specular);
+  --overlay-shadow: var(--popover-shadow);
+  --field-shadow: none;
+  --scrollbar-thumb: var(--scroll-thumb);
+  --scrollbar-track: transparent;
+  --scrollbar-color: var(--scroll-thumb) transparent;
 }
 
-:root[data-theme="light"] {
+:root[data-theme="light"],
+.light,
+[data-theme="light"] {
   color-scheme: light;
   --chassis: #f5f4f0;
   --well: #eae8e0;
@@ -89,7 +173,7 @@
   --fault: #7f4a46;
   --fault-dim: rgba(127, 74, 70, 0.1);
   --specular: 0 1px 2px rgba(19, 20, 23, 0.04);
-  --overlay: rgba(19, 20, 23, 0.42);
+  --scrim: rgba(19, 20, 23, 0.42);
   --modal-shadow:
     0 0 0 1px rgba(19, 20, 23, 0.08),
     0 24px 56px -12px rgba(19, 20, 23, 0.18),
@@ -102,6 +186,55 @@
   --scroll-thumb-active: rgba(126, 87, 49, 0.74);
   --skeleton-base: rgba(19, 20, 23, 0.065);
   --skeleton-sheen: rgba(255, 255, 255, 0.58);
+  --stage-bezel: #1b1d22;
+  --stage-bezel-rim: rgba(19, 20, 23, 0.18);
+  --stage-glass: #07080b;
+  --stage-glass-seam: rgba(244, 245, 247, 0.16);
+  --stage-stand: #cfcdc3;
+
+  /* HeroUI v3 semantic bridge — Warm Braun Bone */
+  --background: var(--chassis);
+  --foreground: var(--ink);
+  --surface: var(--well);
+  --surface-foreground: var(--ink);
+  --surface-secondary: var(--bay);
+  --surface-secondary-foreground: var(--ink);
+  --surface-tertiary: var(--keycap-hover);
+  --surface-tertiary-foreground: var(--ink);
+  --overlay: var(--bay);
+  --overlay-foreground: var(--ink);
+  --muted: var(--ink-3);
+  --default: var(--well);
+  --default-foreground: var(--ink);
+  --default-hover: var(--keycap-hover);
+  --accent: var(--signal);
+  --accent-foreground: var(--signal-fg);
+  --success: var(--lock);
+  --success-foreground: var(--ink-inverse);
+  --warning: var(--signal);
+  --warning-foreground: var(--signal-fg);
+  --danger: var(--fault);
+  --danger-foreground: var(--ink-inverse);
+  --segment: var(--bay);
+  --segment-foreground: var(--ink);
+  --border: var(--line);
+  --separator: var(--line);
+  --focus: var(--signal);
+  --link: var(--signal);
+  --backdrop: var(--scrim);
+  --field-background: var(--bay);
+  --field-foreground: var(--ink);
+  --field-placeholder: var(--ink-4);
+  --field-hover: var(--keycap-hover);
+  --field-focus: var(--bay);
+  --field-border: transparent;
+  --field-border-width: 0px;
+  --surface-shadow: var(--specular);
+  --overlay-shadow: var(--popover-shadow);
+  --field-shadow: none;
+  --scrollbar-thumb: var(--scroll-thumb);
+  --scrollbar-track: transparent;
+  --scrollbar-color: var(--scroll-thumb) transparent;
 }
 
 @theme inline {
@@ -262,81 +395,23 @@ body {
     outline: 2px solid var(--signal);
     outline-offset: 2px;
   }
+
+  /* Defensively strip browser built-in search/number widget chrome */
+  input::-webkit-search-cancel-button,
+  input::-webkit-search-decoration,
+  input::-webkit-inner-spin-button,
+  input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
 }
 
-.modal-surface {
-  border: 1px solid transparent;
-  box-shadow: var(--modal-shadow);
-}
-
-.popover-surface {
-  border: 1px solid transparent;
-  box-shadow: var(--popover-shadow);
-}
-
-.popover-panel {
-  transform-origin: var(--radix-select-content-transform-origin, top center);
-}
-
-@keyframes modalOverlayIn {
+@keyframes fadeInReduced {
   from {
     opacity: 0;
   }
   to {
     opacity: 1;
-  }
-}
-
-@keyframes modalOverlayOut {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes modalPanelIn {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.975);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes modalPanelOut {
-  from {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: translateY(4px) scale(0.985);
-  }
-}
-
-@keyframes popoverIn {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes popoverOut {
-  from {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: translateY(-2px) scale(0.97);
   }
 }
 
@@ -374,24 +449,6 @@ body {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .modal-overlay[data-state="open"] {
-    animation: modalOverlayIn 160ms var(--ease-out-expo) both;
-  }
-  .modal-overlay[data-state="closed"] {
-    animation: modalOverlayOut 120ms ease-out both;
-  }
-  .modal-panel[data-state="open"] {
-    animation: modalPanelIn 210ms var(--ease-out-expo) both;
-  }
-  .modal-panel[data-state="closed"] {
-    animation: modalPanelOut 130ms ease-out both;
-  }
-  .popover-panel[data-state="open"] {
-    animation: popoverIn 150ms var(--ease-out-expo) both;
-  }
-  .popover-panel[data-state="closed"] {
-    animation: popoverOut 110ms ease-out both;
-  }
   .view-enter-right {
     animation: viewEnterRight 200ms var(--ease-out-expo) both;
   }
@@ -407,14 +464,11 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .modal-overlay[data-state="open"],
-  .modal-panel[data-state="open"],
-  .popover-panel[data-state="open"],
   .view-enter-right,
   .view-enter-left,
   .view-enter-up,
   .view-enter-up-delay {
-    animation: modalOverlayIn 120ms ease-out both;
+    animation: fadeInReduced 120ms ease-out both;
   }
 }
 
@@ -464,36 +518,6 @@ summary,
   .tactile:not(:disabled):active {
     transform: scale(0.97);
   }
-}
-
-/* Composite-only GPU Skeleton Shimmer (zero background-position repaint) */
-@keyframes skeletonSheen {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(100%);
-  }
-}
-
-.skeleton-block {
-  position: relative;
-  overflow: hidden;
-  background-color: var(--skeleton-base);
-}
-
-.skeleton-block::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--skeleton-sheen) 50%,
-    transparent 100%
-  );
-  animation: skeletonSheen 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* Composite-only Stage Hardware Transition Scan Beam */
@@ -576,13 +600,8 @@ summary,
   .eq-bar,
   .status-pulse,
   .stage-scan-beam,
-  .signal-dash-flow,
-  .skeleton-block::after {
+  .signal-dash-flow {
     animation: none;
-  }
-
-  .skeleton-block::after {
-    display: none;
   }
 }
 
@@ -612,7 +631,6 @@ summary,
 }
 
 .safe-modal-panel {
-  top: calc(50% + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2);
   max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
   max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px);
 }
@@ -628,7 +646,6 @@ summary,
   }
 
   .safe-modal-panel {
-    top: calc(50% + (env(safe-area-inset-top, 0px) + 16px - env(safe-area-inset-bottom, 0px)) / 2);
     max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 40px));
   }
 }
@@ -658,4 +675,149 @@ summary,
     padding-left: calc(40px + env(safe-area-inset-left, 0px));
     padding-right: calc(40px + env(safe-area-inset-right, 0px));
   }
+}
+
+/* ============================================================================
+ * PaneDeck v2 Workspace Shell, Optical Glass Stage & Slide-Over Drawer
+ * ========================================================================== */
+
+.sidebar-hairline {
+  background: var(--chassis);
+  border-right: 1px solid var(--line);
+}
+
+.topbar-hairline {
+  background: color-mix(in oklab, var(--chassis) 92%, transparent);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.rail-hairline-left {
+  border-left: 1px solid var(--line);
+}
+
+/* Optical dark glass hardware stage (dark glass even in Light Warm Braun Bone) */
+.stage-optical-chassis {
+  background: var(--stage-bezel);
+  border: 1px solid var(--stage-bezel-rim);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 1px 2px rgba(0, 0, 0, 0.24);
+}
+
+.stage-optical-glass {
+  background: var(--stage-glass);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.stage-split-seam {
+  background: var(--stage-glass-seam);
+}
+
+.stage-port-rail {
+  background: var(--well);
+  border-top: 1px solid var(--line);
+}
+
+/* Responsive Workspace Main Canvas Safe-Area Padding
+ * - Mobile (<768px): clears fixed bottom MobileNavBar (4-tab) + safe-area-inset-bottom
+ * - Tablet (768px-1023px): no bottom tab bar, clean symmetrical gutters
+ * - Desktop (>=1024px): crisp studio gutters inside max-w-[1520px] canvas
+ */
+.safe-shell-main {
+  padding-top: 16px;
+  padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  padding-left: calc(14px + env(safe-area-inset-left, 0px));
+  padding-right: calc(14px + env(safe-area-inset-right, 0px));
+}
+
+@media (min-width: 640px) {
+  .safe-shell-main {
+    padding-left: calc(20px + env(safe-area-inset-left, 0px));
+    padding-right: calc(20px + env(safe-area-inset-right, 0px));
+  }
+}
+
+@media (min-width: 768px) {
+  .safe-shell-main {
+    padding-top: 20px;
+    padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(24px + env(safe-area-inset-left, 0px));
+    padding-right: calc(24px + env(safe-area-inset-right, 0px));
+  }
+}
+
+@media (min-width: 1280px) {
+  .safe-shell-main {
+    padding-top: 24px;
+    padding-bottom: 32px;
+    padding-left: 28px;
+    padding-right: 28px;
+  }
+}
+
+@media (min-width: 1536px) {
+  .safe-shell-main {
+    padding-left: 32px;
+    padding-right: 32px;
+  }
+}
+
+/* Left slide-over MobileDrawer backed by HeroUI v3 Modal */
+@keyframes drawerEnterLeft {
+  from {
+    opacity: 0.6;
+    transform: translateX(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawerExitLeft {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0.6;
+    transform: translateX(-100%);
+  }
+}
+
+.panedeck-drawer-backdrop {
+  justify-content: flex-start !important;
+  align-items: stretch !important;
+}
+
+.panedeck-drawer-container {
+  width: auto !important;
+  flex: none !important;
+  align-items: stretch !important;
+  justify-content: flex-start !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.panedeck-drawer-container[data-entering="true"] {
+  animation: drawerEnterLeft 220ms var(--ease-out-expo) both !important;
+}
+
+.panedeck-drawer-container[data-exiting="true"] {
+  animation: drawerExitLeft 160ms var(--ease-out-expo) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panedeck-drawer-container[data-entering="true"],
+  .panedeck-drawer-container[data-exiting="true"] {
+    animation: none !important;
+  }
+}
+
+.safe-drawer {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
 }

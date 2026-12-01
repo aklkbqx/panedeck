@@ -1,5 +1,4 @@
-import * as Dialog from "@radix-ui/react-dialog";
-import { Loader2, Monitor, Plug, Tv, X } from "lucide-react";
+import { Loader2, Monitor, Plug, Tv } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useI18n } from "../i18n";
@@ -12,7 +11,10 @@ import {
   type SecurityTier,
 } from "../lib/api";
 import { PaneDeckLogo } from "./PaneDeckLogo";
+import { ActionButton } from "./ui/Button";
+import { ModalBody, ModalHeader, ModalShell } from "./ui/ModalShell";
 import { InspectorScanSkeleton, SetupProfilesSkeleton } from "./ui/Skeleton";
+import { StatusChip } from "./ui/StatusChip";
 
 interface SetupWizardDialogProps {
   open: boolean;
@@ -137,41 +139,27 @@ export function SetupWizardDialog({
   const activeProf = profiles.find((p) => p.id === selectedProfile) ?? matched?.profile ?? null;
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="modal-overlay fixed inset-0 z-50 bg-(--overlay) backdrop-blur-[6px]" />
-        <Dialog.Content
-          onOpenAutoFocus={(e) => e.preventDefault()}
-          className="modal-panel modal-surface safe-modal-panel fixed left-1/2 z-50 flex w-[min(1220px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[20px] bg-chassis text-ink focus:outline-none"
-        >
-          {/* Exact 64px Hairline Header */}
-          <div className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-line/70 bg-chassis px-4 sm:px-6 lg:px-8 xl:px-10">
-            <div className="flex min-w-0 items-center gap-3">
-              <PaneDeckLogo size={36} split theme={theme} />
-              <div className="min-w-0">
-                <Dialog.Title className="truncate text-[15px] font-medium leading-[1.4] text-ink">
-                  {t("setup.title")}
-                </Dialog.Title>
-                <Dialog.Description className="truncate text-[12px] leading-[1.5] text-ink-3">
-                  {t("setup.subtitle")}
-                </Dialog.Description>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-3">
-              <span className="hidden font-mono text-[12px] font-medium text-signal sm:inline">
-                {t("setupWiz.headerSub")}
-              </span>
-              <Dialog.Close
-                aria-label={t("setupWiz.close")}
-                className="tactile inline-flex h-10 w-10 items-center justify-center rounded-[10px] bg-well/70 text-ink-3 hover:bg-keycap-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 lg:h-8 lg:w-8"
-              >
-                <X className="h-4 w-4" />
-              </Dialog.Close>
-            </div>
-          </div>
+    <ModalShell
+      open={open}
+      onOpenChange={onOpenChange}
+      maxWidthClass="w-[min(1220px,calc(100vw-24px))]"
+    >
+      <ModalHeader
+        leading={<PaneDeckLogo size={36} split theme={theme} />}
+        title={t("setup.title")}
+        description={t("setup.subtitle")}
+        trailing={
+          <StatusChip tone="signal" size="sm" className="hidden border-transparent bg-transparent sm:inline-flex">
+            {t("setupWiz.headerSub")}
+          </StatusChip>
+        }
+        closeLabel={t("setupWiz.close")}
+      />
 
-          {/* Scrollable Body with panedeck-scroll + right breathing room */}
-          <div className="panedeck-scroll min-h-0 flex-1 overflow-y-auto">
+      <div className="h-px w-full shrink-0 bg-line/70" />
+
+      {/* Scrollable Body with panedeck-scroll + right breathing room */}
+      <ModalBody className="p-0">
             <div className="grid grid-cols-1 gap-6 px-4 py-4 sm:px-6 sm:py-5 lg:grid-cols-[minmax(0,1.29fr)_1px_minmax(320px,1fr)] lg:items-start lg:gap-0 lg:px-8 xl:px-10">
               {/* Left Column: Discovery Pipeline + Hairline Profile List */}
               <div className="flex min-w-0 flex-col gap-4 lg:pr-6 xl:pr-8">
@@ -430,15 +418,16 @@ export function SetupWizardDialog({
                       { label: "LAN KVM", active: modKvm, toggle: () => setModKvm((v) => !v) },
                       { label: "Audio", active: modAudio, toggle: () => setModAudio((v) => !v) },
                     ].map((chip) => (
-                      <button
+                      <ActionButton
                         key={chip.label}
-                        type="button"
+                        variant={chip.active ? "bay" : "well"}
+                        size="sm"
                         aria-pressed={chip.active}
                         onClick={chip.toggle}
-                        className={`tactile inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] border px-2 text-[12px] font-medium ${
+                        className={`w-full rounded-[8px] border px-2 text-[12px] ${
                           chip.active
-                            ? "border-signal bg-bay text-ink"
-                            : "border-transparent bg-well/60 text-ink-3 hover:text-ink"
+                            ? "border-signal text-ink"
+                            : "border-transparent text-ink-3 hover:text-ink"
                         }`}
                       >
                         <span
@@ -447,7 +436,7 @@ export function SetupWizardDialog({
                           }`}
                         />
                         <span className="truncate">{chip.label}</span>
-                      </button>
+                      </ActionButton>
                     ))}
                   </div>
                 </div>
@@ -472,36 +461,35 @@ export function SetupWizardDialog({
 
                 {/* 2 Equal 48px Bottom CTAs (stacked on narrow mobile) */}
                 <div className="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    disabled={saving || loading}
-                    aria-busy={saving || undefined}
+                  <ActionButton
+                    variant="signal"
+                    size="lg"
+                    disabled={loading}
+                    loading={saving}
                     onClick={handleSave}
-                    className="tactile inline-flex h-12 items-center justify-center gap-2 rounded-[10px] bg-signal px-4 text-[15px] font-semibold text-signal-fg hover:opacity-92 disabled:opacity-50"
+                    className="h-12 w-full text-[15px]"
                   >
-                    {saving && <Loader2 className="h-4 w-4 animate-spin" />}
                     <span>
                       {saving
                         ? t("setupWiz.saving")
                         : t("setup.saveBtn")}
                     </span>
-                  </button>
-                  <button
-                    type="button"
+                  </ActionButton>
+                  <ActionButton
+                    variant="well"
+                    size="lg"
                     onClick={() => {
                       onOpenChange(false);
                       onOpenInspector();
                     }}
-                    className="tactile inline-flex h-12 items-center justify-center rounded-[10px] bg-well px-4 text-[15px] font-medium text-ink hover:bg-keycap-hover"
+                    className="h-12 w-full text-[15px] text-ink"
                   >
                     {t("setup.teachBtn")}
-                  </button>
+                  </ActionButton>
                 </div>
               </div>
             </div>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+      </ModalBody>
+    </ModalShell>
   );
 }

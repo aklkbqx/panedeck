@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react";
+import { useI18n } from "../i18n";
 import type { InputEntry, PresetEntry } from "../lib/api";
+import { useConsoleAuth, useConsoleControls, useConsoleNav, useConsoleTelemetry } from "../state";
+import type { ConsoleActionDeps } from "./console-action-deps";
 import {
   runSelectAudioOutput,
   runStopAllWorkflow,
@@ -23,63 +26,164 @@ import type { ConsoleStateHandle } from "./useConsoleState";
 
 export type ConsoleActionsHandle = ReturnType<typeof useConsoleActions>;
 
-export function useConsoleActions(cs: ConsoleStateHandle) {
-  const csRef = useRef(cs);
-  csRef.current = cs;
-  const { authState, load, settingsOpen, setupOpen } = cs;
+function useResolvedActionDeps(cs?: ConsoleStateHandle): ConsoleActionDeps {
+  const { t } = useI18n();
+  const nav = useConsoleNav();
+  const auth = useConsoleAuth();
+  const controls = useConsoleControls();
+  const telemetry = useConsoleTelemetry();
 
-  const handleLogout = useCallback(() => runLogout(csRef.current), []);
+  return useMemo<ConsoleActionDeps>(
+    () =>
+      cs ?? {
+        t,
+        activeView: nav.activeView,
+        mobileDrawerOpen: nav.mobileDrawerOpen,
+        settingsOpen: nav.settingsOpen,
+        setSettingsOpen: nav.setSettingsOpen,
+        setupOpen: nav.setupOpen,
+        setSetupOpen: nav.setSetupOpen,
+        authState: auth.authState,
+        setAuthState: auth.setAuthState,
+        stepUpOpen: auth.stepUpOpen,
+        refreshAuthMeta: auth.refreshAuthMeta,
+        vcpStore: controls.vcpStore,
+        syncAllBrightnessRef: controls.syncAllBrightnessRef,
+        setJustCompletedPreset: controls.setJustCompletedPreset,
+        presetFlashTimer: controls.presetFlashTimer,
+        sliderTimers: controls.sliderTimers,
+        setPendingVcps: controls.setPendingVcps,
+        setLiveBrightness: controls.setLiveBrightness,
+        setLiveContrast: controls.setLiveContrast,
+        setLiveVolume: controls.setLiveVolume,
+        state: telemetry.state,
+        setState: telemetry.setState,
+        activeDisplayRef: telemetry.activeDisplayRef,
+        hasStateRef: telemetry.hasStateRef,
+        busyAction: telemetry.busyAction,
+        busyActionRef: telemetry.busyActionRef,
+        setBusyAction: telemetry.setBusyAction,
+        setProgressPhase: telemetry.setProgressPhase,
+        setSyncState: telemetry.setSyncState,
+        latestSyncIdRef: telemetry.latestSyncIdRef,
+        completedSyncIdsRef: telemetry.completedSyncIdsRef,
+        activeSyncToastRef: telemetry.activeSyncToastRef,
+        setWinDiagnostic: telemetry.setWinDiagnostic,
+        load: telemetry.load,
+        scheduleQuietRefresh: telemetry.scheduleQuietRefresh,
+      },
+    [cs, t, nav, auth, controls, telemetry]
+  );
+}
+
+type ShortcutHandler = (e: KeyboardEvent) => void;
+const shortcutHandlers = new Map<symbol, ShortcutHandler>();
+
+function handleGlobalShortcutKeyDown(e: KeyboardEvent) {
+  const first = shortcutHandlers.values().next().value;
+  first?.(e);
+}
+
+function registerShortcutHandler(id: symbol, handler: ShortcutHandler): () => void {
+  const wasEmpty = shortcutHandlers.size === 0;
+  shortcutHandlers.set(id, handler);
+  if (wasEmpty && typeof window !== "undefined") {
+    window.addEventListener("keydown", handleGlobalShortcutKeyDown);
+  }
+  return () => {
+    shortcutHandlers.delete(id);
+    if (shortcutHandlers.size === 0 && typeof window !== "undefined") {
+      window.removeEventListener("keydown", handleGlobalShortcutKeyDown);
+    }
+  };
+}
+
+function isEditableOrModalTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || target.isContentEditable) {
+    return true;
+  }
+  return Boolean(target.closest('[role="dialog"], [aria-modal="true"]'));
+}
+
+function useConsoleShortcuts(
+  depsRef: MutableRefObject<ConsoleActionDeps>,
+  handleActivateMode: (modeId: "mac" | "split" | "windows") => Promise<void>
+) {
+  useEffect(() => {
+    const id = Symbol("console-shortcuts");
+    return registerShortcutHandler(id, (e: KeyboardEvent) => {
+      const d = depsRef.current;
+      if (d.authState !== "unlocked") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (d.settingsOpen || d.setupOpen || d.mobileDrawerOpen || d.stepUpOpen) return;
+      if (isEditableOrModalTarget(e.target)) return;
+
+      if (e.key === "1" || e.key === "2" || e.key === "3") {
+        if (d.activeView !== "console" || d.busyActionRef.current) return;
+        const mode = e.key === "1" ? "mac" : e.key === "2" ? "split" : "windows";
+        void handleActivateMode(mode);
+        return;
+      }
+      if (e.key.toLowerCase() === "r") {
+        void d.load();
+      }
+    });
+  }, [depsRef, handleActivateMode]);
+}
+
+/**
+ * Stable action callbacks for console commands.
+ * Can be called with `cs` (Wave 1 compat) OR zero-arg inside `<ConsoleProviders>` (Wave 2 —
+ * does NOT subscribe to high-frequency VCP slider values, so dragging sliders causes zero re-renders).
+ */
+export function useConsoleActions(cs?: ConsoleStateHandle) {
+  const deps = useResolvedActionDeps(cs);
+  const depsRef = useRef<ConsoleActionDeps>(deps);
+  useEffect(() => {
+    depsRef.current = deps;
+  }, [deps]);
+
+  const handleLogout = useCallback(() => runLogout(depsRef.current), []);
   const handleActivateMode = useCallback(
-    (modeId: "mac" | "split" | "windows") => runActivateMode(csRef.current, modeId),
+    (modeId: "mac" | "split" | "windows") => runActivateMode(depsRef.current, modeId),
     []
   );
-  const handleToggleDeskflow = useCallback(() => runToggleDeskflow(csRef.current), []);
+  const handleToggleDeskflow = useCallback(() => runToggleDeskflow(depsRef.current), []);
   const handleSelectAudioOutput = useCallback(
-    (deviceName: string) => runSelectAudioOutput(csRef.current, deviceName),
+    (deviceName: string) => runSelectAudioOutput(depsRef.current, deviceName),
     []
   );
-  const handleToggleAudio = useCallback(() => runToggleAudio(csRef.current), []);
-  const handleStopAllWorkflow = useCallback(() => runStopAllWorkflow(csRef.current), []);
-  const handleSwapLayout = useCallback(() => runSwapLayout(csRef.current), []);
-  const handleWakeWindows = useCallback(() => runWakeWindows(csRef.current), []);
+  const handleToggleAudio = useCallback(() => runToggleAudio(depsRef.current), []);
+  const handleStopAllWorkflow = useCallback(() => runStopAllWorkflow(depsRef.current), []);
+  const handleSwapLayout = useCallback(() => runSwapLayout(depsRef.current), []);
+  const handleWakeWindows = useCallback(() => runWakeWindows(depsRef.current), []);
   const handleSwitchInput = useCallback(
-    (inp: InputEntry) => runSwitchInput(csRef.current, inp),
+    (inp: InputEntry) => runSwitchInput(depsRef.current, inp),
     []
   );
   const handleRouteUsb = useCallback(
-    (target: "mac" | "windows") => runRouteUsb(csRef.current, target),
+    (target: "mac" | "windows") => runRouteUsb(depsRef.current, target),
     []
   );
-  const handleFixMirror = useCallback(() => runFixMirror(csRef.current), []);
+  const handleFixMirror = useCallback(() => runFixMirror(depsRef.current), []);
   const handleSliderChange = useCallback(
-    (vcp: "0x10" | "0x12" | "0x62", val: number) => scheduleSliderChange(csRef.current, vcp, val),
+    (vcp: "0x10" | "0x12" | "0x62", val: number) => scheduleSliderChange(depsRef.current, vcp, val),
     []
   );
-  const handleToggleMute = useCallback(() => runToggleMute(csRef.current), []);
+  const handleToggleMute = useCallback(() => runToggleMute(depsRef.current), []);
   const handleSendVcp = useCallback(
-    (code: string, value: number, label: string) => runSendVcp(csRef.current, code, value, label),
+    (code: string, value: number, label: string) => runSendVcp(depsRef.current, code, value, label),
     []
   );
   const handleRunPreset = useCallback(
-    (preset: PresetEntry) => runPreset(csRef.current, preset),
+    (preset: PresetEntry) => runPreset(depsRef.current, preset),
     []
   );
-  const handleResetPicture = useCallback(() => runResetPicture(csRef.current), []);
+  const handleResetPicture = useCallback(() => runResetPicture(depsRef.current), []);
 
-  useEffect(() => {
-    if (authState !== "unlocked") return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || settingsOpen || setupOpen) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
-      if (e.key === "1") void handleActivateMode("mac");
-      else if (e.key === "2") void handleActivateMode("split");
-      else if (e.key === "3") void handleActivateMode("windows");
-      else if (e.key.toLowerCase() === "r") void load();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [authState, handleActivateMode, load, settingsOpen, setupOpen]);
+  useConsoleShortcuts(depsRef, handleActivateMode);
 
   return {
     handleLogout,

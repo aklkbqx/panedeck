@@ -9,9 +9,9 @@ import {
   type InputEntry,
   type PresetEntry,
 } from "../lib/api";
-import type { ConsoleStateHandle } from "./useConsoleState";
+import type { ConsoleActionDeps } from "./console-action-deps";
 
-export async function runSwitchInput(cs: ConsoleStateHandle, inp: InputEntry) {
+export async function runSwitchInput(cs: ConsoleActionDeps, inp: InputEntry) {
   const {
     t,
     busyAction,
@@ -59,7 +59,7 @@ export async function runSwitchInput(cs: ConsoleStateHandle, inp: InputEntry) {
   }
 }
 
-export async function runRouteUsb(cs: ConsoleStateHandle, target: "mac" | "windows") {
+export async function runRouteUsb(cs: ConsoleActionDeps, target: "mac" | "windows") {
   const {
     t,
     busyAction,
@@ -95,7 +95,7 @@ export async function runRouteUsb(cs: ConsoleStateHandle, target: "mac" | "windo
   }
 }
 
-export async function runFixMirror(cs: ConsoleStateHandle) {
+export async function runFixMirror(cs: ConsoleActionDeps) {
   const { t, busyAction, setBusyAction, setProgressPhase, scheduleQuietRefresh } = cs;
   if (busyAction) return;
   setBusyAction("display:mirror");
@@ -118,24 +118,27 @@ export async function runFixMirror(cs: ConsoleStateHandle) {
 }
 
 export function scheduleSliderChange(
-  cs: ConsoleStateHandle,
+  cs: ConsoleActionDeps,
   vcp: "0x10" | "0x12" | "0x62",
   val: number
 ) {
   const {
     t,
-    setLiveBrightness,
-    setLiveContrast,
-    setLiveVolume,
+    vcpStore,
     sliderTimers,
     setPendingVcps,
     activeDisplayRef,
     syncAllBrightnessRef,
   } = cs;
   const clamped = Math.max(0, Math.min(100, val));
-  if (vcp === "0x10") setLiveBrightness(clamped);
-  else if (vcp === "0x12") setLiveContrast(clamped);
-  else if (vcp === "0x62") setLiveVolume(clamped);
+  const target = { ...activeDisplayRef.current };
+  const epoch = vcpStore.getDisplayEpoch();
+  vcpStore.setLiveValue(vcp, clamped);
+
+  const isStillSameDisplay = () =>
+    vcpStore.getDisplayEpoch() === epoch &&
+    activeDisplayRef.current.serviceIndex === target.serviceIndex &&
+    activeDisplayRef.current.id === target.id;
 
   const prev = sliderTimers.current.get(vcp);
   if (prev) clearTimeout(prev);
@@ -143,25 +146,35 @@ export function scheduleSliderChange(
     vcp,
     setTimeout(async () => {
       sliderTimers.current.delete(vcp);
+      if (!isStillSameDisplay()) return;
       setPendingVcps((cur) => ({ ...cur, [vcp]: true }));
-      const target = activeDisplayRef.current;
       if (vcp === "0x10" && !target.ddcSupported) {
         const gRes = await postDisplayGamma(clamped, target.id);
+        if (!isStillSameDisplay()) return;
         setPendingVcps((cur) => ({ ...cur, [vcp]: false }));
-        if (!gRes.ok) toast.error(t("appToast.softBrightFailed"));
+        if (gRes.ok) {
+          vcpStore.setConfirmed("0x10", typeof gRes.brightness === "number" ? gRes.brightness : clamped);
+        } else {
+          toast.error(t("appToast.softBrightFailed"));
+        }
         return;
       }
       const res = await postVcp(vcp, clamped, {
         serviceIndex: target.serviceIndex,
         syncAllDisplays: vcp === "0x10" && syncAllBrightnessRef.current,
       });
+      if (!isStillSameDisplay()) return;
       setPendingVcps((cur) => ({ ...cur, [vcp]: false }));
-      if (!res.ok) toast.error(t("appToast.vcpFailed", { vcp }));
+      if (res.ok) {
+        if (typeof res.current === "number") vcpStore.setConfirmed(vcp, res.current);
+      } else {
+        toast.error(t("appToast.vcpFailed", { vcp }));
+      }
     }, 65)
   );
 }
 
-export async function runToggleMute(cs: ConsoleStateHandle) {
+export async function runToggleMute(cs: ConsoleActionDeps) {
   const { t, state, busyAction, setBusyAction, setProgressPhase, activeDisplayRef, setState } = cs;
   if (busyAction) return;
   const currentlyMuted = state?.ddc?.values?.["0x8D"]?.current === 1;
@@ -202,7 +215,7 @@ export async function runToggleMute(cs: ConsoleStateHandle) {
 }
 
 export async function runSendVcp(
-  cs: ConsoleStateHandle,
+  cs: ConsoleActionDeps,
   code: string,
   value: number,
   label: string
@@ -229,7 +242,7 @@ export async function runSendVcp(
   }
 }
 
-export async function runPreset(cs: ConsoleStateHandle, preset: PresetEntry) {
+export async function runPreset(cs: ConsoleActionDeps, preset: PresetEntry) {
   const {
     t,
     busyAction,
@@ -263,7 +276,7 @@ export async function runPreset(cs: ConsoleStateHandle, preset: PresetEntry) {
   }
 }
 
-export async function runResetPicture(cs: ConsoleStateHandle) {
+export async function runResetPicture(cs: ConsoleActionDeps) {
   const {
     t,
     busyAction,

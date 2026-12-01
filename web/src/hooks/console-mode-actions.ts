@@ -1,10 +1,10 @@
 import { toast } from "sonner";
 import { postAuthLogout, postMode } from "../lib/api";
-import type { ConsoleStateHandle } from "./useConsoleState";
+import type { ConsoleActionDeps } from "./console-action-deps";
 
 type ModeSwitchRes = Awaited<ReturnType<typeof postMode>>;
 
-export async function runLogout(cs: ConsoleStateHandle) {
+export async function runLogout(cs: ConsoleActionDeps) {
   const {
     t,
     busyAction,
@@ -33,7 +33,7 @@ export async function runLogout(cs: ConsoleStateHandle) {
 }
 
 function applyOptimisticModeState(
-  cs: ConsoleStateHandle,
+  cs: ConsoleActionDeps,
   modeId: "mac" | "split" | "windows",
   res: ModeSwitchRes
 ) {
@@ -67,7 +67,7 @@ function applyOptimisticModeState(
 }
 
 function notifyModeSwitchResult(
-  cs: ConsoleStateHandle,
+  cs: ConsoleActionDeps,
   modeId: "mac" | "split" | "windows",
   res: ModeSwitchRes,
   toastId: string | number
@@ -139,9 +139,9 @@ function notifyModeSwitchResult(
   );
 }
 
-export async function runActivateMode(cs: ConsoleStateHandle, modeId: "mac" | "split" | "windows") {
-  const { t, busyAction, setBusyAction, setProgressPhase, setWinDiagnostic, scheduleQuietRefresh } = cs;
-  if (busyAction) return;
+export async function runActivateMode(cs: ConsoleActionDeps, modeId: "mac" | "split" | "windows") {
+  const { t, busyAction, busyActionRef, setBusyAction, setProgressPhase, setWinDiagnostic, scheduleQuietRefresh } = cs;
+  if (busyAction || busyActionRef.current) return;
   setBusyAction(`mode:${modeId}`);
   setProgressPhase(modeId === "split" ? "checking_usb" : "checking_display");
   if (modeId !== "windows") setWinDiagnostic(null);

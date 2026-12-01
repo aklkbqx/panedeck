@@ -1,0 +1,199 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
+import { fetchAuthStatus, setStepUpRequester, type AuthStatusPayload } from "../lib/api";
+
+export type AuthState = "checking" | "locked" | "unlocked";
+
+export interface ConsoleAuthContextValue {
+  authState: AuthState;
+  setAuthState: Dispatch<SetStateAction<AuthState>>;
+  lockRetryAfterSec: number;
+  passkeysEnrolled: boolean;
+  setPasskeysEnrolled: Dispatch<SetStateAction<boolean>>;
+  tokenLoginAllowed: boolean;
+  setTokenLoginAllowed: Dispatch<SetStateAction<boolean>>;
+  pinEnabled: boolean;
+  setPinEnabled: Dispatch<SetStateAction<boolean>>;
+  autoUnlockEligible: boolean;
+  autoUnlockScope: "localhost" | "lan" | null;
+  publicHttpsUrl: string | null;
+  dismissPasskeyPrompt: boolean;
+  setDismissPasskeyPrompt: Dispatch<SetStateAction<boolean>>;
+  stepUpOpen: boolean;
+  setStepUpOpen: Dispatch<SetStateAction<boolean>>;
+  /** Coalesced step-up requester: concurrent callers share one in-flight prompt Promise. */
+  requestStepUp: () => Promise<boolean>;
+  /** Resolve the active step-up prompt (closes dialog and notifies all coalesced callers). */
+  resolveStepUp: (verified: boolean) => void;
+  /** Compatibility ref for Wave 1 StepUpDialog callers; delegates to resolveStepUp. */
+  stepUpResolverRef: MutableRefObject<((ok: boolean) => void) | null>;
+  refreshAuthMeta: () => Promise<AuthStatusPayload | null>;
+}
+
+const ConsoleAuthContext = createContext<ConsoleAuthContextValue | null>(null);
+
+export function ConsoleAuthProvider({ children }: { children: ReactNode }) {
+  const [authState, setAuthState] = useState<AuthState>("checking");
+  const authStateRef = useRef<AuthState>(authState);
+  const [lockRetryAfterSec, setLockRetryAfterSec] = useState(0);
+  const [passkeysEnrolled, setPasskeysEnrolled] = useState(false);
+  const [tokenLoginAllowed, setTokenLoginAllowed] = useState(true);
+  const [pinEnabled, setPinEnabled] = useState(false);
+  const [autoUnlockEligible, setAutoUnlockEligible] = useState(false);
+  const [autoUnlockScope, setAutoUnlockScope] = useState<"localhost" | "lan" | null>(null);
+  const [publicHttpsUrl, setPublicHttpsUrl] = useState<string | null>(null);
+  const [dismissPasskeyPrompt, setDismissPasskeyPrompt] = useState(false);
+  const [stepUpOpen, setStepUpOpenRaw] = useState(false);
+  const stepUpOpenRef = useRef(false);
+
+  const inflightStepUpRef = useRef<Promise<boolean> | null>(null);
+  const rawStepUpResolveRef = useRef<((ok: boolean) => void) | null>(null);
+  const stepUpResolverRef = useRef<((ok: boolean) => void) | null>(null);
+
+  const resolveStepUp = useCallback((verified: boolean) => {
+    const resolve = rawStepUpResolveRef.current;
+    rawStepUpResolveRef.current = null;
+    inflightStepUpRef.current = null;
+    stepUpResolverRef.current = null;
+    stepUpOpenRef.current = false;
+    setStepUpOpenRaw(false);
+    resolve?.(verified);
+  }, []);
+
+  const setStepUpOpen = useCallback<Dispatch<SetStateAction<boolean>>>(
+    (next) => {
+      const resolved = typeof next === "function" ? next(stepUpOpenRef.current) : next;
+      stepUpOpenRef.current = resolved;
+      if (!resolved && inflightStepUpRef.current) {
+        resolveStepUp(false);
+        return;
+      }
+      setStepUpOpenRaw(resolved);
+    },
+    [resolveStepUp]
+  );
+
+  const requestStepUp = useCallback((): Promise<boolean> => {
+    if (authStateRef.current === "locked") {
+      return Promise.resolve(false);
+    }
+    if (inflightStepUpRef.current) {
+      return inflightStepUpRef.current;
+    }
+    const promise = new Promise<boolean>((resolve) => {
+      rawStepUpResolveRef.current = resolve;
+      stepUpResolverRef.current = (ok: boolean) => resolveStepUp(ok);
+      stepUpOpenRef.current = true;
+      setStepUpOpenRaw(true);
+    });
+    inflightStepUpRef.current = promise;
+    return promise;
+  }, [resolveStepUp]);
+
+  useEffect(() => {
+    authStateRef.current = authState;
+    if (authState === "locked" && inflightStepUpRef.current) {
+      resolveStepUp(false);
+    }
+  }, [authState, resolveStepUp]);
+
+  useEffect(() => {
+    setStepUpRequester(requestStepUp);
+    return () => {
+      setStepUpRequester(null);
+      const resolve = rawStepUpResolveRef.current;
+      rawStepUpResolveRef.current = null;
+      inflightStepUpRef.current = null;
+      stepUpResolverRef.current = null;
+      resolve?.(false);
+    };
+  }, [requestStepUp]);
+
+  const refreshAuthMeta = useCallback(async (): Promise<AuthStatusPayload | null> => {
+    const st = await fetchAuthStatus();
+    if (!st) return null;
+    setPasskeysEnrolled(Boolean(st.passkeysEnrolled));
+    setTokenLoginAllowed(Boolean(st.tokenLoginAllowed));
+    setPinEnabled(Boolean(st.pinEnabled));
+    setAutoUnlockEligible(Boolean(st.autoUnlockEligible));
+    setAutoUnlockScope(st.autoUnlockScope ?? null);
+    setPublicHttpsUrl(st.publicHttpsUrl ?? null);
+    setLockRetryAfterSec(st.retryAfterSec ?? 0);
+    return st;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void refreshAuthMeta().then((st) => {
+      if (!active) return;
+      if (!st || (st.authRequired && !st.authenticated)) {
+        setAuthState("locked");
+        return;
+      }
+      setAuthState("unlocked");
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshAuthMeta]);
+
+  const value = useMemo<ConsoleAuthContextValue>(
+    () => ({
+      authState,
+      setAuthState,
+      lockRetryAfterSec,
+      passkeysEnrolled,
+      setPasskeysEnrolled,
+      tokenLoginAllowed,
+      setTokenLoginAllowed,
+      pinEnabled,
+      setPinEnabled,
+      autoUnlockEligible,
+      autoUnlockScope,
+      publicHttpsUrl,
+      dismissPasskeyPrompt,
+      setDismissPasskeyPrompt,
+      stepUpOpen,
+      setStepUpOpen,
+      requestStepUp,
+      resolveStepUp,
+      stepUpResolverRef,
+      refreshAuthMeta,
+    }),
+    [
+      authState,
+      lockRetryAfterSec,
+      passkeysEnrolled,
+      tokenLoginAllowed,
+      pinEnabled,
+      autoUnlockEligible,
+      autoUnlockScope,
+      publicHttpsUrl,
+      dismissPasskeyPrompt,
+      stepUpOpen,
+      setStepUpOpen,
+      requestStepUp,
+      resolveStepUp,
+      refreshAuthMeta,
+    ]
+  );
+
+  return <ConsoleAuthContext.Provider value={value}>{children}</ConsoleAuthContext.Provider>;
+}
+
+export function useConsoleAuth(): ConsoleAuthContextValue {
+  const ctx = useContext(ConsoleAuthContext);
+  if (!ctx) throw new Error("useConsoleAuth must be used within ConsoleAuthProvider");
+  return ctx;
+}

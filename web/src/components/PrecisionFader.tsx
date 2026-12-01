@@ -1,6 +1,7 @@
-import * as Slider from "@radix-ui/react-slider";
+import { Slider } from "@heroui/react/slider";
 import { Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
+import { ActionButton } from "./ui/Button";
 
 interface PrecisionFaderProps {
   label: string;
@@ -16,10 +17,10 @@ interface PrecisionFaderProps {
 }
 
 /**
- * Tactile Linear Fader for Desktop, Mobile, and Light modes:
+ * Tactile Linear Fader backed by HeroUI v3 Slider (React Aria):
  * - 8px rounded-[4px] track (bg-well), warm champagne/bronze fill for Brightness & crisp ink for Contrast/Volume
  * - 16px circular thumb with grab/grabbing cursors, tactile hover/active scale & signal halo ring
- * - Subtle DDC commit spinner when writing to monitor hardware
+ * - Subtle DDC commit spinner and confirmedValue tick when writing to monitor hardware
  * - Exact 1:2:2:2:1 mathematical tick stops (0% / 25% / 50% / 75% / 100%)
  */
 export function PrecisionFader({
@@ -41,11 +42,11 @@ export function PrecisionFader({
     typeof confirmedValue === "number" ? Math.max(0, Math.min(100, confirmedValue)) : clamped;
 
   const stops = [
-    { val: 0, span: "col-span-1 text-left" },
-    { val: 25, span: "col-span-2 text-center" },
-    { val: 50, span: "col-span-2 text-center" },
-    { val: 75, span: "col-span-2 text-center" },
-    { val: 100, span: "col-span-1 text-right" },
+    { val: 0, span: "col-span-1 justify-start text-left" },
+    { val: 25, span: "col-span-2 justify-center text-center" },
+    { val: 50, span: "col-span-2 justify-center text-center" },
+    { val: 75, span: "col-span-2 justify-center text-center" },
+    { val: 100, span: "col-span-1 justify-end text-right" },
   ];
 
   return (
@@ -70,31 +71,31 @@ export function PrecisionFader({
       </div>
 
       <div className="relative -my-2 flex min-h-[40px] items-center lg:my-0 lg:h-5 lg:min-h-0">
-        <Slider.Root
-          className="group relative flex min-h-[40px] w-full cursor-pointer touch-none items-center select-none lg:h-5 lg:min-h-0"
-          min={0}
-          max={100}
+        <Slider
+          minValue={0}
+          maxValue={100}
           step={1}
-          value={[clamped]}
-          onValueChange={([v]) => onChange(v)}
+          value={clamped}
+          onChange={(next) => {
+            const v = Array.isArray(next) ? next[0] : next;
+            if (typeof v === "number") onChange(v);
+          }}
           aria-label={ariaLabel}
+          className="group relative flex min-h-[40px] w-full cursor-pointer touch-none items-center select-none lg:h-5 lg:min-h-0"
         >
-          <Slider.Track className="relative h-2 grow cursor-pointer overflow-hidden rounded-[4px] bg-well">
-            <Slider.Range
-              className={`absolute h-full rounded-[4px] ${
-                accent === "signal" ? "bg-signal" : "bg-ink"
-              }`}
+          <Slider.Track className="relative h-2 w-full cursor-pointer rounded-[4px] border-0 bg-well before:hidden after:hidden">
+            <Slider.Fill
+              className={`h-full rounded-[4px] ${accent === "signal" ? "bg-signal" : "bg-ink"}`}
             />
+            <Slider.Thumb className="top-1/2 block h-4 w-4 cursor-grab rounded-full border-2 border-chassis bg-ink shadow-none transition-[transform,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] after:hidden hover:scale-115 focus:outline-none data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-signal data-[dragging=true]:scale-125 data-[dragging=true]:cursor-grabbing data-[dragging=true]:ring-4 data-[dragging=true]:ring-signal/25 in-[:root[data-theme='light']]:border-signal in-[:root[data-theme='light']]:bg-white" />
           </Slider.Track>
-          <Slider.Thumb className="block h-4 w-4 cursor-grab rounded-full border-2 border-chassis bg-ink transition-[transform,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:scale-115 focus:outline-none focus-visible:ring-2 focus-visible:ring-signal active:scale-125 active:cursor-grabbing active:ring-4 active:ring-signal/25 in-[:root[data-theme='light']]:border-signal in-[:root[data-theme='light']]:bg-white" />
-        </Slider.Root>
+        </Slider>
 
         {showConfirmedTick && (
           <span
             aria-hidden="true"
             style={{ left: `${confirmedClamped}%` }}
             className="pointer-events-none absolute top-1/2 h-3.5 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-lock transition-[left,opacity] duration-200 ease-out"
-            title={`DDC ${confirmedClamped}%`}
           />
         )}
       </div>
@@ -104,16 +105,17 @@ export function PrecisionFader({
           {stops.map((stop) => {
             const near = Math.abs(clamped - stop.val) <= 2;
             return (
-              <button
+              <ActionButton
                 key={stop.val}
-                type="button"
+                variant="ghost"
+                size="xs"
                 onClick={() => onChange(stop.val)}
-                className={`tactile min-h-[40px] lg:min-h-0 ${stop.span} ${
-                  near ? "font-medium text-signal" : "text-ink-3 hover:text-ink"
+                className={`h-auto min-h-[40px] w-full rounded-[6px] px-0 font-mono text-[12px] hover:[--button-bg:transparent] lg:min-h-0 ${stop.span} ${
+                  near ? "font-medium text-signal" : "font-normal text-ink-3 hover:text-ink"
                 }`}
               >
                 {stop.val}%
-              </button>
+              </ActionButton>
             );
           })}
         </div>
