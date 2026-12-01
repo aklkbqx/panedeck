@@ -204,12 +204,13 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
     .post("/scan", () => ddc.run(["scan"]))
     .get("/display", async () => {
       const summary = await inspectDisplaySummary(ddc);
-      if (summary.physicalCount === 0 && !summary.edidMissing && process.platform === "darwin") {
+      if (summary.physicalCount === 0 && !summary.edidMissing) {
         const list = await inspectConnectedDisplays(ddc, { skipDdcProbe: true }).catch(() => []);
         const zeroVendor = list.find(
           (d) =>
             !d.builtin &&
-            (d.edidMissing || (d.vendorHex !== undefined && /^0x?0+$/i.test(d.vendorHex.trim())))
+            !d.asleep &&
+            (d.edidMissing || (d.vendorHex !== undefined && /^(?:0x)?0+$/i.test(d.vendorHex.trim())))
         );
         if (zeroVendor) {
           armQuietWindow(4000);
@@ -221,7 +222,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
                 ? `${zeroVendor.pixelWidth} × ${zeroVendor.pixelHeight}`
                 : summary.resolution,
             refreshHz: zeroVendor.refreshHz ?? summary.refreshHz,
-            asleep: zeroVendor.asleep,
+            asleep: false,
             pixelWidth: zeroVendor.pixelWidth ?? summary.pixelWidth,
             pixelHeight: zeroVendor.pixelHeight ?? summary.pixelHeight,
             physicalCount: 0,

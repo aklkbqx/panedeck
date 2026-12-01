@@ -817,11 +817,10 @@ static int handle_display_cmd(JsonOut *j) {
         }
     }
     if (ext_count == 0) {
-        if (has_zero_vendor_fallback) {
+        if (has_zero_vendor_fallback && !fb_asleep) {
             jprintf(
                 j,
-                "{\"ok\":true,\"asleep\":%s,\"physicalCount\":0,\"edidMissing\":true,\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":%.2f,\"mirrored\":false,\"ghostExtendedRisk\":false}",
-                fb_asleep ? "true" : "false",
+                "{\"ok\":true,\"asleep\":false,\"physicalCount\":0,\"edidMissing\":true,\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":%.2f,\"mirrored\":false,\"ghostExtendedRisk\":false}",
                 fb_pw,
                 fb_ph,
                 fb_hz

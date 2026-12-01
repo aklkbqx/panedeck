@@ -131,7 +131,12 @@ async function handleDisplayRetrain(ctx: AppContext, set: { status?: number | st
         dpmsBounced = true;
         await waitMs(1800);
         await writeBestVcp(config, "0xD6", 1, { preferPeer: true });
-        await waitMs(1500);
+        await waitMs(900);
+        // Re-assert primary input so monitor Auto-Source Scan does not drift onto HDMI 1 after DPMS wake
+        if (typeof config.modes.mac.inputVcp === "number") {
+          await writeBestVcp(config, "0x60", config.modes.mac.inputVcp, { preferPeer: true });
+        }
+        await waitMs(700);
         await ddc.run(["wake"]);
         for (let i = 0; i < 12 && !isHealthy(displayAfter); i++) {
           await waitMs(350);

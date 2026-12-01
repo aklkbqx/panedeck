@@ -269,6 +269,11 @@ describe("Apple Silicon USB-C EDID Protection, Quiet Window & Self-Healing Re-Tr
     try {
       const store = createConfigStore(cfgPath);
       store.patch({
+        modes: {
+          ...store.read().modes,
+          mac: { ...store.read().modes.mac, inputVcp: 16 },
+          windows: { ...store.read().modes.windows, inputVcp: 17 },
+        },
         peerRelay: {
           enabled: true,
           windowsUrl: "http://192.168.8.200:3850",
@@ -317,7 +322,7 @@ describe("Apple Silicon USB-C EDID Protection, Quiet Window & Self-Healing Re-Tr
       expect(body.recovered).toBe(true);
       expect(body.dpmsBounced).toBe(true);
       expect(body.display.pixelWidth).toBe(5120);
-      expect(peerWrites).toEqual(["0xD6=4", "0xD6=1"]);
+      expect(peerWrites).toEqual(["0xD6=4", "0xD6=1", "0x60=16"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -452,13 +457,9 @@ describe("Apple Silicon USB-C EDID Protection, Quiet Window & Self-Healing Re-Tr
       );
       expect(res.status).toBe(200);
       const body = (await res.json()) as DisplaySummary;
-      if (process.platform === "darwin") {
-        expect(body.edidMissing).toBe(true);
-        expect(body.pixelWidth).toBe(800);
-        expect(body.pixelHeight).toBe(600);
-      } else {
-        expect(body.physicalCount).toBe(0);
-      }
+      expect(body.edidMissing).toBe(true);
+      expect(body.pixelWidth).toBe(800);
+      expect(body.pixelHeight).toBe(600);
     } finally {
       close();
     }
