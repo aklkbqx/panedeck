@@ -204,6 +204,31 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
     .post("/scan", () => ddc.run(["scan"]))
     .get("/display", async () => {
       const summary = await inspectDisplaySummary(ddc);
+      if (summary.physicalCount === 0 && !summary.edidMissing && process.platform === "darwin") {
+        const list = await inspectConnectedDisplays(ddc, { skipDdcProbe: true }).catch(() => []);
+        const zeroVendor = list.find(
+          (d) =>
+            !d.builtin &&
+            (d.edidMissing || (d.vendorHex !== undefined && /^0x?0+$/i.test(d.vendorHex.trim())))
+        );
+        if (zeroVendor) {
+          armQuietWindow(4000);
+          return {
+            ...summary,
+            name: "EDID Missing (Fallback)",
+            resolution:
+              zeroVendor.pixelWidth && zeroVendor.pixelHeight
+                ? `${zeroVendor.pixelWidth} × ${zeroVendor.pixelHeight}`
+                : summary.resolution,
+            refreshHz: zeroVendor.refreshHz ?? summary.refreshHz,
+            asleep: zeroVendor.asleep,
+            pixelWidth: zeroVendor.pixelWidth ?? summary.pixelWidth,
+            pixelHeight: zeroVendor.pixelHeight ?? summary.pixelHeight,
+            physicalCount: 0,
+            edidMissing: true,
+          };
+        }
+      }
       if (summary.edidMissing) armQuietWindow(4000);
       return summary;
     })
@@ -244,7 +269,18 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
           // ignore
         }
         releaseActiveWake = null;
-        const res = await ddc.run(["retrain-display", "--sleep-ms", String(sleepMs)]);
+        let res = await ddc.run(["retrain-display", "--sleep-ms", String(sleepMs)]);
+        if (res.ok === false && res.error === "invalid_arguments" && process.platform === "darwin") {
+          try {
+            const p = Bun.spawn(["/usr/bin/pmset", "displaysleepnow"], { stdout: "ignore", stderr: "ignore" });
+            await p.exited;
+            await Bun.sleep(sleepMs);
+            await ddc.run(["wake"]);
+            res = { ok: true, retrained: true, sleepMs, via: "agent-pmset-fallback" };
+          } catch (err) {
+            res = { ok: false, error: err instanceof Error ? err.message : "pmset_fallback_failed" };
+          }
+        }
         acquireWakeHold(12);
         return res;
       },

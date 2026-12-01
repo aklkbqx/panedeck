@@ -402,4 +402,65 @@ describe("Apple Silicon USB-C EDID Protection, Quiet Window & Self-Healing Re-Tr
       close();
     }
   });
+
+  test("Hardware Node Agent /display infers edidMissing from zero-vendor display fallback on legacy native binaries", async () => {
+    const token = "agent-legacy-token-1234567890123456";
+    const mockDdc: DdcRunner = {
+      async run(args) {
+        if (args[0] === "display") {
+          return { ok: true, asleep: true, physicalCount: 0, mirrored: false, ghostExtendedRisk: false };
+        }
+        if (args[0] === "displays") {
+          return {
+            ok: true,
+            displays: [
+              {
+                id: "cg-2",
+                index: 0,
+                serviceIndex: 0,
+                name: "External Display 1",
+                vendorHex: "0",
+                modelHex: "0x0000",
+                edidPnp: "",
+                pixelWidth: 800,
+                pixelHeight: 600,
+                refreshHz: 60,
+                aspectRatio: "16:10",
+                builtin: false,
+                isMain: true,
+                asleep: false,
+                mirrored: false,
+                ddcSupported: false,
+                transport: "software-gamma",
+              },
+            ],
+          };
+        }
+        return { ok: true };
+      },
+    };
+    const { app, close } = createHardwareAgentApp({
+      token,
+      ddc: mockDdc,
+      getPeerIp: () => "192.168.8.5",
+    });
+    try {
+      const res = await app.handle(
+        new Request("http://192.168.8.20:3850/display", {
+          headers: { "X-Relay-Token": token },
+        })
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as DisplaySummary;
+      if (process.platform === "darwin") {
+        expect(body.edidMissing).toBe(true);
+        expect(body.pixelWidth).toBe(800);
+        expect(body.pixelHeight).toBe(600);
+      } else {
+        expect(body.physicalCount).toBe(0);
+      }
+    } finally {
+      close();
+    }
+  });
 });
