@@ -89,6 +89,84 @@ async function handleDisplayMirror(ctx: AppContext, set: { status?: number | str
   return { ...res, ok: res.ok !== false, durationMs };
 }
 
+async function handleDisplayRetrain(ctx: AppContext, set: { status?: number | string }) {
+  const {
+    ddc,
+    store,
+    logger,
+    emitEvent,
+    invalidateDdcCache,
+    armLocalDdcQuietWindow,
+    clearLocalDdcQuietWindow,
+    holdWake,
+    checkDisplay,
+    waitMs,
+    isPeerRelayConfigured,
+    writeBestVcp,
+  } = ctx;
+  const startedAt = Date.now();
+  const config = store.read();
+  armLocalDdcQuietWindow(6500);
+  invalidateDdcCache();
+
+  const isHealthy = (d: Awaited<ReturnType<typeof checkDisplay>>) =>
+    !d.asleep && d.physicalCount > 0 && !d.edidMissing;
+
+  const retrainRes = await ddc.run(["retrain-display"]);
+  const releaseWake = holdWake(12);
+  let dpmsBounced = false;
+  let displayAfter = await checkDisplay();
+  try {
+    for (let i = 0; i < 14 && !isHealthy(displayAfter); i++) {
+      await waitMs(300);
+      displayAfter = await checkDisplay();
+    }
+
+    // Secondary fallback: if Apple Silicon DCP still sees zero-EDID and peer relay can reach monitor DDC,
+    // perform a soft DPMS cycle (0xD6=4 -> 0xD6=1) while keeping primary local DP AUX 100% silent.
+    if (!isHealthy(displayAfter) && isPeerRelayConfigured(config)) {
+      armLocalDdcQuietWindow(7000);
+      const off = await writeBestVcp(config, "0xD6", 4, { preferPeer: true });
+      if (off.ok) {
+        dpmsBounced = true;
+        await waitMs(1800);
+        await writeBestVcp(config, "0xD6", 1, { preferPeer: true });
+        await waitMs(1500);
+        await ddc.run(["wake"]);
+        for (let i = 0; i < 12 && !isHealthy(displayAfter); i++) {
+          await waitMs(350);
+          displayAfter = await checkDisplay();
+        }
+      }
+    }
+  } finally {
+    releaseWake();
+  }
+
+  const recovered = isHealthy(displayAfter);
+  if (recovered) {
+    await waitMs(400);
+    clearLocalDdcQuietWindow();
+  }
+  invalidateDdcCache();
+  const durationMs = Date.now() - startedAt;
+  const ok = retrainRes.ok !== false && recovered;
+  logger.record({
+    level: ok ? "info" : "warn",
+    category: "ddc",
+    action: "display.retrain",
+    ok,
+    durationMs,
+    message: recovered
+      ? `Display link re-trained (${displayAfter.resolution})`
+      : `Display link re-train finished without valid EDID (${displayAfter.resolution})`,
+    meta: { recovered, dpmsBounced, display: displayAfter, retrainRes },
+  });
+  if (retrainRes.ok === false && !recovered) set.status = 502;
+  else emitEvent("state_changed", { reason: "display_retrain", recovered });
+  return { ok, recovered, dpmsBounced, display: displayAfter, durationMs };
+}
+
 async function handlePeersPair(
   ctx: AppContext,
   request: Request,
@@ -197,6 +275,7 @@ export function createTelemetryRoutes(ctx: AppContext) {
       }),
     })
     .post("/display/mirror", ({ set }) => handleDisplayMirror(ctx, set))
+    .post("/display/retrain", ({ set }) => handleDisplayRetrain(ctx, set))
     .get("/peer/health", async () => ({
       ok: true as const,
       peerHealth: await checkPeerHealth(store.read().peerRelay, fetchImpl),

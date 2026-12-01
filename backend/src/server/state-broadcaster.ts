@@ -47,6 +47,7 @@ export function computeStateFingerprint(state: Record<string, unknown>): string 
     disp: [
       disp.name ?? null,
       Boolean(disp.asleep),
+      Boolean(disp.edidMissing),
       Boolean(disp.pbpDetected),
       disp.pixelWidth ?? null,
       disp.pixelHeight ?? null,

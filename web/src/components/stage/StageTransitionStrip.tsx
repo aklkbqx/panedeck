@@ -12,14 +12,16 @@ interface StageTransitionStripProps {
   progressLabel: string | null;
   syncState: ModeSyncState | null;
   ghostRisk: boolean;
+  edidMissing?: boolean;
   onFixMirror?: () => void;
+  onRetrainDisplay?: () => void;
 }
 
 /**
  * Isolated transition status strip:
  * - Owns useElapsedSeconds(busyStartedAt) locally (0 root re-renders during Phase 1 switching!)
  * - Renders Phase 1 hardware transition progress + Phase 2 calm background sync bar
- * - Renders dual-cable Mirror Fix action banner when ghostRisk is detected
+ * - Renders dual-cable Mirror Fix & Zero-EDID Link Re-train action banners
  */
 export function StageTransitionStrip({
   busyAction,
@@ -27,7 +29,9 @@ export function StageTransitionStrip({
   progressLabel,
   syncState,
   ghostRisk,
+  edidMissing = false,
   onFixMirror,
+  onRetrainDisplay,
 }: StageTransitionStripProps) {
   const { t } = useI18n();
   const isHardwareTransitioning = isStageHardwareTransitioning(busyAction);
@@ -52,6 +56,7 @@ export function StageTransitionStrip({
     : "";
 
   const fixingMirror = busyAction === "display:mirror";
+  const retrainingDisplay = busyAction === "display:retrain";
 
   return (
     <>
@@ -105,6 +110,39 @@ export function StageTransitionStrip({
             </div>
           </motion.div>
         ) : null}
+      </AnimatePresence>
+
+      <AnimatePresence initial={false}>
+        {edidMissing && onRetrainDisplay && (
+          <motion.div
+            key="stage-edid-retrain"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={COLLAPSE_TRANSITION}
+            className="overflow-hidden"
+          >
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              aria-busy={retrainingDisplay || undefined}
+              onClick={onRetrainDisplay}
+              className="tactile mt-2 flex w-full items-center justify-between gap-2 rounded-[10px] bg-signal-dim px-3.5 py-2 text-xs font-medium text-signal disabled:opacity-60"
+            >
+              <span className="inline-flex min-w-0 items-center gap-2">
+                {retrainingDisplay ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="truncate">{t("hero.retrainDisplay")}</span>
+              </span>
+              <span className="shrink-0 font-mono text-[11px]">
+                {retrainingDisplay ? t("stage.retrainingDisplay") : t("stage.retrainAction")}
+              </span>
+            </button>
+          </motion.div>
+        )}
       </AnimatePresence>
 
       <AnimatePresence initial={false}>

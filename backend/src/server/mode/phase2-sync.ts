@@ -1,4 +1,5 @@
 import type { MonitorConfig } from "../../config";
+import type { DisplaySummary } from "../../ddc";
 import type { AppContext } from "../context";
 import { invalidateStateProbeCaches } from "../state-snapshot-service";
 import type { ModeBridgePolicy } from "./diagnostics";
@@ -68,6 +69,76 @@ export async function restoreMacAudioOutput(
     if (restored.ok) break;
     if (i + 1 < maxAttempts && !(await dispatcher.waitFor(delayMs))) break;
   }
+}
+
+/**
+ * Ensures the primary host display wakes cleanly with a valid EDID after switching to Mac / Split PBP.
+ * - Keeps local DP AUX DDC silent until EDID settles.
+ * - If macOS falls back to a zero-vendor 800x600 display (`edidMissing`), performs one automatic
+ *   silent `retrain-display` cycle to force a fresh DP Alt-Mode HPD/EDID handshake.
+ */
+export async function ensurePrimaryDisplayHealthy(
+  ctx: AppContext,
+  modeId: "mac" | "split",
+  wake: ModeWakeGuard,
+  dispatcher: ModeVcpDispatcher,
+  isStale: () => boolean
+): Promise<DisplaySummary | null> {
+  if (isStale()) return null;
+  const isHealthy = (d: DisplaySummary) => !d.asleep && d.physicalCount > 0 && !d.edidMissing;
+  let current = await ctx.checkDisplay();
+  if (isStale()) return null;
+
+  if (!isHealthy(current) && !current.edidMissing) {
+    wake.acquire(12);
+    if (!(await dispatcher.waitFor(600))) return null;
+    await ctx.ddc.run(["wake"]);
+    await dispatcher.waitUntil(250, 300, 12, async () => {
+      current = await ctx.checkDisplay();
+      return isHealthy(current) || Boolean(current.edidMissing);
+    });
+    if (isStale()) return null;
+  }
+
+  if (current.edidMissing) {
+    const startedAt = Date.now();
+    const beforeRes = current.resolution;
+    ctx.armLocalDdcQuietWindow(6500);
+    ctx.logger.warn(
+      "ddc",
+      "display.edid_fallback_detected",
+      `Primary display fell back to zero-EDID mode (${beforeRes}); running automatic DP link re-train`,
+      { ok: false, meta: { mode: modeId, before: current } }
+    );
+    const retrainRes = await ctx.ddc.run(["retrain-display"]);
+    if (isStale()) return null;
+    wake.acquire(12);
+    await dispatcher.waitUntil(450, 300, 16, async () => {
+      current = await ctx.checkDisplay();
+      return isHealthy(current);
+    });
+    if (isStale()) return null;
+    const recovered = isHealthy(current);
+    ctx.logger.record({
+      level: recovered ? "info" : "warn",
+      category: "ddc",
+      action: "display.edid_retrain",
+      ok: recovered,
+      durationMs: Date.now() - startedAt,
+      message: recovered
+        ? `Primary display EDID recovered (${current.resolution})`
+        : `Primary display remained in zero-EDID fallback (${current.resolution}) after auto re-train`,
+      meta: { mode: modeId, beforeRes, after: current, retrainRes },
+    });
+  } else if (wake.isHeld() && isHealthy(current)) {
+    await ctx.ddc.run(["wake"]);
+  }
+
+  if (isHealthy(current) && ctx.isLocalDdcQuiet()) {
+    if (!(await dispatcher.waitFor(400))) return null;
+    ctx.clearLocalDdcQuietWindow();
+  }
+  return current;
 }
 
 export { runSplitPhase2, type SplitPhase2Result } from "./phase2-split";

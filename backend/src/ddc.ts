@@ -37,6 +37,7 @@ export interface ConnectedDisplay {
   isMain: boolean;
   asleep: boolean;
   mirrored: boolean;
+  edidMissing?: boolean;
   ddcSupported: boolean;
   transport: string;
 }
@@ -117,6 +118,7 @@ export interface DisplaySummary {
   physicalCount: number;
   mirrored: boolean;
   ghostExtendedRisk: boolean;
+  edidMissing?: boolean;
   pbpDetected: boolean;
   edidPnp?: string;
   edidProductCode?: string;
@@ -438,6 +440,22 @@ function parseRawDisplaySummary(
   const ph = typeof raw.pixelHeight === "number" && raw.pixelHeight > 0 ? raw.pixelHeight : null;
   const hz = typeof raw.refreshHz === "number" && raw.refreshHz > 0 ? raw.refreshHz : null;
   const physicalCount = typeof raw.physicalCount === "number" ? raw.physicalCount : 1;
+  if (raw.edidMissing === true) {
+    return {
+      name: "EDID Missing (Fallback)",
+      resolution: pw && ph ? `${pw} × ${ph}` : "Fallback",
+      refreshHz: hz,
+      asleep: Boolean(raw.asleep),
+      pixelWidth: pw,
+      pixelHeight: ph,
+      physicalCount: 0,
+      edidMissing: true,
+      mirrored: false,
+      ghostExtendedRisk: false,
+      pbpDetected: false,
+      aspectRatio: deriveAspectRatio(pw, ph),
+    };
+  }
   if (physicalCount === 0 && raw.asleep === true) {
     return {
       name: "Display Standby",
@@ -447,6 +465,7 @@ function parseRawDisplaySummary(
       pixelWidth: null,
       pixelHeight: null,
       physicalCount: 0,
+      edidMissing: false,
       mirrored: false,
       ghostExtendedRisk: false,
       pbpDetected: false,
@@ -472,6 +491,7 @@ function parseRawDisplaySummary(
     pixelWidth: pw,
     pixelHeight: ph,
     physicalCount,
+    edidMissing: false,
     mirrored: Boolean(raw.mirrored),
     ghostExtendedRisk: !asleep && Boolean(raw.ghostExtendedRisk),
     pbpDetected:
@@ -551,6 +571,7 @@ export async function inspectConnectedDisplays(
         isMain: Boolean(d.isMain),
         asleep: Boolean(d.asleep),
         mirrored: Boolean(d.mirrored),
+        edidMissing: Boolean(d.edidMissing),
         ddcSupported: Boolean(d.ddcSupported),
         transport: typeof d.transport === "string" ? d.transport : "ddc-native",
       });

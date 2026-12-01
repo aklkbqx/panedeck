@@ -80,6 +80,23 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
   const kvm = deps.kvm ?? createKvmController();
   const audio = deps.audio ?? createAudioController();
   const platform = deps.platform ?? createPlatformAdapter();
+  let ddcQuietUntil = 0;
+  let releaseActiveWake: (() => void) | null = null;
+
+  const armQuietWindow = (ms: number) => {
+    const clamped = Math.max(0, Math.min(20_000, Math.round(ms)));
+    if (clamped > 0) ddcQuietUntil = Math.max(ddcQuietUntil, Date.now() + clamped);
+  };
+  const isQuietNow = () => Date.now() < ddcQuietUntil;
+  const acquireWakeHold = (seconds: number) => {
+    try {
+      releaseActiveWake?.();
+    } catch {
+      // ignore
+    }
+    const clamped = Math.max(2, Math.min(30, Math.round(seconds)));
+    releaseActiveWake = platform.holdDisplayWake(clamped);
+  };
 
   const app = new Elysia()
     .onBeforeHandle(({ request, set, server }) => {
@@ -115,6 +132,8 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         "displays",
         "usb",
         "wake",
+        "hold-wake",
+        "retrain-display",
         "mirror",
         "gamma",
         "wol",
@@ -123,6 +142,9 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       ],
     }))
     .get("/vcp", async ({ query, set }) => {
+      if (isQuietNow()) {
+        return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+      }
       const code = parseIntStrict(query.code, 0, 255);
       if (code === null) {
         set.status = 400;
@@ -131,6 +153,9 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       return ddc.run(buildDdcServiceArgs(["get", toHexByte(code)], query.service));
     })
     .get("/vcp/batch", async ({ query }) => {
+      if (isQuietNow()) {
+        return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true, values: {} };
+      }
       const rawCodes = (query.codes ?? "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 32);
       const values: Record<string, Record<string, unknown>> = {};
       for (const raw of rawCodes) {
@@ -168,20 +193,70 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       }
     )
     .get("/status", ({ query }) => {
+      if (isQuietNow()) {
+        return { ok: false as const, responsive: false, error: "local_ddc_quiet_window", quietWindow: true };
+      }
       const base = query.full === "1" ? ["status"] : ["status", "--fast"];
       return ddc.run(buildDdcServiceArgs(base, query.service));
     })
     .get("/safe-snapshot", ({ query }) => ddc.run(buildDdcServiceArgs(["safe-snapshot"], query.service)))
     .get("/caps", ({ query }) => ddc.run(buildDdcServiceArgs(["caps"], query.service)))
     .post("/scan", () => ddc.run(["scan"]))
-    .get("/display", () => inspectDisplaySummary(ddc))
+    .get("/display", async () => {
+      const summary = await inspectDisplaySummary(ddc);
+      if (summary.edidMissing) armQuietWindow(4000);
+      return summary;
+    })
     .get("/displays", ({ query }) =>
-      inspectConnectedDisplays(ddc, { skipDdcProbe: query.skipDdcProbe === "1" }).then((displays) => ({
+      inspectConnectedDisplays(ddc, { skipDdcProbe: query.skipDdcProbe === "1" || isQuietNow() }).then((displays) => ({
         ok: true as const,
         displays,
       }))
     )
     .post("/wake", () => ddc.run(["wake"]))
+    .post(
+      "/hold-wake",
+      ({ body }) => {
+        const seconds = typeof body?.seconds === "number" ? body.seconds : 14;
+        const quietMs = typeof body?.quietMs === "number" ? body.quietMs : 0;
+        if (quietMs > 0) armQuietWindow(quietMs);
+        acquireWakeHold(seconds);
+        return { ok: true as const, seconds: Math.max(2, Math.min(30, Math.round(seconds))), quietMs };
+      },
+      {
+        body: t.Optional(
+          t.Object({
+            seconds: t.Optional(t.Number({ minimum: 2, maximum: 30 })),
+            quietMs: t.Optional(t.Number({ minimum: 0, maximum: 20_000 })),
+          })
+        ),
+      }
+    )
+    .post(
+      "/retrain-display",
+      async ({ body }) => {
+        const sleepMs = typeof body?.sleepMs === "number" ? Math.max(1000, Math.min(5000, Math.round(body.sleepMs))) : 2400;
+        const quietMs = typeof body?.quietMs === "number" ? body.quietMs : 6500;
+        armQuietWindow(quietMs);
+        try {
+          releaseActiveWake?.();
+        } catch {
+          // ignore
+        }
+        releaseActiveWake = null;
+        const res = await ddc.run(["retrain-display", "--sleep-ms", String(sleepMs)]);
+        acquireWakeHold(12);
+        return res;
+      },
+      {
+        body: t.Optional(
+          t.Object({
+            sleepMs: t.Optional(t.Number({ minimum: 1000, maximum: 5000 })),
+            quietMs: t.Optional(t.Number({ minimum: 0, maximum: 20_000 })),
+          })
+        ),
+      }
+    )
     .post("/mirror", () => ddc.run(["mirror"]))
     .post(
       "/gamma",
@@ -272,5 +347,17 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       return audio.stop(b.cfg, b.opts);
     });
 
-  return { app, token, close: () => ddc.close?.() };
+  return {
+    app,
+    token,
+    close: () => {
+      try {
+        releaseActiveWake?.();
+      } catch {
+        // ignore
+      }
+      releaseActiveWake = null;
+      ddc.close?.();
+    },
+  };
 }

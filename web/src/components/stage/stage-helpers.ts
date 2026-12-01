@@ -48,6 +48,7 @@ export interface StageTelemetry {
   splitResCompact: string;
   ddcViaRelay: boolean;
   asleep: boolean;
+  edidMissing: boolean;
   ghostRisk: boolean;
   colorTempCode: number | undefined;
   colorTempLabel: string | null;
@@ -56,7 +57,7 @@ export interface StageTelemetry {
 }
 
 const TRANSITION_PREFIXES = ["mode:", "usb:", "input:", "preset:", "kvm:", "audio:"] as const;
-const TRANSITION_EXACT = new Set(["workflow:stop-all", "display:mirror", "win:wake"]);
+const TRANSITION_EXACT = new Set(["workflow:stop-all", "display:mirror", "display:retrain", "win:wake"]);
 
 export function isStageHardwareTransitioning(busyAction: string | null): boolean {
   if (!busyAction) return false;
@@ -221,6 +222,7 @@ function derivePanelTelemetry(state: MonitorStatePayload | null, isWin: boolean)
     splitResCompact: `${pbpW}×${pbpH}`,
     ddcViaRelay: state?.ddc?.via === "windows-relay",
     asleep: Boolean(state?.display?.asleep && !isWin),
+    edidMissing: Boolean(state?.display?.edidMissing && !isWin),
     ghostRisk: Boolean(state?.display?.ghostExtendedRisk && !isWin),
     colorTempCode,
     colorTempLabel: COLOR_TEMP_MODES.find((c) => c.value === colorTempCode)?.label ?? null,

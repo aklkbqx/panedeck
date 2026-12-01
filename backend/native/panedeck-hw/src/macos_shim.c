@@ -3,13 +3,17 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char **environ;
 
 #if defined(__arm64__) || defined(__aarch64__)
 typedef CFTypeRef IOAVServiceRef;
@@ -723,9 +727,11 @@ static int handle_displays_cmd(int argc, const char * const *argv, JsonOut *j) {
 
         char pnp[4] = "";
         decode_pnp_u32(vendor, pnp);
+        bool edid_missing = (!builtin && vendor == 0);
         int svc_idx = -1;
         bool ddc_supported = false;
-        if (!builtin && !mirrored && ext_cursor < ext_svc_count) {
+        /* Never probe IOAVService I2C when vendor == 0 (Zero-EDID fallback): concurrent DP AUX traffic corrupts EDID recovery */
+        if (!builtin && !mirrored && !edid_missing && ext_cursor < ext_svc_count) {
             svc_idx = ext_svc[ext_cursor++];
             if (!skip_ddc_probe) {
                 DdcHandle av = open_ddc_handle(eps[svc_idx].service);
@@ -767,11 +773,12 @@ static int handle_displays_cmd(int argc, const char * const *argv, JsonOut *j) {
         jesc(j, pnp[0] ? pnp : "");
         jprintf(j, ",\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":%.2f,\"aspectRatio\":", pw, ph, hz);
         jesc(j, derive_aspect_ratio(pw, ph));
-        jprintf(j, ",\"builtin\":%s,\"isMain\":%s,\"asleep\":%s,\"mirrored\":%s,\"ddcSupported\":%s,\"transport\":",
+        jprintf(j, ",\"builtin\":%s,\"isMain\":%s,\"asleep\":%s,\"mirrored\":%s,\"edidMissing\":%s,\"ddcSupported\":%s,\"transport\":",
                 builtin ? "true" : "false",
                 is_main ? "true" : "false",
                 asleep ? "true" : "false",
                 mirrored ? "true" : "false",
+                edid_missing ? "true" : "false",
                 ddc_supported ? "true" : "false");
         jesc(j, ddc_supported ? "ddc-native" : "software-gamma");
         jputs(j, "}");
@@ -790,14 +797,38 @@ static int handle_display_cmd(JsonOut *j) {
     }
     CGDirectDisplayID external[16];
     uint32_t ext_count = 0;
+    bool has_zero_vendor_fallback = false;
+    bool fb_asleep = false;
+    size_t fb_pw = 0, fb_ph = 0;
+    double fb_hz = 0.0;
     for (uint32_t i = 0; i < dcount; i++) {
         uint32_t v = CGDisplayVendorNumber(displays[i]);
-        if (!CGDisplayIsBuiltin(displays[i]) && v != 0 && v != 0x756e6b6e) {
+        if (CGDisplayIsBuiltin(displays[i])) continue;
+        if (v != 0 && v != 0x756e6b6e) {
             external[ext_count++] = displays[i];
+        } else if (v == 0 && !has_zero_vendor_fallback) {
+            has_zero_vendor_fallback = true;
+            fb_asleep = CGDisplayIsAsleep(displays[i]) != 0;
+            CGDisplayModeRef fmode = CGDisplayCopyDisplayMode(displays[i]);
+            fb_pw = fmode ? CGDisplayModeGetPixelWidth(fmode) : CGDisplayPixelsWide(displays[i]);
+            fb_ph = fmode ? CGDisplayModeGetPixelHeight(fmode) : CGDisplayPixelsHigh(displays[i]);
+            fb_hz = fmode ? CGDisplayModeGetRefreshRate(fmode) : 0.0;
+            if (fmode) CGDisplayModeRelease(fmode);
         }
     }
     if (ext_count == 0) {
-        jputs(j, "{\"ok\":true,\"asleep\":true,\"physicalCount\":0,\"mirrored\":false,\"ghostExtendedRisk\":false}");
+        if (has_zero_vendor_fallback) {
+            jprintf(
+                j,
+                "{\"ok\":true,\"asleep\":%s,\"physicalCount\":0,\"edidMissing\":true,\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":%.2f,\"mirrored\":false,\"ghostExtendedRisk\":false}",
+                fb_asleep ? "true" : "false",
+                fb_pw,
+                fb_ph,
+                fb_hz
+            );
+            return 0;
+        }
+        jputs(j, "{\"ok\":true,\"asleep\":true,\"physicalCount\":0,\"edidMissing\":false,\"mirrored\":false,\"ghostExtendedRisk\":false}");
         return 0;
     }
     CGDirectDisplayID primary = 0;
@@ -831,7 +862,7 @@ static int handle_display_cmd(JsonOut *j) {
     decode_pnp_u32(vendor, pnp);
     jprintf(
         j,
-        "{\"ok\":true,\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":%.2f,\"asleep\":%s,\"physicalCount\":%d,\"mirrored\":%s,\"ghostExtendedRisk\":%s,\"vendorHex\":\"%x\",\"modelHex\":\"0x%04X\",\"edidPnp\":",
+        "{\"ok\":true,\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":%.2f,\"asleep\":%s,\"physicalCount\":%d,\"edidMissing\":false,\"mirrored\":%s,\"ghostExtendedRisk\":%s,\"vendorHex\":\"%x\",\"modelHex\":\"0x%04X\",\"edidPnp\":",
         pw,
         ph,
         hz,
@@ -950,6 +981,56 @@ static int handle_gamma_cmd(int argc, const char * const *argv, JsonOut *j) {
     return 0;
 }
 
+static IOPMAssertionID g_last_wake_aid = 0;
+
+static void release_last_wake_assertion(void) {
+    if (g_last_wake_aid != 0) {
+        IOPMAssertionRelease(g_last_wake_aid);
+        g_last_wake_aid = 0;
+    }
+}
+
+static IOReturn declare_fresh_wake_activity(CFStringRef reason, IOPMAssertionID *out_aid) {
+    release_last_wake_assertion();
+    IOPMAssertionID aid = 0;
+    IOReturn st = IOPMAssertionDeclareUserActivity(reason, kIOPMUserActiveLocal, &aid);
+    if (st == kIOReturnSuccess) {
+        g_last_wake_aid = aid;
+    }
+    if (out_aid) *out_aid = aid;
+    return st;
+}
+
+static int run_retrain_display_cmd(int argc, const char * const *argv, JsonOut *j) {
+    int sleep_ms = parse_int_flag(argc, argv, 1, "--sleep-ms", 2400);
+    if (sleep_ms < 1000) sleep_ms = 1000;
+    if (sleep_ms > 5000) sleep_ms = 5000;
+
+    /* Release our own wake assertion first so pmset displaysleepnow drops DCP link power cleanly */
+    release_last_wake_assertion();
+
+    pid_t pid = 0;
+    char *pmset_argv[] = { (char *)"/usr/bin/pmset", (char *)"displaysleepnow", NULL };
+    int spawn_rc = posix_spawn(&pid, "/usr/bin/pmset", NULL, NULL, pmset_argv, environ);
+    if (spawn_rc != 0) {
+        jprintf(j, "{\"ok\":false,\"error\":\"pmset_spawn_failed\",\"code\":%d}", spawn_rc);
+        return 1;
+    }
+    int status = 0;
+    (void)waitpid(pid, &status, 0);
+
+    usleep((useconds_t)sleep_ms * 1000);
+
+    IOPMAssertionID aid = 0;
+    IOReturn wake_st = declare_fresh_wake_activity(CFSTR("PaneDeck display retrain"), &aid);
+    if (wake_st != kIOReturnSuccess) {
+        jprintf(j, "{\"ok\":false,\"error\":\"retrain_wake_failed\",\"code\":%d}", (int)wake_st);
+        return 1;
+    }
+    jprintf(j, "{\"ok\":true,\"retrained\":true,\"sleepMs\":%d,\"assertionId\":%u}", sleep_ms, (unsigned)aid);
+    return 0;
+}
+
 int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, size_t out_cap) {
     JsonOut j = { out_buf, out_cap, 0 };
     if (out_buf && out_cap > 0) out_buf[0] = '\0';
@@ -965,13 +1046,16 @@ int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, s
     }
     if (strcmp(cmd, "wake") == 0) {
         IOPMAssertionID aid = 0;
-        IOReturn st = IOPMAssertionDeclareUserActivity(CFSTR("PaneDeck display wake"), kIOPMUserActiveLocal, &aid);
+        IOReturn st = declare_fresh_wake_activity(CFSTR("PaneDeck display wake"), &aid);
         if (st != kIOReturnSuccess) {
             jprintf(&j, "{\"ok\":false,\"error\":\"wake_failed\",\"code\":%d}", (int)st);
             return 1;
         }
         jprintf(&j, "{\"ok\":true,\"assertionId\":%u}", (unsigned)aid);
         return 0;
+    }
+    if (strcmp(cmd, "retrain-display") == 0) {
+        return run_retrain_display_cmd(argc, argv, &j);
     }
     if (strcmp(cmd, "displays") == 0) {
         return handle_displays_cmd(argc, argv, &j);

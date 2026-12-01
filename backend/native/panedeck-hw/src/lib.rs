@@ -358,6 +358,7 @@ impl SimBus {
             }
             "mirror" => "{\"ok\":true,\"mirrored\":true}".to_string(),
             "wake" => "{\"ok\":true}".to_string(),
+            "retrain-display" => "{\"ok\":true,\"retrained\":true,\"sleepMs\":2400}".to_string(),
             "raw" => "{\"ok\":false,\"error\":\"raw_vcp_disabled\"}".to_string(),
             "info" => format!(
                 "{{\"ok\":true,\"worker\":\"panedeck-hw\",\"version\":{},\"blocklist\":[\"0x04\",\"0x05\",\"0x06\",\"0x08\",\"0x0A\",\"0xB0\"]}}",

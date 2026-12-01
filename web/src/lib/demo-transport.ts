@@ -436,6 +436,11 @@ export async function demoFetch(
     return jsonResponse({ ok: true, mirroredCount: 0, panelCount: 2, durationMs: 8 });
   }
 
+  if (method === "POST" && path === "/api/display/retrain") {
+    emitDemoEvent("state_changed", { reason: "display_retrain", recovered: true });
+    return jsonResponse({ ok: true, recovered: true, dpmsBounced: false, durationMs: 24 });
+  }
+
   if (method === "POST" && path === "/api/display/reset-picture") {
     const defaults = { brightness: 70, contrast: 50, volume: 50, mute: 2, smartImage: 0, colorTemp: 5 };
     const isSoftOnly =

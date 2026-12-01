@@ -4,6 +4,7 @@ import {
   postFixMirror,
   postMacro,
   postResetPicture,
+  postRetrainDisplay,
   postUsbRoute,
   postVcp,
   type InputEntry,
@@ -114,6 +115,29 @@ export async function runFixMirror(cs: ConsoleActionDeps) {
     scheduleQuietRefresh(500);
   } else {
     toast.error(t("appToast.mirrorFailed"), { id: toastId });
+  }
+}
+
+export async function runRetrainDisplay(cs: ConsoleActionDeps) {
+  const { t, busyAction, setBusyAction, setProgressPhase, scheduleQuietRefresh } = cs;
+  if (busyAction) return;
+  setBusyAction("display:retrain");
+  setProgressPhase("retraining_display");
+  const toastId = toast.loading(t("appToast.retrainLoading"));
+  let res: Awaited<ReturnType<typeof postRetrainDisplay>>;
+  try {
+    res = await postRetrainDisplay();
+  } catch {
+    res = { ok: false, error: "network_error" };
+  } finally {
+    setBusyAction(null);
+  }
+  if (res.ok && res.recovered !== false) {
+    toast.success(t("appToast.retrainDone"), { id: toastId });
+    scheduleQuietRefresh(500);
+  } else {
+    toast.error(t("appToast.retrainFailed"), { id: toastId });
+    scheduleQuietRefresh(500);
   }
 }
 

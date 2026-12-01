@@ -309,6 +309,7 @@ export function createAppContext(deps: AppDeps = {}) {
       targets: { usb: false, kvm: false, audio: false },
     } as ModeSyncState,
     localDdcSilentUntil: 0,
+    localDdcQuietUntil: 0,
     lastAwakeMonitorSignature: "",
     cachedCaps: null as { capabilities: string; fetchedAt: number } | null,
     cachedFastDdc: null as { key: string; value: Record<string, unknown>; at: number } | null,
@@ -361,6 +362,17 @@ export function createAppContext(deps: AppDeps = {}) {
   const isPeerRelayConfigured = (cfg: MonitorConfig): boolean =>
     cfg.peerRelay.enabled && Boolean(normalizeAllowedPeerUrl(cfg.peerRelay.windowsUrl));
 
+  const isLocalDdcQuiet = (): boolean => Date.now() < runtime.localDdcQuietUntil;
+
+  const armLocalDdcQuietWindow = (ms = 5500) => {
+    const clamped = Math.max(0, Math.min(20_000, Math.round(ms)));
+    runtime.localDdcQuietUntil = Math.max(runtime.localDdcQuietUntil, Date.now() + clamped);
+  };
+
+  const clearLocalDdcQuietWindow = () => {
+    runtime.localDdcQuietUntil = 0;
+  };
+
   const isLocalDdcSilentFast = (cfg: MonitorConfig): boolean =>
     Date.now() < runtime.localDdcSilentUntil && isPeerRelayConfigured(cfg);
 
@@ -373,6 +385,11 @@ export function createAppContext(deps: AppDeps = {}) {
   };
 
   const syncDisplaySignature = (d: DisplaySummary) => {
+    if (d.edidMissing) {
+      // Keep local DP AUX quiet while EDID is zero/fallback so DDC I2C cannot interfere with recovery
+      armLocalDdcQuietWindow(4000);
+      return;
+    }
     if (d.asleep || d.physicalCount === 0) return;
     const sig = `${d.name}|${d.edidPnp ?? ""}|${d.physicalCount}`;
     if (runtime.lastAwakeMonitorSignature && sig !== runtime.lastAwakeMonitorSignature) {
@@ -477,14 +494,22 @@ export function createAppContext(deps: AppDeps = {}) {
     error?: string;
   }> => {
     const peerConfigured = isPeerRelayConfigured(config);
+    const localQuiet = isLocalDdcQuiet();
     const peerFirst =
-      !opts?.forceLocalFirst && peerConfigured && (opts?.preferPeer || isLocalDdcSilentFast(config));
+      !opts?.forceLocalFirst && peerConfigured && (opts?.preferPeer || localQuiet || isLocalDdcSilentFast(config));
     if (peerFirst) {
       const pr = await readPeerVcp(config, codeHex, opts?.timeoutMs ?? 1100);
       if (pr) {
         return { ok: true, via: "windows-relay", current: pr.current, max: pr.max };
       }
-      if (!opts?.preferPeer) markLocalDdcAlive();
+      if (!opts?.preferPeer && !localQuiet) markLocalDdcAlive();
+    }
+    if (localQuiet && !opts?.forceLocalFirst) {
+      return {
+        ok: false,
+        via: "local",
+        error: "local_ddc_quiet_window",
+      };
     }
     const local = await ddc.run(["get", codeHex]);
     if (local.ok !== false && typeof local.current === "number") {
@@ -718,6 +743,9 @@ export function createAppContext(deps: AppDeps = {}) {
     requireStepUp,
     invalidateDdcCache,
     isPeerRelayConfigured,
+    isLocalDdcQuiet,
+    armLocalDdcQuietWindow,
+    clearLocalDdcQuietWindow,
     isLocalDdcSilentFast,
     markLocalDdcSilent,
     markLocalDdcAlive,

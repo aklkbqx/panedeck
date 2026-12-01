@@ -3,7 +3,12 @@ import type { MonitorConfig } from "../../config";
 import type { DisplaySummary, UsbHubStatus } from "../../ddc";
 import type { KvmStatus } from "../../kvm";
 import { buildKvmActionOpts } from "./diagnostics";
-import { finalizePhase2, restoreMacAudioOutput, type Phase2SharedParams } from "./phase2-sync";
+import {
+  ensurePrimaryDisplayHealthy,
+  finalizePhase2,
+  restoreMacAudioOutput,
+  type Phase2SharedParams,
+} from "./phase2-sync";
 
 export interface SplitPhase2Result {
   phase2SyncMs: number;
@@ -102,6 +107,9 @@ export async function runSplitPhase2(
     });
 
     const { dfRes, audioRes, deskflowStopped, kvmVia, audioVia } = await runSplitBridges(params, relayErrors);
+    if (isStale()) return null;
+
+    await ensurePrimaryDisplayHealthy(ctx, "split", wake, params.dispatcher, isStale);
     if (isStale()) return null;
 
     if (relayErrors.length > 0) {

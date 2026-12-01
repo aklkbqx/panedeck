@@ -15,6 +15,7 @@ import {
   runFixMirror,
   runPreset,
   runResetPicture,
+  runRetrainDisplay,
   runRouteUsb,
   runSendVcp,
   runSwitchInput,
@@ -168,6 +169,7 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     []
   );
   const handleFixMirror = useCallback(() => runFixMirror(depsRef.current), []);
+  const handleRetrainDisplay = useCallback(() => runRetrainDisplay(depsRef.current), []);
   const handleSliderChange = useCallback(
     (vcp: "0x10" | "0x12" | "0x62", val: number) => scheduleSliderChange(depsRef.current, vcp, val),
     []
@@ -197,6 +199,7 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     handleSwitchInput,
     handleRouteUsb,
     handleFixMirror,
+    handleRetrainDisplay,
     handleSliderChange,
     handleToggleMute,
     handleSendVcp,

@@ -301,6 +301,20 @@ export function createRemotePrimaryDeps(opts: {
         const res = await callPrimaryAgent(relay, "/wake", { method: "POST", timeoutMs: 1500, fetchImpl });
         return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
       }
+      if (cmd === "retrain-display") {
+        const sleepFlag = parseFlag(args, "--sleep-ms");
+        const sleepMs = sleepFlag ? Number.parseInt(sleepFlag, 10) : 2400;
+        const res = await callPrimaryAgent(relay, "/retrain-display", {
+          method: "POST",
+          body: {
+            sleepMs: Number.isFinite(sleepMs) ? sleepMs : 2400,
+            quietMs: 6500,
+          },
+          timeoutMs: 9000,
+          fetchImpl,
+        });
+        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+      }
       if (cmd === "mirror") {
         const res = await callPrimaryAgent(relay, "/mirror", { method: "POST", timeoutMs: 2500, fetchImpl });
         return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
@@ -494,7 +508,15 @@ export function createRemotePrimaryDeps(opts: {
     displayInspector,
     displaysInspector,
     usbInspector,
-    holdDisplayWake: () => () => undefined,
+    holdDisplayWake: (seconds = 14) => {
+      void callPrimaryAgent(getRelay(), "/hold-wake", {
+        method: "POST",
+        body: { seconds: Math.max(2, Math.min(30, Math.round(seconds))), quietMs: 5500 },
+        timeoutMs: 1200,
+        fetchImpl,
+      }).catch(() => undefined);
+      return () => undefined;
+    },
     primaryHealthInspector: () => probePrimaryRelayHealth(getRelay(), fetchImpl),
   };
 }

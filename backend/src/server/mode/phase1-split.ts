@@ -76,7 +76,10 @@ async function ensureSplitUsbAndInput(
     const dpStep = await dispatcher.runStep("0x60", targetInput, preferPeer);
     inputOk = dpStep.ok;
     if (dpStep.ok && !input.isStale()) {
-      if (wake.isHeld()) await ctx.ddc.run(["wake"]);
+      ctx.armLocalDdcQuietWindow(5500);
+      if (!wake.isHeld()) wake.acquire(16);
+      await dispatcher.waitFor(350);
+      await ctx.ddc.run(["wake"]);
       if (!usbBefore.hubAttachedToMac) {
         await dispatcher.waitUntil(400, 350, 18, async () => (await ctx.checkUsb()).hubAttachedToMac);
       } else if (curIn !== targetInput) {
@@ -141,9 +144,24 @@ async function syncPhysicalSplitLayout(
   return activeSplit;
 }
 
+async function prepareSplitPrimaryDisplay(input: SplitPhase1Input): Promise<boolean> {
+  const { ctx, config, wake, dispatcher, isStale } = input;
+  const initDisp = await ctx.checkDisplay();
+  if (isStale()) return false;
+  if (initDisp.asleep || initDisp.physicalCount === 0 || initDisp.edidMissing) {
+    ctx.armLocalDdcQuietWindow(5500);
+    if (!ctx.isPeerRelayConfigured(config)) {
+      wake.acquire(16);
+      await ctx.ddc.run(["wake"]);
+      if (!(await dispatcher.waitFor(250))) return false;
+    }
+  }
+  return !isStale();
+}
+
 /** Executes Split PBP Phase 1: wake, USB attachment/bounce, PBP VCP enable, mirror fix, and layout sync. */
 export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhase1Outcome> {
-  const { ctx, config, startedAt, myGen, isStale, wake, dispatcher, timings, steps, set } = input;
+  const { ctx, config, startedAt, myGen, isStale, dispatcher, timings, steps, set } = input;
   const targetInput = config.modes.mac.inputVcp;
   const aborted = () => ({
     status: "aborted" as const,
@@ -154,13 +172,7 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
   ctx.kvm.clearManualOverride();
   ctx.audio.clearManualOverride();
 
-  const initDisp = await ctx.checkDisplay();
-  if (isStale()) return aborted();
-  if (initDisp.asleep || initDisp.physicalCount === 0) {
-    wake.acquire(14);
-    await ctx.ddc.run(["wake"]);
-    if (!(await dispatcher.waitFor(250))) return aborted();
-  }
+  if (!(await prepareSplitPrimaryDisplay(input))) return aborted();
 
   const tUsb = Date.now();
   const { usbBounced, inputOk } = await ensureSplitUsbAndInput(input);

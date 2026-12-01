@@ -6,7 +6,12 @@ import type { LogLevel } from "../../logger";
 import type { ModeInputDiagnostics } from "../context";
 import { buildKvmActionOpts, buildWindowsPhase2Diagnostics } from "./diagnostics";
 import type { SingleModeId } from "./phase1-single";
-import { finalizePhase2, restoreMacAudioOutput, type Phase2SharedParams } from "./phase2-sync";
+import {
+  ensurePrimaryDisplayHealthy,
+  finalizePhase2,
+  restoreMacAudioOutput,
+  type Phase2SharedParams,
+} from "./phase2-sync";
 
 export interface SinglePhase2Result {
   phase2SyncMs: number;
@@ -75,18 +80,7 @@ async function syncMacPhase2(
   }
 
   if (!isStale()) {
-    const dNow = await ctx.checkDisplay();
-    if (dNow.asleep || dNow.physicalCount === 0) {
-      wake.acquire(10);
-      if (!(await dispatcher.waitFor(900))) return false;
-      await ctx.ddc.run(["wake"]);
-      await dispatcher.waitUntil(250, 250, 10, async () => {
-        const d = await ctx.checkDisplay();
-        return !d.asleep && d.physicalCount > 0;
-      });
-    } else if (wake.isHeld()) {
-      await ctx.ddc.run(["wake"]);
-    }
+    await ensurePrimaryDisplayHealthy(ctx, "mac", wake, dispatcher, isStale);
   }
   if (!isStale() && !(await ctx.checkUsb()).hubAttachedToMac) {
     await dispatcher.waitUntil(250, 350, 18, async () => (await ctx.checkUsb()).hubAttachedToMac);

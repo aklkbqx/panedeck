@@ -49,9 +49,14 @@ async function exitPbpIfActive(
     return { pbpExited, localDdcSilent };
   }
 
+  const primaryAsleepOrMissing =
+    displayBefore.asleep || displayBefore.physicalCount === 0 || Boolean(displayBefore.edidMissing);
   let shouldExitPbp = displayBefore.pbpDetected;
   if (!shouldExitPbp) {
-    const pbpCheck = await ctx.readBestVcp(config, config.split.pbpOffVcp, { timeoutMs: 900 });
+    const pbpCheck = await ctx.readBestVcp(config, config.split.pbpOffVcp, {
+      timeoutMs: 900,
+      ...(primaryAsleepOrMissing && ctx.isPeerRelayConfigured(config) ? { preferPeer: true } : {}),
+    });
     if (input.isStale()) return { pbpExited, localDdcSilent };
     if (!pbpCheck.ok) localDdcSilent = true;
     else {
@@ -83,10 +88,11 @@ async function resolvePreferPeer(
   ctx: AppContext,
   config: MonitorConfig,
   modeId: SingleModeId,
-  localDdcSilent: boolean
+  localDdcSilent: boolean,
+  primaryAsleepOrMissing: boolean
 ): Promise<boolean> {
   if (!ctx.isPeerRelayConfigured(config)) return false;
-  if (localDdcSilent || ctx.isLocalDdcSilentFast(config)) return true;
+  if (localDdcSilent || primaryAsleepOrMissing || ctx.isLocalDdcSilentFast(config)) return true;
   if (modeId !== "mac") return false;
   const probe = await ctx.readBestVcp(config, "0x60", { timeoutMs: 900 });
   const localCur = typeof probe.current === "number" ? probe.current : null;
@@ -176,6 +182,30 @@ async function verifyAsleepLocalFallback(
   return { ok: true, aborted: false };
 }
 
+async function switchSingleInputWithWake(
+  input: SinglePhase1Input,
+  opts: { preferPeer: boolean; usbBounced: boolean; needsPrimaryWake: boolean }
+) {
+  const { ctx, modeId, targetInput, startedAt, wake, dispatcher, timings } = input;
+  if (modeId === "mac") {
+    // Shield Apple Silicon DP AUX I2C bus from DDC polling while monitor switches mux & serves EDID
+    ctx.armLocalDdcQuietWindow(5500);
+  }
+  ctx.emitProgress(`mode:${modeId}`, "switching_input", startedAt);
+  const tSwitch = Date.now();
+  const inputStep = await dispatcher.runStep("0x60", targetInput, opts.usbBounced ? false : opts.preferPeer);
+  timings.inputSwitchMs = Date.now() - tSwitch;
+  if (input.isStale()) return { aborted: true as const, inputStep };
+
+  if (inputStep.ok && opts.needsPrimaryWake && opts.preferPeer) {
+    // Give monitor USB-C mux & HPD line time to switch before waking macOS DCP
+    if (!(await dispatcher.waitFor(450))) return { aborted: true as const, inputStep };
+    wake.acquire(16);
+    await ctx.ddc.run(["wake"]);
+  }
+  return { aborted: false as const, inputStep };
+}
+
 /** Executes Single-Host (`mac` or `windows`) Phase 1: wake, PBP exit, USB routing/bounce, input switch, picture presets. */
 export async function runSinglePhase1(input: SinglePhase1Input): Promise<SinglePhase1Outcome> {
   const { ctx, config, modeId, targetInput, startedAt, myGen, isStale, wake, dispatcher, timings, steps, set } = input;
@@ -191,11 +221,8 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
   const tPbpExit = Date.now();
   const displayBefore = await ctx.checkDisplay();
   if (isStale()) return aborted();
-  if (modeId === "mac" && (displayBefore.asleep || displayBefore.physicalCount === 0)) {
-    wake.acquire(14);
-    await ctx.ddc.run(["wake"]);
-    if (!(await dispatcher.waitFor(250))) return aborted();
-  }
+  const needsPrimaryWake =
+    modeId === "mac" && (displayBefore.asleep || displayBefore.physicalCount === 0 || Boolean(displayBefore.edidMissing));
 
   let notified = false;
   const notifyTransition = () => {
@@ -208,8 +235,24 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
   timings.pbpExitMs = Date.now() - tPbpExit;
   if (isStale()) return aborted();
 
-  const preferPeer = await resolvePreferPeer(ctx, config, modeId, localDdcSilent);
+  const preferPeer = await resolvePreferPeer(
+    ctx,
+    config,
+    modeId,
+    localDdcSilent,
+    displayBefore.asleep || displayBefore.physicalCount === 0 || Boolean(displayBefore.edidMissing)
+  );
   if (isStale()) return aborted();
+
+  if (needsPrimaryWake) {
+    // Hold display wake & arm Agent DP AUX quiet window BEFORE HPD switch;
+    // only send immediate user-activity wake before 0x60 if we must use local DDC (no peer relay).
+    wake.acquire(16);
+    if (!preferPeer) {
+      await ctx.ddc.run(["wake"]);
+      if (!(await dispatcher.waitFor(250))) return aborted();
+    }
+  }
 
   const { usbCodeNum, usbVcpConfigured, usbVcpSent } = await sendOptionalUsbVcp(input, preferPeer);
   if (isStale()) return aborted();
@@ -219,11 +262,9 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
   timings.usbBounceMs = Date.now() - tUsbBounce;
   if (isStale()) return aborted();
 
-  ctx.emitProgress(`mode:${modeId}`, "switching_input", startedAt);
-  const tSwitch = Date.now();
-  const inputStep = await dispatcher.runStep("0x60", targetInput, usbBounced ? false : preferPeer);
-  timings.inputSwitchMs = Date.now() - tSwitch;
-  if (isStale()) return aborted();
+  const switched = await switchSingleInputWithWake(input, { preferPeer, usbBounced, needsPrimaryWake });
+  if (switched.aborted || isStale()) return aborted();
+  const { inputStep } = switched;
 
   const verified = await verifyAsleepLocalFallback(input, displayBefore, inputStep);
   if (verified.aborted) return aborted();

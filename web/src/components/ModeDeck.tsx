@@ -103,6 +103,7 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
         onSwapLayout={() => void actions.handleSwapLayout()}
         onSwitchInput={(inp) => void actions.handleSwitchInput(inp)}
         onFixMirror={() => void actions.handleFixMirror()}
+        onRetrainDisplay={() => void actions.handleRetrainDisplay()}
       />
 
       {/* Actionable Split PBP & Windows USB/Input Diagnostic Banners */}

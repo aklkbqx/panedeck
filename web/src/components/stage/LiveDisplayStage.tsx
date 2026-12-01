@@ -18,6 +18,7 @@ export interface LiveDisplayStageProps {
   onSwapLayout?: () => void;
   onSwitchInput?: (inp: InputEntry) => void;
   onFixMirror?: () => void;
+  onRetrainDisplay?: () => void;
 }
 
 /**
@@ -33,6 +34,7 @@ export function LiveDisplayStage({
   onSwapLayout,
   onSwitchInput,
   onFixMirror,
+  onRetrainDisplay,
 }: LiveDisplayStageProps = {}) {
   const { state, busyAction, busyStartedAt, progressLabel, syncState } =
     useConsoleTelemetry();
@@ -84,7 +86,9 @@ export function LiveDisplayStage({
         progressLabel={progressLabel}
         syncState={syncState}
         ghostRisk={telemetry.ghostRisk}
+        edidMissing={telemetry.edidMissing}
         onFixMirror={onFixMirror}
+        onRetrainDisplay={onRetrainDisplay}
       />
     </div>
   );

@@ -188,8 +188,11 @@ async function readCachedPrimaryHealth(ctx: AppContext, cache: SnapshotProbeCach
 
 async function readFastDdcStatus(
   ctx: AppContext,
-  opts: { ddcArgs: string[]; stateKey: string; full: boolean; bypass: boolean; localSilentNow: boolean }
+  opts: { ddcArgs: string[]; stateKey: string; full: boolean; bypass: boolean; localSilentNow: boolean; localQuietNow: boolean }
 ): Promise<Record<string, unknown>> {
+  if (opts.localQuietNow) {
+    return { ok: false, responsive: false, skippedLocal: true, quietWindow: true };
+  }
   if (!opts.bypass && opts.localSilentNow) return { ok: false, responsive: false, skippedLocal: true };
   if (
     !opts.bypass &&
@@ -230,6 +233,14 @@ function applySelectedDisplay(
   requestedSvc: number | null,
   hasDisplayInspector: boolean
 ): DisplaySummary {
+  const edidMissing = Boolean(display.edidMissing || selectedDisp?.edidMissing);
+  if (edidMissing) {
+    return {
+      ...display,
+      edidMissing: true,
+      physicalCount: 0,
+    };
+  }
   if (!selectedDisp || (requestedSvc === null && hasDisplayInspector)) return display;
   const selW = selectedDisp.pixelWidth ?? display.pixelWidth;
   const selH = selectedDisp.pixelHeight ?? display.pixelHeight;
@@ -241,6 +252,7 @@ function applySelectedDisplay(
       : display.resolution,
     refreshHz: selectedDisp.refreshHz ?? display.refreshHz,
     asleep: selectedDisp.asleep,
+    edidMissing: false,
     pixelWidth: selW,
     pixelHeight: selH,
     mirrored: selectedDisp.mirrored,
@@ -260,7 +272,7 @@ function peerCodesFor(pbpKey: string | undefined): string[] {
 async function resolveDdcWithPeerFallback(
   ctx: AppContext,
   opts: {
-    config: MonitorConfig; ddcArgs: string[]; status: DdcStatusResponse; skippedLocal: boolean;
+    config: MonitorConfig; ddcArgs: string[]; status: DdcStatusResponse; skippedLocal: boolean; localQuietNow: boolean;
     peerHealth: PeerHealth; requestedSvc: number | null; full: boolean; forceFreshDdc: boolean;
     stateKey: string; pbpKey: string | undefined; speculativePeerValues: Record<string, VcpValueEntry> | null;
   }
@@ -269,7 +281,7 @@ async function resolveDdcWithPeerFallback(
   let attemptedLocal = !opts.skippedLocal;
   let extraDdcMs = 0;
 
-  if (!opts.peerHealth.reachable || !ctx.isLocalDdcSilentFast(opts.config)) {
+  if (!opts.localQuietNow && (!opts.peerHealth.reachable || !ctx.isLocalDdcSilentFast(opts.config))) {
     if (!opts.peerHealth.reachable) ctx.markLocalDdcAlive();
     if (opts.skippedLocal) {
       attemptedLocal = true;
@@ -332,7 +344,7 @@ async function resolveDdcWithPeerFallback(
       delete status.error;
       return { status, extraDdcMs };
     }
-    if (!attemptedLocal) {
+    if (!attemptedLocal && !opts.localQuietNow) {
       ctx.markLocalDdcAlive();
       const t0 = Date.now();
       status = (await ctx.ddc.run(opts.ddcArgs)) as unknown as DdcStatusResponse;
@@ -438,11 +450,13 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
   const requestedSvc = opts.svc ? Number.parseInt(opts.svc, 10) : null;
   const isPrimaryQuery = requestedSvc === null || requestedSvc === 0;
   const pbpKey = config.split.pbpOnVcp?.trim().toUpperCase().replace(/^0X/, "0x");
+  const localQuietNow = ctx.isLocalDdcQuiet();
   const localSilentNow = ctx.isLocalDdcSilentFast(config);
   const peerCachedWarm =
     !bypass && ctx.runtime.cachedFastDdc?.key === `peer:${opts.stateKey}` &&
     Date.now() - ctx.runtime.cachedFastDdc.at < FAST_DDC_CACHE_TTL_MS;
-  const shouldSpeculatePeer = localSilentNow && isPrimaryQuery && ctx.isPeerRelayConfigured(config) && !peerCachedWarm;
+  const shouldSpeculatePeer =
+    (localSilentNow || localQuietNow) && isPrimaryQuery && ctx.isPeerRelayConfigured(config) && !peerCachedWarm;
 
   const timed = async <T,>(fn: () => Promise<T>) => {
     const t0 = Date.now();
@@ -450,10 +464,19 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
   };
 
   const [ddcR, usbR, dispR, dispsR, peerR, primaryR, kvmR, audioR, specPeerR] = await Promise.all([
-    timed(() => readFastDdcStatus(ctx, { ddcArgs, stateKey: opts.stateKey, full: opts.full, bypass, localSilentNow })),
+    timed(() =>
+      readFastDdcStatus(ctx, {
+        ddcArgs,
+        stateKey: opts.stateKey,
+        full: opts.full,
+        bypass,
+        localSilentNow,
+        localQuietNow,
+      })
+    ),
     timed(() => readCachedUsb(ctx, config, cache, bypass)),
     timed(() => readCachedDisplay(ctx, cache, bypass)),
-    timed(() => readConnectedDisplays(ctx, { full: opts.full, bypass, skipProbe: localSilentNow })),
+    timed(() => readConnectedDisplays(ctx, { full: opts.full, bypass, skipProbe: localSilentNow || localQuietNow })),
     timed(() => readCachedPeerHealth(ctx, config, cache, bypass)),
     timed(() => readCachedPrimaryHealth(ctx, cache, bypass)),
     timed(() => config.modules.kvmProvider !== "deskflow"
@@ -467,12 +490,13 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
 
   const skippedLocal = Boolean((ddcR.value as Record<string, unknown>).skippedLocal);
   delete (ddcR.value as Record<string, unknown>).skippedLocal;
+  delete (ddcR.value as Record<string, unknown>).quietWindow;
   const selectedDisp = selectTargetDisplay(dispsR.value, requestedSvc);
   let display = applySelectedDisplay(dispR.value, selectedDisp, requestedSvc, Boolean(ctx.deps.displayInspector));
   ctx.syncDisplaySignature(display);
 
   const resolved = await resolveDdcWithPeerFallback(ctx, {
-    config, ddcArgs, status: ddcR.value as unknown as DdcStatusResponse, skippedLocal,
+    config, ddcArgs, status: ddcR.value as unknown as DdcStatusResponse, skippedLocal, localQuietNow: localQuietNow || ctx.isLocalDdcQuiet(),
     peerHealth: peerR.value, requestedSvc, full: opts.full, forceFreshDdc: opts.forceFreshDdc,
     stateKey: opts.stateKey, pbpKey, speculativePeerValues: specPeerR.value,
   });

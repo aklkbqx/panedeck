@@ -351,6 +351,18 @@ export async function postFixMirror() {
   return data as { ok: boolean; mirroredCount?: number; panelCount?: number; error?: string };
 }
 
+export async function postRetrainDisplay() {
+  const { data } = await deckFetch<{
+    ok: boolean;
+    recovered?: boolean;
+    dpmsBounced?: boolean;
+    display?: DisplaySummary;
+    durationMs?: number;
+    error?: string;
+  }>("/api/display/retrain", { method: "POST", timeoutMs: 18_000 });
+  return data;
+}
+
 export async function postKvmStart() {
   const { data, error } = await client.api.kvm.start.post();
   if (error) {
