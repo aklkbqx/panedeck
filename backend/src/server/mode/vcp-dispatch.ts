@@ -36,6 +36,7 @@ export interface ModeVcpResult {
   via: "local" | "windows-relay";
   durationMs: number;
   error?: string;
+  peerError?: string;
 }
 
 export interface ModeVcpDispatcher {
@@ -105,7 +106,13 @@ export function createModeVcpDispatcher(opts: {
         }
       );
     }
-    return { ok: res.ok, via: res.via, durationMs: res.durationMs, error: res.error };
+    return {
+      ok: res.ok,
+      via: res.via,
+      durationMs: res.durationMs,
+      error: res.error,
+      ...(res.peerError ? { peerError: res.peerError } : {}),
+    };
   };
 
   const runStep = async (vcpHex: string, val: number, preferPeer = false) => {

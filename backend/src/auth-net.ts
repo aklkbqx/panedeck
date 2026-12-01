@@ -146,9 +146,11 @@ export function summarizeDeviceLabel(userAgent: string | null): string {
 }
 
 export function getDefaultAuthDirs() {
+  const configOverride = process.env.PANEDECK_CONFIG_DIR?.trim();
+  const stateOverride = process.env.PANEDECK_STATE_DIR?.trim() || configOverride;
   return {
-    configDir: join(homedir(), ".config", "panedeck"),
-    stateDir: join(homedir(), ".local", "state", "panedeck"),
+    configDir: configOverride || join(homedir(), ".config", "panedeck"),
+    stateDir: stateOverride || join(homedir(), ".local", "state", "panedeck"),
   };
 }
 

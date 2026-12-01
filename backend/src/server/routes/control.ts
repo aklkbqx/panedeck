@@ -467,7 +467,12 @@ export function createControlRoutes(ctx: AppContext) {
             (patch.peerRelay.enabled !== prev.peerRelay.enabled ||
               (patch.peerRelay.windowsUrl ?? prev.peerRelay.windowsUrl) !==
                 prev.peerRelay.windowsUrl ||
-              Boolean(patch.peerRelay.token)));
+              Boolean(patch.peerRelay.token))) ||
+          (patch.primaryRelay !== undefined &&
+            (patch.primaryRelay.enabled !== (prev.primaryRelay?.enabled ?? false) ||
+              (patch.primaryRelay.url ?? prev.primaryRelay?.url ?? "") !==
+                (prev.primaryRelay?.url ?? "") ||
+              Boolean(patch.primaryRelay.token)));
         if (securitySensitiveChanged) {
           const authCtx = auth.authenticateRequest(request, resolvePeerIp(request, server));
           const stepErr = requireStepUp(authCtx, set);
@@ -476,7 +481,9 @@ export function createControlRoutes(ctx: AppContext) {
         const next = store.patch(patch);
         if (
           prev.peerRelay.enabled !== next.peerRelay.enabled ||
-          prev.peerRelay.windowsUrl !== next.peerRelay.windowsUrl
+          prev.peerRelay.windowsUrl !== next.peerRelay.windowsUrl ||
+          (prev.primaryRelay?.enabled ?? false) !== (next.primaryRelay?.enabled ?? false) ||
+          (prev.primaryRelay?.url ?? "") !== (next.primaryRelay?.url ?? "")
         ) {
           markLocalDdcAlive();
           invalidateDdcCache();

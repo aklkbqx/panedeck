@@ -9,6 +9,7 @@ import {
   type SplitLayout,
 } from "../../config";
 import type { UsbHubStatus } from "../../ddc";
+import { sendLanWolPacket } from "../../remote-primary";
 import type { AppContext } from "../context";
 
 async function handleKvmStart(ctx: AppContext, set: { status?: number | string }) {
@@ -384,6 +385,30 @@ async function handleWindowsWake(ctx: AppContext, set: { status?: number | strin
   return { ...res, durationMs };
 }
 
+async function handlePrimaryWake(ctx: AppContext, set: { status?: number | string }) {
+  const { store, logger } = ctx;
+  const startedAt = Date.now();
+  const cfg = store.read();
+  const primaryMac = cfg.hosts.find((h) => h.role === "primary" && h.wolMac)?.wolMac;
+  if (!primaryMac) {
+    set.status = 400;
+    return { ok: false as const, via: "none", error: "primary_wol_mac_not_configured", durationMs: 0 };
+  }
+  const res = await sendLanWolPacket(primaryMac);
+  const durationMs = Date.now() - startedAt;
+  logger.record({
+    level: res.ok ? "info" : "error",
+    category: "kvm",
+    action: "wol.wake_primary",
+    ok: res.ok,
+    durationMs,
+    message: res.ok ? "Primary Host Wake-on-LAN sent via LAN UDP" : `Primary Host Wake-on-LAN failed: ${res.error ?? "error"}`,
+    meta: { targets: res.targets, error: res.error },
+  });
+  if (!res.ok) set.status = 502;
+  return { ok: res.ok, via: res.ok ? "hub-udp" : "none", ...(res.error ? { error: res.error } : {}), durationMs };
+}
+
 export function createBridgeRoutes(ctx: AppContext) {
   const { kvm, audio, store } = ctx;
   return new Elysia({ prefix: "/api" })
@@ -402,5 +427,6 @@ export function createBridgeRoutes(ctx: AppContext) {
     .post("/audio/stop", () => handleAudioStop(ctx))
     .post("/workflow/stop-all", () => handleWorkflowStopAll(ctx))
     .post("/kvm/swap-layout", () => handleKvmSwapLayout(ctx))
-    .post("/windows/wake", ({ set }) => handleWindowsWake(ctx, set));
+    .post("/windows/wake", ({ set }) => handleWindowsWake(ctx, set))
+    .post("/primary/wake", ({ set }) => handlePrimaryWake(ctx, set));
 }

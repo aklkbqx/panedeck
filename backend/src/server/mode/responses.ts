@@ -163,6 +163,7 @@ export async function buildSingleFailureResponse(opts: {
   usbVcpConfigured: boolean;
   usbVcpSent: boolean;
   usedRelay: boolean;
+  error?: string;
   timings: Record<string, number>;
   steps: ModeStepEntry[];
   set: { status?: number | string };
@@ -186,6 +187,7 @@ export async function buildSingleFailureResponse(opts: {
   opts.ctx.emitEvent("state_changed", { reason: "mode_switch", mode: opts.modeId, ok: false });
   return {
     ok: false,
+    ...(opts.error ? { error: opts.error } : {}),
     mode: opts.modeId,
     syncing: false,
     syncId: opts.myGen,

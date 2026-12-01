@@ -151,6 +151,31 @@ async function applyPicturePresets(input: SinglePhase1Input, usbBounced: boolean
   }
 }
 
+async function verifyAsleepLocalFallback(
+  input: SinglePhase1Input,
+  displayBefore: DisplaySummary,
+  inputStep: { ok: boolean; via: "local" | "windows-relay"; peerError?: string }
+): Promise<{ ok: boolean; aborted: boolean; error?: string }> {
+  const { ctx, modeId, dispatcher, isStale } = input;
+  if (
+    !inputStep.ok ||
+    modeId !== "mac" ||
+    inputStep.via !== "local" ||
+    !inputStep.peerError ||
+    (!displayBefore.asleep && displayBefore.physicalCount > 0)
+  ) {
+    return { ok: inputStep.ok, aborted: false };
+  }
+  if (!(await dispatcher.waitFor(900))) return { ok: false, aborted: true };
+  const [displayAfter, usbAfter] = await Promise.all([ctx.checkDisplay(), ctx.checkUsb()]);
+  if (isStale()) return { ok: false, aborted: true };
+  const stillAsleep = displayAfter.asleep || displayAfter.physicalCount === 0;
+  if (stillAsleep && !usbAfter.hubAttachedToMac) {
+    return { ok: false, aborted: false, error: "peer_relay_unreachable_while_asleep" };
+  }
+  return { ok: true, aborted: false };
+}
+
 /** Executes Single-Host (`mac` or `windows`) Phase 1: wake, PBP exit, USB routing/bounce, input switch, picture presets. */
 export async function runSinglePhase1(input: SinglePhase1Input): Promise<SinglePhase1Outcome> {
   const { ctx, config, modeId, targetInput, startedAt, myGen, isStale, wake, dispatcher, timings, steps, set } = input;
@@ -200,7 +225,12 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
   timings.inputSwitchMs = Date.now() - tSwitch;
   if (isStale()) return aborted();
 
-  if (inputStep.ok) {
+  const verified = await verifyAsleepLocalFallback(input, displayBefore, inputStep);
+  if (verified.aborted) return aborted();
+  const switchVerifiedOk = verified.ok;
+  const failureError = verified.error;
+
+  if (switchVerifiedOk) {
     ctx.runtime.lastConfirmedMode = modeId;
     notifyTransition();
     await applyPicturePresets(input, usbBounced);
@@ -211,27 +241,33 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
   timings.phase1DisplayMs = phase1DisplayMs;
 
   ctx.logger.record({
-    level: inputStep.ok ? "info" : "error",
+    level: switchVerifiedOk ? "info" : "error",
     category: "mode",
     action: "mode.switch",
-    ok: inputStep.ok,
+    ok: switchVerifiedOk,
     durationMs: phase1DisplayMs,
-    message: inputStep.ok
+    message: switchVerifiedOk
       ? `Display switched to ${modeId} (${toHexByte(targetInput)}, Phase 1)`
-      : `Failed switching display to ${modeId}`,
+      : failureError === "peer_relay_unreachable_while_asleep"
+        ? "Cannot pull display back to Primary Host: Peer Relay unreachable while primary display is asleep"
+        : `Failed switching display to ${modeId}`,
     meta: {
       phase: 1, mode: modeId, inputHex: toHexByte(targetInput), phase1DisplayMs,
-      pbpExited, usbBounced, usbVcpConfigured, usbVcpSent, usedRelay: dispatcher.usedRelay(), timings, steps,
+      pbpExited, usbBounced, usbVcpConfigured, usbVcpSent, usedRelay: dispatcher.usedRelay(),
+      ...(failureError ? { error: failureError, peerError: inputStep.peerError } : {}),
+      timings, steps,
     },
   });
 
-  if (!inputStep.ok) {
+  if (!switchVerifiedOk) {
     return {
       status: "failed",
       response: await buildSingleFailureResponse({
         ctx, config, modeId, targetInput, myGen, phase1DisplayMs,
         pbpExited, usbBounced, usbVcpConfigured, usbVcpSent,
-        usedRelay: dispatcher.usedRelay(), timings, steps, set,
+        usedRelay: dispatcher.usedRelay(),
+        error: failureError,
+        timings, steps, set,
       }),
     };
   }

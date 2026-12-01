@@ -20,6 +20,51 @@ export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
 
   return (
     <div className="flex flex-col gap-5">
+      <SettingSection title={t("settingsDlg.primaryRelaySection")} accent="neutral">
+        <SettingToggleRow
+          title={t("settingsDlg.primaryRelayEnableTitle")}
+          description={t("settingsDlg.primaryRelayEnableDesc")}
+          checked={form.primaryRelayEnabled}
+          onCheckedChange={form.setPrimaryRelayEnabled}
+          tone="signal"
+        />
+        <AnimatePresence initial={false}>
+          {form.primaryRelayEnabled && (
+            <motion.div
+              key="primary-relay-fields"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={COLLAPSE_TRANSITION}
+              className="overflow-hidden"
+            >
+              <div className="grid grid-cols-1 gap-3 pt-2 pb-1 sm:grid-cols-2">
+                <FieldInput
+                  label="Primary Node URL"
+                  type="url"
+                  mono
+                  value={form.primaryRelayUrl}
+                  onChange={(e) => form.setPrimaryRelayUrl(e.target.value)}
+                  placeholder="http://primary-host.local:3850"
+                />
+                <FieldInput
+                  label="Primary Node Token"
+                  type="password"
+                  mono
+                  value={form.primaryRelayToken}
+                  onChange={(e) => form.setPrimaryRelayToken(e.target.value)}
+                  placeholder={
+                    config.primaryRelay?.hasToken
+                      ? t("settingsDlg.tokenSavedPlaceholder")
+                      : t("settingsDlg.tokenOptionalPlaceholder")
+                  }
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </SettingSection>
+
       <SettingSection title={t("settingsDlg.peerRelaySection")} accent="neutral">
         <SettingToggleRow
           title={t("settingsDlg.peerRelayEnableTitle")}

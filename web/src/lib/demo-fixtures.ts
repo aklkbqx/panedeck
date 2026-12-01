@@ -276,6 +276,7 @@ export function createInitialDemoConfig(outputDevice: string): PublicMonitorConf
       windowsTaskName: "PaneDeck-Audio-Sender",
     },
     peerRelay: { enabled: false, windowsUrl: "", hasToken: false },
+    primaryRelay: { enabled: false, url: "", hasToken: false },
     inputs: DEMO_INPUTS.map((i) => ({ ...i })),
     usbControls: [],
     presets: DEMO_PRESETS.map((p) => ({ ...p, actions: p.actions.map((a) => ({ ...a })) })),

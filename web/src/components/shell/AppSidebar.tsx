@@ -9,7 +9,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useI18n } from "../../i18n";
 import { EASE_OUT, SPRING_TACTILE } from "../../lib/motion";
-import { useConsoleAuth, useConsoleNav, type ConsoleView } from "../../state";
+import { useConsoleAuth, useConsoleNav, useConsoleTelemetry, type ConsoleView } from "../../state";
 import { PaneDeckLogo } from "../PaneDeckLogo";
 import { ActionButton } from "../ui/Button";
 import { SelectField } from "../ui/SelectField";
@@ -46,6 +46,10 @@ export function AppSidebar({
   const { t, locale, toggleLocale } = useI18n();
   const { activeView, setActiveView, setSetupOpen, theme, toggleTheme } = useConsoleNav();
   const { passkeysEnrolled } = useConsoleAuth();
+  const { state } = useConsoleTelemetry();
+  const isHubMode = state?.runtimeMode === "hub";
+  const primaryOnline = Boolean(state?.primaryHealth?.reachable);
+  const peerOnline = Boolean(state?.peerHealth?.reachable);
 
   const selectedDisplayValue = String(
     meta.activeServiceIndex ?? meta.displays[0]?.serviceIndex ?? meta.displays[0]?.index ?? 0
@@ -202,6 +206,23 @@ export function AppSidebar({
                 <span>{meta.realtimeBadge}</span>
               </StatusChip>
             </HintTooltip>
+          </div>
+        )}
+
+        {isHubMode && !collapsed && (
+          <div className="flex items-center justify-between gap-1.5 rounded-[7px] border border-line/70 bg-well/55 px-2 py-1 font-mono text-[10.5px]">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-ink-3">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${primaryOnline ? "bg-lock" : "bg-signal"}`}
+              />
+              <span className="truncate">{state?.config.modes.mac.label || "Primary"}</span>
+            </span>
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-ink-3">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${peerOnline ? "bg-lock" : "bg-ink-4/50"}`}
+              />
+              <span className="truncate">{state?.config.modes.windows.label || "Peer"}</span>
+            </span>
           </div>
         )}
 

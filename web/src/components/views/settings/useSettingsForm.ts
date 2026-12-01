@@ -72,6 +72,9 @@ export function useSettingsForm({
   const [peerEnabled, setPeerEnabled] = useState(false);
   const [peerUrl, setPeerUrl] = useState("");
   const [peerToken, setPeerToken] = useState("");
+  const [primaryRelayEnabled, setPrimaryRelayEnabled] = useState(false);
+  const [primaryRelayUrl, setPrimaryRelayUrl] = useState("");
+  const [primaryRelayToken, setPrimaryRelayToken] = useState("");
   const [modPbp, setModPbp] = useState(true);
   const [modKvm, setModKvm] = useState(true);
   const [kvmProvider, setKvmProvider] = useState<KvmProvider>("deskflow");
@@ -121,6 +124,9 @@ export function useSettingsForm({
     setPeerEnabled(Boolean(config.peerRelay.enabled));
     setPeerUrl(config.peerRelay.windowsUrl || "");
     setPeerToken("");
+    setPrimaryRelayEnabled(Boolean(config.primaryRelay?.enabled));
+    setPrimaryRelayUrl(config.primaryRelay?.url || "");
+    setPrimaryRelayToken("");
     setModPbp(config.modules?.pbp ?? true);
     setModKvm(config.modules?.kvm ?? true);
     setKvmProvider(config.modules?.kvmProvider ?? "deskflow");
@@ -218,7 +224,9 @@ export function useSettingsForm({
       splitLayout, autoWatchPbp, autoManageDeskflow, autoStartDeskflowOnSplit, swapCmdCtrl,
       autoManageAudio, audioOnWindowsMode, restoreMonitorAudioOnOff,
       pbpOnVcp, pbpOnValue, pbpOffVcp, pbpOffValue, pbpSwapVcp, pbpSwapValue,
-      peerEnabled, peerUrl, peerToken, modPbp, modKvm, kvmProvider, modAudio, audioProvider,
+      peerEnabled, peerUrl, peerToken,
+      primaryRelayEnabled, primaryRelayUrl, primaryRelayToken,
+      modPbp, modKvm, kvmProvider, modAudio, audioProvider,
     });
     const res = await putConfig(payload);
     setSaving(false);
@@ -242,6 +250,7 @@ export function useSettingsForm({
     pbpOnVcp, setPbpOnVcp, pbpOnValue, setPbpOnValue, pbpOffVcp, setPbpOffVcp, pbpOffValue, setPbpOffValue,
     pbpSwapVcp, setPbpSwapVcp, pbpSwapValue, setPbpSwapValue,
     peerEnabled, setPeerEnabled, peerUrl, setPeerUrl, peerToken, setPeerToken,
+    primaryRelayEnabled, setPrimaryRelayEnabled, primaryRelayUrl, setPrimaryRelayUrl, primaryRelayToken, setPrimaryRelayToken,
     modPbp, setModPbp, modKvm, setModKvm, kvmProvider, setKvmProvider,
     modAudio, setModAudio, audioProvider, setAudioProvider,
     usbDevices, usbDevicesLoading, selectedVidPid, setSelectedVidPid, usbLearning,

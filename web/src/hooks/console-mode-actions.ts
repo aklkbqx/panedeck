@@ -168,8 +168,10 @@ export async function runActivateMode(cs: ConsoleActionDeps, modeId: "mac" | "sp
     notifyModeSwitchResult(cs, modeId, res, toastId);
     scheduleQuietRefresh(650);
   } else {
-    toast.error(t("appToast.modeFailed", { error: res.error ?? "display_unresponsive" }), {
-      id: toastId,
-    });
+    const errMsg =
+      res.error === "peer_relay_unreachable_while_asleep"
+        ? t("appToast.peerRelayUnreachableWhileAsleep")
+        : t("appToast.modeFailed", { error: res.error ?? "display_unresponsive" });
+    toast.error(errMsg, { id: toastId, duration: 6000 });
   }
 }

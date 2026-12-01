@@ -34,6 +34,9 @@ export interface SettingsDraftValues {
   peerEnabled: boolean;
   peerUrl: string;
   peerToken: string;
+  primaryRelayEnabled: boolean;
+  primaryRelayUrl: string;
+  primaryRelayToken: string;
   modPbp: boolean;
   modKvm: boolean;
   kvmProvider: KvmProvider;
@@ -106,6 +109,11 @@ export function buildSettingsPutPayload(config: PublicMonitorConfig, d: Settings
       enabled: d.peerEnabled,
       windowsUrl: d.peerUrl.trim(),
       ...(d.peerToken.trim() ? { token: d.peerToken.trim() } : {}),
+    },
+    primaryRelay: {
+      enabled: d.primaryRelayEnabled,
+      url: d.primaryRelayUrl.trim(),
+      ...(d.primaryRelayToken.trim() ? { token: d.primaryRelayToken.trim() } : {}),
     },
   };
 }

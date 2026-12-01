@@ -32,9 +32,11 @@ interface SnapshotProbeCache {
   usb: { key: string; value: UsbHubStatus; at: number } | null;
   display: { value: DisplaySummary; at: number } | null;
   peerHealth: { key: string; value: PeerHealth; at: number } | null;
+  primaryHealth: { value: PeerHealth; at: number } | null;
   inflightUsb: { key: string; promise: Promise<UsbHubStatus> } | null;
   inflightDisplay: Promise<DisplaySummary> | null;
   inflightPeerHealth: { key: string; promise: Promise<PeerHealth> } | null;
+  inflightPrimaryHealth: Promise<PeerHealth> | null;
 }
 
 const probeCaches = new WeakMap<AppContext["runtime"], SnapshotProbeCache>();
@@ -44,8 +46,8 @@ function getProbeCache(runtime: AppContext["runtime"]): SnapshotProbeCache {
   if (!cache) {
     cache = {
       lastDisplaysRef: null, lastFastDdcRef: null, lastTransitionGen: runtime.transitionGen,
-      usb: null, display: null, peerHealth: null,
-      inflightUsb: null, inflightDisplay: null, inflightPeerHealth: null,
+      usb: null, display: null, peerHealth: null, primaryHealth: null,
+      inflightUsb: null, inflightDisplay: null, inflightPeerHealth: null, inflightPrimaryHealth: null,
     };
     probeCaches.set(runtime, cache);
   }
@@ -59,6 +61,7 @@ export function invalidateStateProbeCaches(runtime: AppContext["runtime"]): void
   cache.usb = null;
   cache.display = null;
   cache.peerHealth = null;
+  cache.primaryHealth = null;
   cache.lastDisplaysRef = null;
   cache.lastFastDdcRef = null;
   cache.lastTransitionGen = runtime.transitionGen;
@@ -163,6 +166,23 @@ async function readCachedPeerHealth(ctx: AppContext, config: MonitorConfig, cach
     return value;
   } finally {
     if (cache.inflightPeerHealth?.promise === promise) cache.inflightPeerHealth = null;
+  }
+}
+
+async function readCachedPrimaryHealth(ctx: AppContext, cache: SnapshotProbeCache, bypass: boolean): Promise<PeerHealth> {
+  if (ctx.runtimeMode !== "hub") return { configured: false, reachable: false };
+  if (!bypass && cache.primaryHealth && Date.now() - cache.primaryHealth.at < PEER_HEALTH_CACHE_TTL_MS) {
+    return cache.primaryHealth.value;
+  }
+  if (!bypass && cache.inflightPrimaryHealth) return cache.inflightPrimaryHealth;
+  const promise = ctx.checkPrimaryHealth();
+  cache.inflightPrimaryHealth = promise;
+  try {
+    const value = await promise;
+    cache.primaryHealth = { value, at: Date.now() };
+    return value;
+  } finally {
+    if (cache.inflightPrimaryHealth === promise) cache.inflightPrimaryHealth = null;
   }
 }
 
@@ -429,12 +449,13 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
     return { value: await fn(), ms: Date.now() - t0 };
   };
 
-  const [ddcR, usbR, dispR, dispsR, peerR, kvmR, audioR, specPeerR] = await Promise.all([
+  const [ddcR, usbR, dispR, dispsR, peerR, primaryR, kvmR, audioR, specPeerR] = await Promise.all([
     timed(() => readFastDdcStatus(ctx, { ddcArgs, stateKey: opts.stateKey, full: opts.full, bypass, localSilentNow })),
     timed(() => readCachedUsb(ctx, config, cache, bypass)),
     timed(() => readCachedDisplay(ctx, cache, bypass)),
     timed(() => readConnectedDisplays(ctx, { full: opts.full, bypass, skipProbe: localSilentNow })),
     timed(() => readCachedPeerHealth(ctx, config, cache, bypass)),
+    timed(() => readCachedPrimaryHealth(ctx, cache, bypass)),
     timed(() => config.modules.kvmProvider !== "deskflow"
       ? ctx.kvm.getStatus(config.split, config.modules.kvmProvider)
       : ctx.kvm.getStatus(config.split)),
@@ -483,8 +504,10 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
 
   return {
     ok: true as const, timestamp: new Date().toISOString(), host: hostLabel(),
+    runtimeMode: ctx.runtimeMode,
     urls: { publicHost: config.publicHost, ...getNetworkUrls(ctx.port) },
     activeMode, syncState: ctx.runtime.activeSyncState, matchedProfile, peerHealth: peerR.value,
+    ...(ctx.runtimeMode === "hub" ? { primaryHealth: primaryR.value } : {}),
     display, displays, selectedServiceIndex: resolvedServiceIndex, usbHub: usbR.value,
     kvm: { ...kvmR.value, provider: kvmR.value.provider ?? config.modules.kvmProvider },
     audio: { ...audioR.value, provider: audioR.value.provider ?? config.modules.audioProvider },

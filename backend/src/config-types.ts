@@ -7,6 +7,21 @@ export const DATA_DIR = join(BACKEND_ROOT, "data");
 export const DEFAULT_CONFIG_PATH = join(DATA_DIR, "config.default.json");
 export const LEGACY_USER_CONFIG_PATH = join(DATA_DIR, "config.json");
 
+export function resolveUserConfigDir(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir()
+): string {
+  const dirOverride = env.PANEDECK_CONFIG_DIR?.trim();
+  if (dirOverride) return dirOverride;
+  if (platform === "win32") {
+    const appData = env.APPDATA?.trim() || join(home, "AppData", "Roaming");
+    return join(appData, "PaneDeck");
+  }
+  const xdgConfig = env.XDG_CONFIG_HOME?.trim() || join(home, ".config");
+  return join(xdgConfig, "panedeck");
+}
+
 export function resolveUserConfigPath(
   env: Record<string, string | undefined> = process.env,
   platform: NodeJS.Platform = process.platform,
@@ -14,12 +29,7 @@ export function resolveUserConfigPath(
 ): string {
   const override = env.PANEDECK_CONFIG_PATH?.trim();
   if (override) return override;
-  if (platform === "win32") {
-    const appData = env.APPDATA?.trim() || join(home, "AppData", "Roaming");
-    return join(appData, "PaneDeck", "config.json");
-  }
-  const xdgConfig = env.XDG_CONFIG_HOME?.trim() || join(home, ".config");
-  return join(xdgConfig, "panedeck", "config.json");
+  return join(resolveUserConfigDir(env, platform, home), "config.json");
 }
 
 export const USER_CONFIG_PATH = resolveUserConfigPath();
@@ -165,6 +175,12 @@ export interface PeerRelayConfig {
   token?: string;
 }
 
+export interface PrimaryRelayConfig {
+  enabled: boolean;
+  url: string;
+  token?: string;
+}
+
 export interface AuthAccessConfig {
   autoUnlockLocalhost: boolean;
   autoUnlockLan: boolean;
@@ -204,6 +220,7 @@ export interface MonitorConfig {
   split: SplitModeConfig;
   audio: AudioShareConfig;
   peerRelay: PeerRelayConfig;
+  primaryRelay?: PrimaryRelayConfig;
   displays: DisplayConfig[];
   hosts: HostNode[];
   scenes: WorkspaceScene[];
@@ -218,6 +235,13 @@ export interface RedactedPeerRelayConfig {
   hasToken: boolean;
 }
 
-export type PublicMonitorConfig = Omit<MonitorConfig, "peerRelay"> & {
+export interface RedactedPrimaryRelayConfig {
+  enabled: boolean;
+  url: string;
+  hasToken: boolean;
+}
+
+export type PublicMonitorConfig = Omit<MonitorConfig, "peerRelay" | "primaryRelay"> & {
   peerRelay: RedactedPeerRelayConfig;
+  primaryRelay: RedactedPrimaryRelayConfig;
 };

@@ -81,6 +81,8 @@ const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi;
 export function getDefaultSystemLogPath(): string {
   const fromEnv = process.env.PANEDECK_LOG_PATH?.trim();
   if (fromEnv) return fromEnv;
+  const stateDir = process.env.PANEDECK_STATE_DIR?.trim() || process.env.PANEDECK_CONFIG_DIR?.trim();
+  if (stateDir) return join(stateDir, "events.jsonl");
   return join(homedir(), ".local", "state", "panedeck", "events.jsonl");
 }
 

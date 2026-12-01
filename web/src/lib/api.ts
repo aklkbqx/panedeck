@@ -111,6 +111,7 @@ export interface MonitorStatePayload {
   ok: true;
   timestamp: string;
   host: string;
+  runtimeMode?: "local" | "hub";
   urls: {
     publicHost: string;
     lan: string[];
@@ -120,6 +121,7 @@ export interface MonitorStatePayload {
   syncState?: ModeSyncState;
   matchedProfile?: ProfileMatchResult;
   peerHealth: PeerHealth;
+  primaryHealth?: PeerHealth;
   display: DisplaySummary;
   displays?: ConnectedDisplay[];
   selectedServiceIndex?: number | null;

@@ -12,6 +12,7 @@ import {
   type ModulesConfig,
   type MonitorConfig,
   type PeerRelayConfig,
+  type PrimaryRelayConfig,
   type PublicMonitorConfig,
   type SplitModeConfig,
   type UsbHubBinding,
@@ -40,12 +41,18 @@ export * from "./config-types";
 export * from "./config-sanitize";
 
 export function redactConfig(cfg: MonitorConfig): PublicMonitorConfig {
+  const primary = cfg.primaryRelay ?? { enabled: false, url: "", token: "" };
   return {
     ...cfg,
     peerRelay: {
       enabled: cfg.peerRelay.enabled,
       windowsUrl: cfg.peerRelay.windowsUrl,
       hasToken: Boolean(cfg.peerRelay.token && cfg.peerRelay.token.trim().length > 0),
+    },
+    primaryRelay: {
+      enabled: Boolean(primary.enabled),
+      url: primary.url ?? "",
+      hasToken: Boolean(primary.token && primary.token.trim().length > 0),
     },
   };
 }
@@ -188,6 +195,11 @@ export function migrateConfigV1ToV2(
   const split: SplitModeConfig = { ...base.split, ...(raw.split ?? {}) };
   const audio: AudioShareConfig = { ...base.audio, ...(raw.audio ?? {}) };
   const peerRelay: PeerRelayConfig = { ...base.peerRelay, ...(raw.peerRelay ?? {}) };
+  const primaryRelay: PrimaryRelayConfig = {
+    enabled: Boolean(raw.primaryRelay?.enabled ?? base.primaryRelay?.enabled ?? false),
+    url: raw.primaryRelay?.url ?? base.primaryRelay?.url ?? "",
+    token: raw.primaryRelay?.token ?? base.primaryRelay?.token ?? "",
+  };
   const modules = inferModules(raw, split, audio, peerRelay, base.modules);
   const usbHubBinding = sanitizeUsbHubBinding(raw.usbHubBinding, base.usbHubBinding);
 
@@ -211,6 +223,7 @@ export function migrateConfigV1ToV2(
     split,
     audio,
     peerRelay,
+    primaryRelay,
     displays: sanitizeDisplays(raw.displays, synthesizeDisplaysFromLegacy({ monitorName, profileId })),
     hosts: sanitizeHosts(raw.hosts, synthesizeHostsFromLegacy({ mac: modes.mac, windows: modes.windows, peerRelay, usbHubBinding })),
     scenes: sanitizeScenes(raw.scenes, synthesizeScenesFromLegacy({ mac: modes.mac, windows: modes.windows, split })),
@@ -228,6 +241,7 @@ export function readDefaultConfig(): MonitorConfig {
   const split = { ...defaultSplitConfig(), ...(raw.split ?? {}) };
   const audio = { ...defaultAudioConfig(), ...(raw.audio ?? {}) };
   const peerRelay = raw.peerRelay ?? { enabled: false, windowsUrl: "", token: "" };
+  const primaryRelay: PrimaryRelayConfig = raw.primaryRelay ?? { enabled: false, url: "", token: "" };
   const usbHubBinding = sanitizeUsbHubBinding(raw.usbHubBinding, { vidPid: "" });
   return {
     schemaVersion: 2,
@@ -246,6 +260,7 @@ export function readDefaultConfig(): MonitorConfig {
     split,
     audio,
     peerRelay,
+    primaryRelay,
     displays: sanitizeDisplays(raw.displays, synthesizeDisplaysFromLegacy({ monitorName, profileId })),
     hosts: sanitizeHosts(raw.hosts, synthesizeHostsFromLegacy({ mac: modes.mac, windows: modes.windows, peerRelay, usbHubBinding })),
     scenes: sanitizeScenes(raw.scenes, synthesizeScenesFromLegacy({ mac: modes.mac, windows: modes.windows, split })),
@@ -280,6 +295,24 @@ function resolvePatchedPeerRelay(body: Partial<MonitorConfig>, cur: PeerRelayCon
     enabled: Boolean(body.peerRelay.enabled),
     windowsUrl: safeUrl,
     token: incomingToken && incomingToken.length > 0 ? incomingToken : cur.token ?? "",
+  };
+}
+
+function resolvePatchedPrimaryRelay(
+  body: Partial<MonitorConfig>,
+  cur?: PrimaryRelayConfig
+): PrimaryRelayConfig {
+  const base: PrimaryRelayConfig = cur ?? { enabled: false, url: "", token: "" };
+  if (!body.primaryRelay || typeof body.primaryRelay !== "object") return base;
+  const candidateUrl =
+    typeof body.primaryRelay.url === "string" ? body.primaryRelay.url.trim().slice(0, 128) : base.url;
+  const safeUrl = candidateUrl === "" ? "" : normalizeAllowedPeerUrl(candidateUrl) ?? base.url;
+  const incomingToken =
+    typeof body.primaryRelay.token === "string" ? body.primaryRelay.token.trim().slice(0, 128) : undefined;
+  return {
+    enabled: Boolean(body.primaryRelay.enabled),
+    url: safeUrl,
+    token: incomingToken && incomingToken.length > 0 ? incomingToken : base.token ?? "",
   };
 }
 
@@ -325,6 +358,7 @@ function syncHostsAndModes(
 
 function patchMonitorConfig(cur: MonitorConfig, body: Partial<MonitorConfig>): MonitorConfig {
   const nextPeer = resolvePatchedPeerRelay(body, cur.peerRelay);
+  const nextPrimary = resolvePatchedPrimaryRelay(body, cur.primaryRelay);
   const nextSplit = sanitizeSplit(body.split, cur.split);
   const nextAudio = sanitizeAudio(body.audio, cur.audio);
   const nextModules = sanitizeModules(
@@ -364,6 +398,7 @@ function patchMonitorConfig(cur: MonitorConfig, body: Partial<MonitorConfig>): M
     split: nextSplit,
     audio: nextAudio,
     peerRelay: nextPeer,
+    primaryRelay: nextPrimary,
     displays: nextDisplays,
     hosts: nextHosts,
     scenes: nextScenes,

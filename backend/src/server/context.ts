@@ -30,6 +30,7 @@ import {
   type DdcStatusResponse,
   type DiscoveredPeer,
   type DisplaySummary,
+  type PeerHealth,
   type UsbHubStatus,
   type VcpValueEntry,
 } from "../ddc";
@@ -110,6 +111,8 @@ export interface AppDeps {
   onModeTransitionEnd?: (mode: "mac" | "split" | "windows", ok: boolean) => void;
   onAppReady?: (hooks: { emitStateChanged: (reason: string) => void; shutdownRealtime: () => void }) => void;
   webDistDir?: string;
+  runtimeMode?: "local" | "hub";
+  primaryHealthInspector?: () => Promise<PeerHealth>;
 }
 
 export type ActiveMode = "mac" | "split" | "windows" | null;
@@ -681,6 +684,10 @@ export function createAppContext(deps: AppDeps = {}) {
 
   return {
     deps,
+    runtimeMode: deps.runtimeMode ?? "local",
+    checkPrimaryHealth:
+      deps.primaryHealthInspector ??
+      (async (): Promise<PeerHealth> => ({ configured: false, reachable: false })),
     fetchImpl,
     platform,
     ddc,
