@@ -136,7 +136,8 @@ async function completePasskeyRegistration(
     audit.record({ kind: "passkey_register", ok: false, clientIp, detail: "expired_challenge" });
     return { ok: false, error: "expired_or_invalid_challenge" };
   }
-  if (pending.sid && sid && pending.sid !== sid) {
+  if (pending.sid && pending.sid !== sid) {
+    audit.record({ kind: "passkey_register", ok: false, clientIp, detail: "session_mismatch" });
     return { ok: false, error: "session_mismatch" };
   }
   try {

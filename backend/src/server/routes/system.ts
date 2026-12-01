@@ -49,12 +49,20 @@ function handleLogsQuery(ctx: AppContext, query: Record<string, string | undefin
   };
 }
 
-function handleSseEvents(ctx: AppContext, request: Request, set: { status?: number | string }) {
-  const { realtimeHub, sseEncoder } = ctx;
+function handleSseEvents(
+  ctx: AppContext,
+  request: Request,
+  server: Parameters<AppContext["resolvePeerIp"]>[1],
+  set: { status?: number | string }
+) {
+  const { auth, realtimeHub, resolvePeerIp, sseEncoder } = ctx;
   if (realtimeHub.sseClients.size >= MAX_SSE_CLIENTS) {
     set.status = 429;
     return { ok: false, error: "too_many_sse_clients" };
   }
+  const authCtx = auth.enabled
+    ? auth.authenticateRequest(request, resolvePeerIp(request, server))
+    : null;
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   const cleanup = () => {
@@ -63,14 +71,21 @@ function handleSseEvents(ctx: AppContext, request: Request, set: { status?: numb
       heartbeat = null;
     }
     if (controllerRef) {
-      realtimeHub.removeSseClient(controllerRef);
+      const ref = controllerRef;
       controllerRef = null;
+      realtimeHub.removeSseClient(ref);
     }
   };
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       controllerRef = controller;
-      if (!realtimeHub.addSseClient(controller)) {
+      if (
+        !realtimeHub.addSseClient(controller, {
+          sid: authCtx?.session?.sid,
+          viaBearer: authCtx?.viaBearer,
+          onClose: cleanup,
+        })
+      ) {
         cleanup();
         controller.close();
         return;
@@ -238,7 +253,7 @@ export function createSystemRoutes(ctx: AppContext) {
       return { ok: true as const, stats: logger.stats() };
     })
     .get("/health", () => ({ ok: true, service: "panedeck", version: APP_VERSION, time: new Date().toISOString() }))
-    .get("/events", ({ request, set }) => handleSseEvents(ctx, request, set))
+    .get("/events", ({ request, set, server }) => handleSseEvents(ctx, request, server, set))
     .get("/profiles", async () => {
       const [display, statusRaw] = await Promise.all([checkDisplay(), ddc.run(["status"])]);
       const status = statusRaw as unknown as DdcStatusResponse;

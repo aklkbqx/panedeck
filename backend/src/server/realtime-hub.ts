@@ -1,5 +1,6 @@
 export const MAX_WS_CLIENTS = 32;
 export const MAX_SSE_CLIENTS = 32;
+export const WS_CLOSE_SESSION_REVOKED = 4401;
 
 export interface WsSocketLike {
   send(data: string): unknown;
@@ -9,9 +10,19 @@ export interface WsSocketLike {
 export interface WsClientMeta {
   socket: WsSocketLike;
   serviceIndex: number | null;
+  sid?: string;
   sidPrefix?: string;
+  viaBearer?: boolean;
   connectedAt: number;
   lastPongAt: number;
+}
+
+export interface SseClientMeta {
+  controller: ReadableStreamDefaultController<Uint8Array>;
+  sid?: string;
+  viaBearer?: boolean;
+  connectedAt: number;
+  onClose?: () => void;
 }
 
 export interface RealtimeEventEnvelope {
@@ -22,19 +33,29 @@ export interface RealtimeEventEnvelope {
 }
 
 export interface RealtimeHub {
-  readonly sseClients: Set<ReadableStreamDefaultController<Uint8Array>>;
+  readonly sseClients: Map<ReadableStreamDefaultController<Uint8Array>, SseClientMeta>;
   readonly wsClients: Map<WsSocketLike, WsClientMeta>;
-  addWsClient(socket: WsSocketLike, opts?: { serviceIndex?: number | null; sidPrefix?: string }): boolean;
+  addWsClient(
+    socket: WsSocketLike,
+    opts?: { serviceIndex?: number | null; sid?: string; sidPrefix?: string; viaBearer?: boolean }
+  ): boolean;
   removeWsClient(socket: WsSocketLike): void;
   setWsServiceIndex(socket: WsSocketLike, serviceIndex: number | null): void;
   touchWsPong(socket: WsSocketLike): void;
   pruneStaleWs(maxIdleMs?: number): number;
-  addSseClient(ctrl: ReadableStreamDefaultController<Uint8Array>): boolean;
+  addSseClient(
+    ctrl: ReadableStreamDefaultController<Uint8Array>,
+    opts?: { sid?: string; viaBearer?: boolean; onClose?: () => void }
+  ): boolean;
   removeSseClient(ctrl: ReadableStreamDefaultController<Uint8Array>): void;
   totalClients(): number;
   activeServiceIndices(): Array<number | null>;
   sendToSocket(socket: WsSocketLike, type: string, payload: Record<string, unknown>): void;
   emit(eventType: string, payload: Record<string, unknown>, opts?: { serviceIndex?: number | null }): void;
+  closeBySid(sid: string, reason?: string): number;
+  closeExceptSid(keepSid: string, reason?: string): number;
+  closeAllSessions(reason?: string): number;
+  closeBearerClients(reason?: string): number;
   closeAll(code?: number, reason?: string): void;
 }
 
@@ -46,12 +67,48 @@ export function createRealtimeHub(opts?: {
   const maxWs = opts?.maxWsClients ?? MAX_WS_CLIENTS;
   const maxSse = opts?.maxSseClients ?? MAX_SSE_CLIENTS;
   const sseEncoder = new TextEncoder();
-  const sseClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const sseClients = new Map<ReadableStreamDefaultController<Uint8Array>, SseClientMeta>();
   const wsClients = new Map<WsSocketLike, WsClientMeta>();
   let seq = 0;
 
   const notifyCount = () => {
     opts?.onClientCountChange?.(wsClients.size + sseClients.size);
+  };
+
+  const closeMatchingClients = (
+    wsPredicate: (meta: WsClientMeta) => boolean,
+    ssePredicate: (meta: SseClientMeta) => boolean,
+    code: number,
+    reason: string
+  ): number => {
+    let closed = 0;
+    for (const [sock, meta] of [...wsClients.entries()]) {
+      if (!wsPredicate(meta)) continue;
+      wsClients.delete(sock);
+      closed++;
+      try {
+        sock.close(code, reason);
+      } catch {
+        // ignore already-closed socket
+      }
+    }
+    for (const [ctrl, meta] of [...sseClients.entries()]) {
+      if (!ssePredicate(meta)) continue;
+      sseClients.delete(ctrl);
+      closed++;
+      try {
+        ctrl.close();
+      } catch {
+        // ignore already-closed stream
+      }
+      try {
+        meta.onClose?.();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    if (closed > 0) notifyCount();
+    return closed;
   };
 
   const buildEnvelope = (type: string, payload: Record<string, unknown>): RealtimeEventEnvelope => ({
@@ -93,11 +150,16 @@ export function createRealtimeHub(opts?: {
       const sseFrame = sseEncoder.encode(
         `event: ${eventType}\ndata: ${JSON.stringify({ ...payload, timestamp: envelope.ts })}\n\n`
       );
-      for (const ctrl of sseClients) {
+      for (const [ctrl, meta] of sseClients) {
         try {
           ctrl.enqueue(sseFrame);
         } catch {
           sseClients.delete(ctrl);
+          try {
+            meta.onClose?.();
+          } catch {
+            // ignore
+          }
           notifyCount();
         }
       }
@@ -110,10 +172,13 @@ export function createRealtimeHub(opts?: {
     addWsClient(socket, addOpts) {
       if (wsClients.size >= maxWs) return false;
       const now = Date.now();
+      const sid = addOpts?.sid;
       wsClients.set(socket, {
         socket,
         serviceIndex: addOpts?.serviceIndex ?? null,
-        sidPrefix: addOpts?.sidPrefix,
+        sid,
+        sidPrefix: addOpts?.sidPrefix ?? (sid ? sid.slice(0, 8) : undefined),
+        viaBearer: Boolean(addOpts?.viaBearer),
         connectedAt: now,
         lastPongAt: now,
       });
@@ -148,9 +213,15 @@ export function createRealtimeHub(opts?: {
       if (pruned > 0) notifyCount();
       return pruned;
     },
-    addSseClient(ctrl) {
+    addSseClient(ctrl, addOpts) {
       if (sseClients.size >= maxSse) return false;
-      sseClients.add(ctrl);
+      sseClients.set(ctrl, {
+        controller: ctrl,
+        sid: addOpts?.sid,
+        viaBearer: Boolean(addOpts?.viaBearer),
+        connectedAt: Date.now(),
+        onClose: addOpts?.onClose,
+      });
       notifyCount();
       return true;
     },
@@ -165,24 +236,46 @@ export function createRealtimeHub(opts?: {
     },
     sendToSocket,
     emit,
+    closeBySid(sid, reason = "session_revoked") {
+      if (!sid) return 0;
+      return closeMatchingClients(
+        (m) => m.sid === sid,
+        (m) => m.sid === sid,
+        WS_CLOSE_SESSION_REVOKED,
+        reason
+      );
+    },
+    closeExceptSid(keepSid, reason = "session_revoked") {
+      return closeMatchingClients(
+        (m) => Boolean(m.sid) && m.sid !== keepSid,
+        (m) => Boolean(m.sid) && m.sid !== keepSid,
+        WS_CLOSE_SESSION_REVOKED,
+        reason
+      );
+    },
+    closeAllSessions(reason = "session_revoked") {
+      return closeMatchingClients(
+        (m) => Boolean(m.sid) && !m.viaBearer,
+        (m) => Boolean(m.sid) && !m.viaBearer,
+        WS_CLOSE_SESSION_REVOKED,
+        reason
+      );
+    },
+    closeBearerClients(reason = "token_rotated") {
+      return closeMatchingClients(
+        (m) => Boolean(m.viaBearer),
+        (m) => Boolean(m.viaBearer),
+        WS_CLOSE_SESSION_REVOKED,
+        reason
+      );
+    },
     closeAll(code = 1001, reason = "server_shutdown") {
-      for (const sock of wsClients.keys()) {
-        try {
-          sock.close(code, reason);
-        } catch {
-          // ignore
-        }
-      }
-      wsClients.clear();
-      for (const ctrl of sseClients) {
-        try {
-          ctrl.close();
-        } catch {
-          // ignore
-        }
-      }
-      sseClients.clear();
-      notifyCount();
+      closeMatchingClients(
+        () => true,
+        () => true,
+        code,
+        reason
+      );
     },
   };
 }

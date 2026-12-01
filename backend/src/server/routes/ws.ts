@@ -10,11 +10,27 @@ type WsClientMessage =
   | { type: "subscribe"; serviceIndex?: number | null }
   | { type: "request_state"; full?: boolean; serviceIndex?: number | null };
 
+interface WsUpgradeMeta {
+  serviceIndex: number | null;
+  sid?: string;
+  viaBearer: boolean;
+}
+
+const MAX_WS_SERVICE_INDEX = 7;
+
+export function parseWsServiceParam(raw: string | null): number | null {
+  if (!raw || !/^\d+$/.test(raw)) return null;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(n) || n < 0 || n > MAX_WS_SERVICE_INDEX) return null;
+  return n;
+}
+
 function guardWsUpgrade(
   ctx: AppContext,
   request: Request,
   set: { status?: number | string; headers: Record<string, string | number> },
-  server: Parameters<AppContext["resolvePeerIp"]>[1]
+  server: Parameters<AppContext["resolvePeerIp"]>[1],
+  upgradeMeta: WeakMap<Request, WsUpgradeMeta>
 ) {
   const reqUrl = new URL(request.url);
   if (reqUrl.searchParams.has("token")) {
@@ -31,6 +47,9 @@ function guardWsUpgrade(
     set.status = 403;
     return { ok: false, error: "cross_site_blocked" };
   }
+
+  let sid: string | undefined;
+  let viaBearer = false;
   if (ctx.auth.enabled) {
     const peerIp = ctx.resolvePeerIp(request, server);
     const authCtx = ctx.auth.authenticateRequest(request, peerIp);
@@ -43,7 +62,15 @@ function guardWsUpgrade(
       set.status = 401;
       return { ok: false, error: "unauthorized" };
     }
+    sid = authCtx.session?.sid;
+    viaBearer = authCtx.viaBearer;
   }
+
+  upgradeMeta.set(request, {
+    serviceIndex: parseWsServiceParam(reqUrl.searchParams.get("service")),
+    sid,
+    viaBearer,
+  });
   return undefined;
 }
 
@@ -81,26 +108,40 @@ async function handleWsMessage(ctx: AppContext, raw: WsSocketLike, msg: WsClient
 
 export function createWsRoutes(ctx: AppContext, stateBroadcaster: StateBroadcaster) {
   const { realtimeHub } = ctx;
+  const upgradeMeta = new WeakMap<Request, WsUpgradeMeta>();
 
   return new Elysia({ prefix: "/api" }).ws("/ws", {
     body: t.Union([
       t.Object({ type: t.Literal("ping"), ts: t.Optional(t.Number()) }),
       t.Object({
         type: t.Literal("subscribe"),
-        serviceIndex: t.Optional(t.Union([t.Integer({ minimum: 0, maximum: 7 }), t.Null()])),
+        serviceIndex: t.Optional(t.Union([t.Integer({ minimum: 0, maximum: MAX_WS_SERVICE_INDEX }), t.Null()])),
       }),
       t.Object({
         type: t.Literal("request_state"),
         full: t.Optional(t.Boolean()),
-        serviceIndex: t.Optional(t.Union([t.Integer({ minimum: 0, maximum: 7 }), t.Null()])),
+        serviceIndex: t.Optional(t.Union([t.Integer({ minimum: 0, maximum: MAX_WS_SERVICE_INDEX }), t.Null()])),
       }),
     ]),
     beforeHandle({ request, set, server }) {
-      return guardWsUpgrade(ctx, request, set, server);
+      return guardWsUpgrade(ctx, request, set, server, upgradeMeta);
     },
     open(ws) {
       const raw = ws.raw as unknown as WsSocketLike;
-      if (!realtimeHub.addWsClient(raw, { serviceIndex: null })) {
+      const req = (ws.data as { request?: Request } | undefined)?.request;
+      const meta = req ? upgradeMeta.get(req) : undefined;
+      if (req) upgradeMeta.delete(req);
+      const serviceIndex =
+        meta?.serviceIndex ??
+        (req ? parseWsServiceParam(new URL(req.url).searchParams.get("service")) : null);
+
+      if (
+        !realtimeHub.addWsClient(raw, {
+          serviceIndex,
+          sid: meta?.sid,
+          viaBearer: meta?.viaBearer,
+        })
+      ) {
         ws.close(1008, "too_many_ws_clients");
         return;
       }
@@ -108,9 +149,10 @@ export function createWsRoutes(ctx: AppContext, stateBroadcaster: StateBroadcast
         service: "panedeck",
         version: APP_VERSION,
         transport: "ws",
+        serviceIndex,
       });
       stateBroadcaster.syncRunningState();
-      void handleStateQuery(ctx, {})
+      void handleStateQuery(ctx, serviceIndex !== null ? { service: String(serviceIndex) } : {})
         .then((snapshot) => {
           if (realtimeHub.wsClients.has(raw)) {
             realtimeHub.sendToSocket(raw, "state_snapshot", { state: snapshot });

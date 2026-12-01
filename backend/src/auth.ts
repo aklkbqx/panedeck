@@ -246,7 +246,31 @@ function buildCookieClearList(secure: boolean): string[] {
   return out;
 }
 
-export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
+export const MAX_LAUNCH_TICKETS = 32;
+
+export type SessionEvictionReason = "max_sessions" | "replaced";
+export type SessionEvictionListener = (sid: string, reason: SessionEvictionReason) => void;
+
+const sessionEvictionHooks = new WeakMap<AuthManager, Set<SessionEvictionListener>>();
+
+export function registerSessionEvictionHook(
+  manager: AuthManager,
+  listener: SessionEvictionListener
+): () => void {
+  let set = sessionEvictionHooks.get(manager);
+  if (!set) {
+    set = new Set();
+    sessionEvictionHooks.set(manager, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+  };
+}
+
+export function createAuthManager(
+  opts: AuthManagerOptions & { onSessionEvicted?: SessionEvictionListener } = {}
+): AuthManager {
   const enabled = opts.enabled ?? true;
   const defaults = getDefaultAuthDirs();
   const configDir = opts.configDir ?? defaults.configDir;
@@ -282,6 +306,18 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
   const failures = new Map<string, number[]>();
   const pinFailures = new Map<string, number[]>();
   const lastDiskTouch = new Map<string, number>();
+  let managerRef: AuthManager | null = null;
+  const notifyEvicted = (sid: string, reason: SessionEvictionReason) => {
+    const listeners = managerRef ? sessionEvictionHooks.get(managerRef) : undefined;
+    if (!listeners) return;
+    for (const fn of listeners) {
+      try {
+        fn(sid, reason);
+      } catch {
+        // ignore listener failure
+      }
+    }
+  };
 
   const persistKeys = () => {
     if (!enabled) return;
@@ -489,7 +525,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     pruneExpiredSessions();
     const trimmedUa = (userAgent ?? "").slice(0, 256);
     if (authMethod === "local" || authMethod === "lan") {
-      for (const [existingSid, existingRec] of sessions.entries()) {
+      for (const [existingSid, existingRec] of [...sessions.entries()]) {
         if (
           existingRec.authMethod === authMethod &&
           existingRec.lastIp === clientIp &&
@@ -497,6 +533,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
         ) {
           sessions.delete(existingSid);
           lastDiskTouch.delete(existingSid);
+          notifyEvicted(existingSid, "replaced");
         }
       }
     }
@@ -510,7 +547,11 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
           oldestSid = id;
         }
       }
-      if (oldestSid) sessions.delete(oldestSid);
+      if (oldestSid) {
+        sessions.delete(oldestSid);
+        lastDiskTouch.delete(oldestSid);
+        notifyEvicted(oldestSid, "max_sessions");
+      }
     }
 
     const nowMs = Date.now();
@@ -577,16 +618,20 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
         : altHeader;
 
     if (bearerCandidate) {
-      if (verifyMasterToken(bearerCandidate)) {
-        failures.delete(clientIp);
-        return { authenticated: true, viaBearer: true, rateLimited: false, session: null };
-      }
       const rl = checkMapWindowLimit(failures, clientIp, PER_IP_LIMIT, RATE_WINDOW_MS);
       if (!rl.allowed) {
         return { authenticated: false, viaBearer: false, rateLimited: true, session: null };
       }
+      if (verifyMasterToken(bearerCandidate)) {
+        failures.delete(clientIp);
+        return { authenticated: true, viaBearer: true, rateLimited: false, session: null };
+      }
       recordMapFailureForKey(failures, clientIp, RATE_WINDOW_MS);
       audit.record({ kind: "bearer_auth", ok: false, clientIp, detail: "invalid_token" });
+      const nextRl = checkMapWindowLimit(failures, clientIp, PER_IP_LIMIT, RATE_WINDOW_MS);
+      if (!nextRl.allowed) {
+        return { authenticated: false, viaBearer: false, rateLimited: true, session: null };
+      }
       return { authenticated: false, viaBearer: false, rateLimited: false, session: null };
     }
 
@@ -618,7 +663,7 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
     return { authenticated: true, viaBearer: false, rateLimited: false, session: rec };
   };
 
-  return {
+  const manager: AuthManager = {
     enabled,
     tokenFilePath,
     audit,
@@ -733,6 +778,11 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
       for (const [k, v] of launchTickets.entries()) {
         if (v.expiresAtMs <= now) launchTickets.delete(k);
       }
+      while (launchTickets.size >= MAX_LAUNCH_TICKETS) {
+        const oldestKey = launchTickets.keys().next().value;
+        if (!oldestKey) break;
+        launchTickets.delete(oldestKey);
+      }
       const hashHex = sha256Hex(ticket);
       launchTickets.set(hashHex, { hashHex, expiresAtMs });
       return { ticket, expiresAt: new Date(expiresAtMs).toISOString(), ttlSeconds: ttl };
@@ -817,4 +867,9 @@ export function createAuthManager(opts: AuthManagerOptions = {}): AuthManager {
       failures.delete(clientIp);
     },
   };
+  managerRef = manager;
+  if (opts.onSessionEvicted) {
+    registerSessionEvictionHook(manager, opts.onSessionEvicted);
+  }
+  return manager;
 }

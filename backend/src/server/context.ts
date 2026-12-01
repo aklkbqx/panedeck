@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { createAudioController, type AudioController } from "../audio";
 import {
   createAuthManager,
+  registerSessionEvictionHook,
   type AuthContext,
   type AuthManager,
 } from "../auth";
@@ -254,6 +255,9 @@ export function createAppContext(deps: AppDeps = {}) {
 
   const sseEncoder = new TextEncoder();
   const realtimeHub = createRealtimeHub();
+  registerSessionEvictionHook(auth, (sid, reason) => {
+    realtimeHub.closeBySid(sid, reason === "max_sessions" ? "session_evicted" : "session_replaced");
+  });
   const sseClients = realtimeHub.sseClients;
   let onStateChangedHook: (() => void) | null = null;
   const setStateChangedHook = (fn: (() => void) | null) => {

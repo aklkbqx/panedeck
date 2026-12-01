@@ -1,5 +1,17 @@
 import type { RealtimeHub } from "./realtime-hub";
 
+function normalizeVcpKey(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.toUpperCase().replace(/^0X/, "0x");
+}
+
+function normalizePeripheralsIdentity(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => String(item)).sort();
+}
+
 export function computeStateFingerprint(state: Record<string, unknown>): string {
   const disp = (state.display ?? {}) as Record<string, unknown>;
   const usb = (state.usbHub ?? {}) as Record<string, unknown>;
@@ -10,12 +22,38 @@ export function computeStateFingerprint(state: Record<string, unknown>): string 
   const vals = (ddc.values ?? {}) as Record<string, { current?: number }>;
   const cfg = (state.config ?? {}) as Record<string, unknown>;
   const split = (cfg.split ?? {}) as Record<string, unknown>;
+  const sync = (state.syncState ?? null) as Record<string, unknown> | null;
+  const syncTargets = (sync?.targets ?? null) as Record<string, unknown> | null;
+
+  const rawPbpVcp = typeof split.pbpOnVcp === "string" ? split.pbpOnVcp.trim() : "";
+  const pbpVcpKey = normalizeVcpKey(rawPbpVcp);
+  const customPbpValue = pbpVcpKey
+    ? (vals[pbpVcpKey]?.current ?? vals[rawPbpVcp]?.current ?? null)
+    : null;
 
   return JSON.stringify({
     mode: state.activeMode ?? null,
-    sync: state.syncState ?? null,
-    disp: [disp.name, disp.asleep, disp.pbpDetected, disp.pixelWidth, disp.pixelHeight, disp.mirrored],
-    usb: [usb.hubAttachedToMac, Array.isArray(usb.peripherals) ? usb.peripherals.length : 0],
+    sync: sync
+      ? [
+          Boolean(sync.active),
+          sync.syncId ?? null,
+          sync.mode ?? null,
+          sync.phase ?? null,
+          Boolean(syncTargets?.usb),
+          Boolean(syncTargets?.kvm),
+          Boolean(syncTargets?.audio),
+        ]
+      : null,
+    disp: [
+      disp.name ?? null,
+      Boolean(disp.asleep),
+      Boolean(disp.pbpDetected),
+      disp.pixelWidth ?? null,
+      disp.pixelHeight ?? null,
+      Boolean(disp.mirrored),
+      disp.physicalCount ?? null,
+    ],
+    usb: [Boolean(usb.hubAttachedToMac), normalizePeripheralsIdentity(usb.peripherals)],
     kvm: [kvm.serverRunning, kvm.windowsClientConnected, kvm.layout],
     audio: [audio.active, audio.state, audio.direction, audio.outputDevice],
     peer: [peer.reachable],
@@ -31,6 +69,7 @@ export function computeStateFingerprint(state: Record<string, unknown>): string 
       vals["0xA5"]?.current,
       vals["0xDC"]?.current,
     ],
+    pbpVcp: [pbpVcpKey, customPbpValue],
     layout: split.layout ?? null,
     profileId: cfg.profileId ?? null,
   });
