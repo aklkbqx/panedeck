@@ -1,13 +1,19 @@
 import { useEffect, useState } from "react";
-import { Laptop, MonitorPlay, PowerOff, Smartphone } from "lucide-react";
+import { KeyRound, Laptop, MonitorPlay, PowerOff, RefreshCw, Smartphone } from "lucide-react";
 import { toast } from "sonner";
 import { useI18n } from "../../i18n";
-import type { PublicMonitorConfig, PublicSessionView, RemoteSessionView } from "../../lib/api";
+import {
+  postAuthRotateToken,
+  type PublicMonitorConfig,
+  type PublicSessionView,
+  type RemoteSessionView,
+} from "../../lib/api";
 import {
   deleteRemoteSession,
   fetchRemoteSessions,
   postKillAllRemoteSessions,
 } from "../../lib/api-remote";
+import { useConfirm } from "../../state";
 import { subscribeRemoteRealtimeEvent } from "../../state/remote-telemetry-store";
 import { ActionButton } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
@@ -24,6 +30,7 @@ interface SessionsSectionProps {
   onRevokeAll: () => void;
   onDisconnectRemote?: (sessionId: string) => void;
   onKillAllRemote?: () => void;
+  onRotateToken?: () => void;
 }
 
 function BrowserSessionsList({
@@ -38,8 +45,30 @@ function BrowserSessionsList({
   onRevokeAll: () => void;
 }) {
   const { t } = useI18n();
-  const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
-  const [confirmRevokeSid, setConfirmRevokeSid] = useState<string | null>(null);
+  const requestConfirm = useConfirm();
+
+  const handleConfirmRevokeAll = async () => {
+    const ok = await requestConfirm({
+      tone: "danger",
+      title: t("confirm.revokeAllSessionsTitle"),
+      description: t("confirm.revokeAllSessionsDesc"),
+      targetLabel: t("security.activeSessions", { count: sessions.length }),
+      confirmLabel: t("confirm.revokeAllSessionsBtn"),
+    });
+    if (ok) onRevokeAll();
+  };
+
+  const handleConfirmRevokeOne = async (session: PublicSessionView) => {
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.revokeSessionTitle"),
+      description: t("confirm.revokeSessionDesc"),
+      targetLabel: session.deviceLabel,
+      detail: `${session.authMethod} · ${session.lastIp}`,
+      confirmLabel: t("confirm.revokeSessionBtn"),
+    });
+    if (ok) onRevokeSession(session.sid, false);
+  };
 
   return (
     <div className="flex flex-col gap-2">
@@ -47,50 +76,23 @@ function BrowserSessionsList({
         <span className="text-[13px] font-medium text-ink-2">
           {t("security.activeSessions", { count: sessions.length })}
         </span>
-        {sessions.length > 1 &&
-          (confirmRevokeAll ? (
-            <div className="flex items-center gap-1.5">
-              <ActionButton
-                variant="fault"
-                size="xs"
-                disabled={busy !== null}
-                loading={busy === "sess:all"}
-                onClick={() => {
-                  setConfirmRevokeAll(false);
-                  onRevokeAll();
-                }}
-                className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
-              >
-                <span>{t("security.confirmRevokeAll")}</span>
-              </ActionButton>
-              <ActionButton
-                variant="well"
-                size="xs"
-                disabled={busy !== null}
-                onClick={() => setConfirmRevokeAll(false)}
-                className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
-              >
-                <span>{t("security.cancel")}</span>
-              </ActionButton>
-            </div>
-          ) : (
-            <ActionButton
-              variant="fault-ghost"
-              size="xs"
-              disabled={busy !== null}
-              loading={busy === "sess:all"}
-              onClick={() => setConfirmRevokeAll(true)}
-              className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
-            >
-              <span>{t("security.revokeAll")}</span>
-            </ActionButton>
-          ))}
+        {sessions.length > 1 && (
+          <ActionButton
+            variant="fault-ghost"
+            size="xs"
+            disabled={busy !== null}
+            loading={busy === "sess:all"}
+            onClick={() => void handleConfirmRevokeAll()}
+            className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
+          >
+            <span>{t("security.revokeAll")}</span>
+          </ActionButton>
+        )}
       </div>
 
       <div className="flex flex-col gap-1.5">
         {sessions.map((s) => {
           const revoking = busy === `sess:${s.sid}`;
-          const confirming = confirmRevokeSid === s.sid;
           return (
             <div
               key={s.sid}
@@ -116,38 +118,13 @@ function BrowserSessionsList({
                 <span className="shrink-0 text-[12px] font-medium text-ink-3">
                   {t("security.currentSession")}
                 </span>
-              ) : confirming ? (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <ActionButton
-                    variant="fault"
-                    size="xs"
-                    disabled={busy !== null}
-                    loading={revoking}
-                    onClick={() => {
-                      setConfirmRevokeSid(null);
-                      onRevokeSession(s.sid, false);
-                    }}
-                    className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
-                  >
-                    <span>{t("security.confirmRevoke")}</span>
-                  </ActionButton>
-                  <ActionButton
-                    variant="well"
-                    size="xs"
-                    disabled={busy !== null}
-                    onClick={() => setConfirmRevokeSid(null)}
-                    className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
-                  >
-                    <span>{t("security.cancel")}</span>
-                  </ActionButton>
-                </div>
               ) : (
                 <ActionButton
                   variant="fault-ghost"
                   size="xs"
                   disabled={busy !== null}
                   loading={revoking}
-                  onClick={() => setConfirmRevokeSid(s.sid)}
+                  onClick={() => void handleConfirmRevokeOne(s)}
                   className="min-h-[44px] shrink-0 px-3 text-[12.5px] lg:min-h-[28px]"
                 >
                   <span>{t("security.revoke")}</span>
@@ -173,6 +150,30 @@ function RemoteSessionsList({
   onKillAll: () => void;
 }) {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
+
+  const handleConfirmKillAll = async () => {
+    const ok = await requestConfirm({
+      tone: "danger",
+      title: t("confirm.remoteKillAllTitle"),
+      description: t("confirm.remoteKillAllDesc"),
+      targetLabel: t("security.remoteSessionsTitle", { count: remoteSessions.length }),
+      confirmLabel: t("confirm.remoteKillAllBtn"),
+    });
+    if (ok) onKillAll();
+  };
+
+  const handleConfirmDisconnect = async (session: RemoteSessionView) => {
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.disconnectRemoteTitle"),
+      description: t("confirm.disconnectRemoteDesc"),
+      targetLabel: session.hostLabel,
+      detail: `${session.provider}${session.clientIp ? ` · ${session.clientIp}` : ""}`,
+      confirmLabel: t("confirm.disconnectRemoteBtn"),
+    });
+    if (ok) onDisconnect(session.id);
+  };
 
   return (
     <div className="flex flex-col gap-2">
@@ -186,7 +187,7 @@ function RemoteSessionsList({
             size="xs"
             disabled={activeBusy !== null}
             loading={activeBusy === "rem:all"}
-            onClick={onKillAll}
+            onClick={() => void handleConfirmKillAll()}
             className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
           >
             {activeBusy !== "rem:all" && <PowerOff className="h-3.5 w-3.5" />}
@@ -231,7 +232,7 @@ function RemoteSessionsList({
                   size="xs"
                   disabled={activeBusy !== null}
                   loading={killing}
-                  onClick={() => onDisconnect(rs.id)}
+                  onClick={() => void handleConfirmDisconnect(rs)}
                   className="min-h-[44px] shrink-0 px-3 text-[12px] lg:min-h-[28px]"
                 >
                   <span>{t("security.disconnectRemote")}</span>
@@ -241,6 +242,55 @@ function RemoteSessionsList({
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+function RotateTokenRow({
+  activeBusy,
+  onRotate,
+}: {
+  activeBusy: string | null;
+  onRotate: () => void;
+}) {
+  const { t } = useI18n();
+  const requestConfirm = useConfirm();
+  const rotating = activeBusy === "tok:rotate";
+
+  const handleConfirmRotate = async () => {
+    const ok = await requestConfirm({
+      tone: "danger",
+      title: t("confirm.rotateTokenTitle"),
+      description: t("confirm.rotateTokenDesc"),
+      confirmLabel: t("confirm.rotateTokenBtn"),
+    });
+    if (ok) onRotate();
+  };
+
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/55 px-3.5 py-2.5">
+      <div className="flex min-w-0 items-center gap-3">
+        <KeyRound className="h-4 w-4 shrink-0 text-signal" />
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-medium text-ink">
+            {t("security.rotateTokenTitle")}
+          </div>
+          <div className="text-[11.5px] leading-[1.4] text-ink-3">
+            {t("security.rotateTokenDesc")}
+          </div>
+        </div>
+      </div>
+      <ActionButton
+        variant="fault-soft"
+        size="xs"
+        disabled={activeBusy !== null}
+        loading={rotating}
+        onClick={() => void handleConfirmRotate()}
+        className="min-h-[44px] shrink-0 px-3 text-[12px] lg:min-h-[30px]"
+      >
+        {!rotating && <RefreshCw className="h-3.5 w-3.5" />}
+        <span>{t("security.rotateTokenBtn")}</span>
+      </ActionButton>
     </div>
   );
 }
@@ -256,6 +306,7 @@ export function SessionsSection({
   onRevokeAll,
   onDisconnectRemote,
   onKillAllRemote,
+  onRotateToken,
 }: SessionsSectionProps) {
   const { t } = useI18n();
   const [localRemoteSessions, setLocalRemoteSessions] = useState<RemoteSessionView[]>([]);
@@ -316,6 +367,24 @@ export function SessionsSection({
     }
   };
 
+  const handleRotate = async () => {
+    if (onRotateToken) {
+      onRotateToken();
+      return;
+    }
+    setRemoteBusy("tok:rotate");
+    const res = await postAuthRotateToken();
+    setRemoteBusy(null);
+    if (res.ok) {
+      if (res.envOverrideWarning) toast.warning(t("security.tokenRotatedEnvWarn"));
+      else toast.success(t("security.tokenRotated"));
+    } else {
+      toast.error(t("security.tokenRotateFailed"));
+    }
+  };
+
+  const activeBusy = busy ?? remoteBusy;
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
@@ -341,6 +410,8 @@ export function SessionsSection({
         />
       </div>
 
+      <RotateTokenRow activeBusy={activeBusy} onRotate={() => void handleRotate()} />
+
       <BrowserSessionsList
         sessions={sessions}
         busy={busy}
@@ -350,7 +421,7 @@ export function SessionsSection({
 
       <RemoteSessionsList
         remoteSessions={remoteSessions}
-        activeBusy={busy ?? remoteBusy}
+        activeBusy={activeBusy}
         onDisconnect={(id) => void handleDisconnect(id)}
         onKillAll={() => void handleKillAll()}
       />

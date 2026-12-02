@@ -31,19 +31,7 @@ impl AppState {
             match code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                     self.confirm = None;
-                    let act = match pending {
-                        ConfirmAction::LockHost(host_id) => {
-                            TuiAction::PowerHost { host_id, action: "lock" }
-                        }
-                        ConfirmAction::SleepHost(host_id) => {
-                            TuiAction::PowerHost { host_id, action: "sleep" }
-                        }
-                        ConfirmAction::KillSession(session_id) => {
-                            TuiAction::KillSession { session_id }
-                        }
-                        ConfirmAction::KillAllSessions => TuiAction::KillAllSessions,
-                    };
-                    return Some(Some(act));
+                    return Some(self.resolve_confirmed_action(pending));
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     self.confirm = None;
@@ -159,15 +147,78 @@ impl AppState {
             KeyCode::Char('2') => self.guard_mode_action("split"),
             KeyCode::Char('3') => self.guard_mode_action("windows"),
             KeyCode::Char('i') => Some(TuiAction::CycleInput),
-            KeyCode::Char('s') => self.guard_daemon_action(TuiAction::SwapPbp, "Swap PBP"),
+            KeyCode::Char('s') => self.prompt_daemon_confirm(ConfirmAction::SwapPbp, "Swap PBP"),
             KeyCode::Char('u') => self.guard_daemon_action(TuiAction::ToggleUsb, "USB hub routing"),
-            KeyCode::Char('K') => self.guard_daemon_action(TuiAction::ToggleKvm, "KVM bridge"),
-            KeyCode::Char('a') => self.guard_daemon_action(TuiAction::ToggleAudio, "Audio bridge"),
+            KeyCode::Char('K') => self.handle_kvm_toggle_key(),
+            KeyCode::Char('a') => self.handle_audio_toggle_key(),
             KeyCode::Char('w') => Some(TuiAction::WakeSelectedHost),
-            KeyCode::Char('m') => Some(TuiAction::MirrorRepair),
+            KeyCode::Char('m') => {
+                self.confirm = Some(ConfirmAction::MirrorRepair);
+                None
+            }
             KeyCode::Char('d') => Some(TuiAction::DiscoverPeers),
             _ => None,
         }
+    }
+
+    fn resolve_confirmed_action(&mut self, pending: ConfirmAction) -> Option<TuiAction> {
+        match pending {
+            ConfirmAction::LockHost(host_id) => Some(TuiAction::PowerHost { host_id, action: "lock" }),
+            ConfirmAction::SleepHost(host_id) => Some(TuiAction::PowerHost { host_id, action: "sleep" }),
+            ConfirmAction::KillSession(session_id) => Some(TuiAction::KillSession { session_id }),
+            ConfirmAction::KillAllSessions => Some(TuiAction::KillAllSessions),
+            ConfirmAction::MirrorRepair => Some(TuiAction::MirrorRepair),
+            ConfirmAction::SwapPbp => Some(TuiAction::SwapPbp),
+            ConfirmAction::StopKvm => {
+                if self.snapshot.kvm.server_running {
+                    Some(TuiAction::ToggleKvm)
+                } else {
+                    self.set_toast("KVM bridge already stopped", false);
+                    None
+                }
+            }
+            ConfirmAction::StopAudio => {
+                if self.snapshot.audio.active {
+                    Some(TuiAction::ToggleAudio)
+                } else {
+                    self.set_toast("Audio bridge already stopped", false);
+                    None
+                }
+            }
+        }
+    }
+
+    fn prompt_daemon_confirm(&mut self, confirm: ConfirmAction, label: &str) -> Option<TuiAction> {
+        if !self.is_daemon() {
+            self.set_toast(format!("{label} requires a running PaneDeck daemon"), true);
+            return None;
+        }
+        self.confirm = Some(confirm);
+        None
+    }
+
+    fn handle_kvm_toggle_key(&mut self) -> Option<TuiAction> {
+        if !self.is_daemon() {
+            self.set_toast("KVM bridge requires a running PaneDeck daemon", true);
+            return None;
+        }
+        if self.snapshot.kvm.server_running {
+            self.confirm = Some(ConfirmAction::StopKvm);
+            return None;
+        }
+        Some(TuiAction::ToggleKvm)
+    }
+
+    fn handle_audio_toggle_key(&mut self) -> Option<TuiAction> {
+        if !self.is_daemon() {
+            self.set_toast("Audio bridge requires a running PaneDeck daemon", true);
+            return None;
+        }
+        if self.snapshot.audio.active {
+            self.confirm = Some(ConfirmAction::StopAudio);
+            return None;
+        }
+        Some(TuiAction::ToggleAudio)
     }
 
     fn guard_mode_action(&mut self, mode: &'static str) -> Option<TuiAction> {

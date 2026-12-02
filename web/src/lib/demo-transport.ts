@@ -265,6 +265,10 @@ function handleAuthAndCoreRoutes(method: string, path: string, parsed: URL): Res
   if (method === "GET" && path === "/api/auth/audit") {
     return jsonResponse({ ok: true, events: [] });
   }
+  if (method === "POST" && path === "/api/auth/token/rotate") {
+    appendLog("warn", "system", "auth.token.rotate", true, "Simulated web token rotation");
+    return jsonResponse({ ok: true, rotated: true, revokedTokenSessions: 0 });
+  }
   return null;
 }
 

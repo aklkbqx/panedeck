@@ -6,6 +6,8 @@ import { useI18n } from "../../i18n";
 interface ModalShellProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  dismissable?: boolean;
+  role?: "dialog" | "alertdialog";
   maxWidthClass?: string;
   zIndexClass?: string;
   children: ReactNode;
@@ -20,14 +22,23 @@ interface ModalShellProps {
 export function ModalShell({
   open,
   onOpenChange,
+  dismissable = true,
+  role = "dialog",
   maxWidthClass = "w-[min(560px,calc(100vw-24px))]",
   zIndexClass,
   children,
 }: ModalShellProps) {
+  const handleOpenChange = (next: boolean) => {
+    if (!next && !dismissable) return;
+    onOpenChange(next);
+  };
+
   return (
-    <Modal isOpen={open} onOpenChange={onOpenChange}>
+    <Modal isOpen={open} onOpenChange={handleOpenChange}>
       <Modal.Backdrop
         variant="blur"
+        isDismissable={dismissable}
+        isKeyboardDismissDisabled={!dismissable}
         className={`bg-(--scrim) backdrop-blur-[6px] ${zIndexClass ?? ""}`}
       >
         <Modal.Container
@@ -36,6 +47,7 @@ export function ModalShell({
           className="items-center justify-center p-3 sm:p-6"
         >
           <Modal.Dialog
+            role={role}
             className={`safe-modal-panel flex max-w-none flex-col overflow-hidden rounded-[20px] border-0 bg-chassis p-0 text-ink shadow-(--modal-shadow) focus:outline-none ${maxWidthClass}`}
           >
             {children}
@@ -52,6 +64,7 @@ interface ModalHeaderProps {
   leading?: ReactNode;
   trailing?: ReactNode;
   closeLabel?: string;
+  closeDisabled?: boolean;
   onClose?: () => void;
 }
 
@@ -61,6 +74,7 @@ export function ModalHeader({
   leading,
   trailing,
   closeLabel,
+  closeDisabled = false,
   onClose,
 }: ModalHeaderProps) {
   const { t } = useI18n();
@@ -81,9 +95,10 @@ export function ModalHeader({
       <div className="flex shrink-0 items-center gap-2">
         {trailing}
         <Modal.CloseTrigger
-          onPress={onClose}
+          isDisabled={closeDisabled}
+          onPress={closeDisabled ? undefined : onClose}
           aria-label={resolvedCloseLabel}
-          className="tactile static inline-flex h-10 w-10 items-center justify-center rounded-[10px] bg-well/70 text-ink-3 hover:bg-keycap-hover hover:text-ink focus:outline-none [&_svg]:m-0 lg:h-8 lg:w-8"
+          className="tactile static inline-flex h-10 w-10 items-center justify-center rounded-[10px] bg-well/70 text-ink-3 hover:bg-keycap-hover hover:text-ink focus:outline-none disabled:opacity-40 [&_svg]:m-0 lg:h-8 lg:w-8"
         >
           <X className="h-4 w-4" />
         </Modal.CloseTrigger>

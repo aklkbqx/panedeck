@@ -10,7 +10,6 @@ import {
   Touchpad,
   Zap,
 } from "lucide-react";
-import { useState } from "react";
 import { useI18n, type MessageKey } from "../../i18n";
 import type {
   HostNode,
@@ -19,6 +18,7 @@ import type {
   HostRuntimeStatus,
   MonitorStatePayload,
 } from "../../lib/api";
+import { useConfirm, type ConfirmTone } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { StatusChip, type StatusChipTone } from "../ui/StatusChip";
 
@@ -31,11 +31,42 @@ interface HostsPowerCardProps {
   onWakeAndRemote?: (hostId: string) => void;
 }
 
-interface ConfirmPowerTarget {
-  hostId: string;
-  hostLabel: string;
-  action: "reboot" | "shutdown";
-  isMac: boolean;
+function powerConfirmMeta(
+  action: HostPowerAction,
+  host: HostNode,
+  t: (key: MessageKey) => string
+): { tone: ConfirmTone; title: string; description: string; detail?: string; confirmLabel: string } {
+  switch (action) {
+    case "lock":
+      return {
+        tone: "warning",
+        title: t("confirm.hostLockTitle"),
+        description: t("confirm.hostLockDesc"),
+        confirmLabel: t("confirm.hostLockBtn"),
+      };
+    case "sleep":
+      return {
+        tone: "warning",
+        title: t("confirm.hostSleepTitle"),
+        description: t("confirm.hostSleepDesc"),
+        confirmLabel: t("confirm.hostSleepBtn"),
+      };
+    case "reboot":
+      return {
+        tone: "danger",
+        title: t("confirm.hostRebootTitle"),
+        description: t("confirm.hostRebootDesc"),
+        confirmLabel: t("confirm.hostRebootBtn"),
+      };
+    case "shutdown":
+      return {
+        tone: "danger",
+        title: t("confirm.hostShutdownTitle"),
+        description: t("confirm.hostShutdownDesc"),
+        detail: host.os === "macos" ? t("hosts.macShutdownWarn") : undefined,
+        confirmLabel: t("confirm.hostShutdownBtn"),
+      };
+  }
 }
 
 function powerBadgeMeta(
@@ -62,58 +93,6 @@ function HostOsIcon({ os }: { os: HostNode["os"] }) {
   return <Server className="h-4 w-4 shrink-0 text-ink-2" />;
 }
 
-function HostPowerConfirmBanner({
-  target,
-  isBusy,
-  busyAction,
-  onConfirm,
-  onCancel,
-}: {
-  target: ConfirmPowerTarget;
-  isBusy: boolean;
-  busyAction: string | null;
-  onConfirm: (target: ConfirmPowerTarget) => void;
-  onCancel: () => void;
-}) {
-  const { t } = useI18n();
-  const actionBusy = busyAction === `power:${target.hostId}:${target.action}`;
-  const actionLabel =
-    target.action === "reboot" ? t("hosts.powerReboot") : t("hosts.powerShutdown");
-
-  return (
-    <div className="flex flex-col gap-2 rounded-[10px] bg-fault-dim px-3 py-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] font-medium text-fault">
-          {t("hosts.confirmPower", { action: actionLabel })}
-        </span>
-        <div className="flex items-center gap-1.5">
-          <ActionButton
-            variant="fault"
-            size="xs"
-            disabled={isBusy}
-            loading={actionBusy}
-            onClick={() => onConfirm(target)}
-            className="min-h-[44px] px-3 sm:min-h-[32px]"
-          >
-            <span>{actionLabel}</span>
-          </ActionButton>
-          <ActionButton
-            variant="well"
-            size="xs"
-            onClick={onCancel}
-            className="min-h-[44px] px-3 sm:min-h-[32px]"
-          >
-            <span>{t("hosts.cancel")}</span>
-          </ActionButton>
-        </div>
-      </div>
-      {target.isMac && target.action === "shutdown" && (
-        <p className="text-[11px] leading-[1.4] text-ink-2">{t("hosts.macShutdownWarn")}</p>
-      )}
-    </div>
-  );
-}
-
 function HostPowerActionsRow({
   host,
   isBusy,
@@ -125,8 +104,7 @@ function HostPowerActionsRow({
   isTouchpad,
   caps,
   onWakeHost,
-  onHostPower,
-  onRequestConfirm,
+  onConfirmPower,
   onConnectRemote,
   onWakeAndRemote,
 }: {
@@ -140,8 +118,7 @@ function HostPowerActionsRow({
   isTouchpad: boolean;
   caps: Set<HostPowerNodeCap>;
   onWakeHost: (hostId: string) => void;
-  onHostPower: (hostId: string, hostLabel: string, action: HostPowerAction) => void;
-  onRequestConfirm: (target: ConfirmPowerTarget) => void;
+  onConfirmPower: (action: HostPowerAction) => void;
   onConnectRemote?: (hostId: string, opts?: { touchpadOnly?: boolean }) => void;
   onWakeAndRemote?: (hostId: string) => void;
 }) {
@@ -206,7 +183,7 @@ function HostPowerActionsRow({
           size="sm"
           disabled={isBusy || !isOnline}
           loading={lockBusy}
-          onClick={() => onHostPower(host.id, host.label || host.id, "lock")}
+          onClick={() => onConfirmPower("lock")}
           className="min-h-[44px] px-2.5 text-[12.5px] sm:min-h-[36px]"
         >
           {!lockBusy && <Lock className="h-3.5 w-3.5 text-ink-2" />}
@@ -220,7 +197,7 @@ function HostPowerActionsRow({
           size="sm"
           disabled={isBusy || !isOnline}
           loading={sleepBusy}
-          onClick={() => onHostPower(host.id, host.label || host.id, "sleep")}
+          onClick={() => onConfirmPower("sleep")}
           className="min-h-[44px] px-2.5 text-[12.5px] sm:min-h-[36px]"
         >
           {!sleepBusy && <Moon className="h-3.5 w-3.5 text-ink-2" />}
@@ -234,14 +211,7 @@ function HostPowerActionsRow({
           size="sm"
           disabled={isBusy || !isOnline}
           loading={rebootBusy}
-          onClick={() =>
-            onRequestConfirm({
-              hostId: host.id,
-              hostLabel: host.label || host.id,
-              action: "reboot",
-              isMac: host.os === "macos",
-            })
-          }
+          onClick={() => onConfirmPower("reboot")}
           className="min-h-[44px] px-2.5 text-[12.5px] sm:min-h-[36px]"
         >
           {!rebootBusy && <RotateCw className="h-3.5 w-3.5" />}
@@ -255,14 +225,7 @@ function HostPowerActionsRow({
           size="sm"
           disabled={isBusy || !isOnline}
           loading={shutdownBusy}
-          onClick={() =>
-            onRequestConfirm({
-              hostId: host.id,
-              hostLabel: host.label || host.id,
-              action: "shutdown",
-              isMac: host.os === "macos",
-            })
-          }
+          onClick={() => onConfirmPower("shutdown")}
           className="min-h-[44px] px-2.5 text-[12.5px] sm:min-h-[36px]"
         >
           {!shutdownBusy && <Power className="h-3.5 w-3.5" />}
@@ -279,8 +242,6 @@ function HostPowerCardItem({
   host,
   state,
   busyAction,
-  confirmTarget,
-  setConfirmTarget,
   onWakeHost,
   onHostPower,
   onConnectRemote,
@@ -289,14 +250,13 @@ function HostPowerCardItem({
   host: HostNode;
   state: MonitorStatePayload;
   busyAction: string | null;
-  confirmTarget: ConfirmPowerTarget | null;
-  setConfirmTarget: (target: ConfirmPowerTarget | null) => void;
   onWakeHost: (hostId: string) => void;
   onHostPower: (hostId: string, hostLabel: string, action: HostPowerAction) => void;
   onConnectRemote?: (hostId: string, opts?: { touchpadOnly?: boolean }) => void;
   onWakeAndRemote?: (hostId: string) => void;
 }) {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
   const remoteModuleOn = state.config.modules?.remote !== false;
   const wolModuleOn = state.config.modules?.wol !== false;
   const st: HostRuntimeStatus | undefined = state.hostsStatus?.[host.id];
@@ -317,7 +277,20 @@ function HostPowerCardItem({
   const isOnline = powerState === "online";
   const isTouchpad = provider === "touchpad-only";
   const isBusy = busyAction !== null;
-  const confirmingHere = confirmTarget?.hostId === host.id ? confirmTarget : null;
+  const hostLabel = host.label || host.id;
+
+  const handleConfirmPower = async (action: HostPowerAction) => {
+    const meta = powerConfirmMeta(action, host, t);
+    const ok = await requestConfirm({
+      tone: meta.tone,
+      title: meta.title,
+      description: meta.description,
+      targetLabel: hostLabel,
+      detail: meta.detail,
+      confirmLabel: meta.confirmLabel,
+    });
+    if (ok) onHostPower(host.id, hostLabel, action);
+  };
 
   return (
     <div className="flex flex-col gap-3 rounded-[12px] bg-chassis/65 p-3.5">
@@ -325,7 +298,7 @@ function HostPowerCardItem({
         <div className="flex min-w-0 items-center gap-2">
           <HostOsIcon os={host.os} />
           <div className="min-w-0">
-            <div className="truncate text-[14px] font-medium text-ink">{host.label || host.id}</div>
+            <div className="truncate text-[14px] font-medium text-ink">{hostLabel}</div>
             <div className="truncate font-mono text-[11px] text-ink-3">
               {host.os.toUpperCase()} ·{" "}
               {host.role === "primary" ? t("hosts.rolePrimary") : t("hosts.rolePeer")}
@@ -367,19 +340,6 @@ function HostPowerCardItem({
         </div>
       </div>
 
-      {confirmingHere && (
-        <HostPowerConfirmBanner
-          target={confirmingHere}
-          isBusy={isBusy}
-          busyAction={busyAction}
-          onConfirm={(target) => {
-            setConfirmTarget(null);
-            onHostPower(target.hostId, target.hostLabel, target.action);
-          }}
-          onCancel={() => setConfirmTarget(null)}
-        />
-      )}
-
       <HostPowerActionsRow
         host={host}
         isBusy={isBusy}
@@ -391,8 +351,7 @@ function HostPowerCardItem({
         isTouchpad={isTouchpad}
         caps={caps}
         onWakeHost={onWakeHost}
-        onHostPower={onHostPower}
-        onRequestConfirm={setConfirmTarget}
+        onConfirmPower={(action) => void handleConfirmPower(action)}
         onConnectRemote={onConnectRemote}
         onWakeAndRemote={onWakeAndRemote}
       />
@@ -409,7 +368,6 @@ export function HostsPowerCard({
   onWakeAndRemote,
 }: HostsPowerCardProps) {
   const { t } = useI18n();
-  const [confirmTarget, setConfirmTarget] = useState<ConfirmPowerTarget | null>(null);
 
   const hosts = state?.config.hosts ?? [];
   if (!state || hosts.length === 0) return null;
@@ -433,8 +391,6 @@ export function HostsPowerCard({
             host={host}
             state={state}
             busyAction={busyAction}
-            confirmTarget={confirmTarget}
-            setConfirmTarget={setConfirmTarget}
             onWakeHost={onWakeHost}
             onHostPower={onHostPower}
             onConnectRemote={onConnectRemote}

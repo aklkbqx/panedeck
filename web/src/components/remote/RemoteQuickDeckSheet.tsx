@@ -7,6 +7,7 @@ import {
   Monitor,
   Moon,
   MousePointer2,
+  PowerOff,
   Search,
   Sun,
   Volume2,
@@ -14,8 +15,9 @@ import {
 import { useRef } from "react";
 import { useConsoleActions } from "../../hooks/useConsoleActions";
 import { useI18n } from "../../i18n";
+import type { PresetEntry } from "../../lib/api";
 import { HID_KEY } from "../../lib/remote/remote-input-encoder";
-import { useConsoleTelemetry, useVcpValue } from "../../state";
+import { useConfirm, useConsoleTelemetry, useVcpValue } from "../../state";
 import { useConsoleRemote } from "../../state/ConsoleRemoteContext";
 import { PrecisionFader } from "../PrecisionFader";
 import { ActionButton } from "../ui/Button";
@@ -28,17 +30,29 @@ interface RemoteQuickDeckSheetProps {
   onOpenChange: (open: boolean) => void;
 }
 
+function isStandbyPreset(preset: PresetEntry): boolean {
+  return preset.actions.some(
+    (action) => action.vcp.trim().toLowerCase() === "0xd6" && Number(action.value) >= 2
+  );
+}
+
 function QuickDeckMacrosSection({
   hostOs,
   liveBrightness,
+  standbyPreset,
+  isBusy,
   onSendCombo,
   onSetBrightness,
+  onRunStandbyPreset,
   onLeaveDesk,
 }: {
   hostOs: string;
   liveBrightness: number;
+  standbyPreset?: PresetEntry;
+  isBusy: boolean;
   onSendCombo: (codes: number[]) => void;
   onSetBrightness: (val: number) => void;
+  onRunStandbyPreset: (preset: PresetEntry) => void;
   onLeaveDesk: () => void;
 }) {
   const { t } = useI18n();
@@ -110,6 +124,19 @@ function QuickDeckMacrosSection({
           <LogOut className="h-3.5 w-3.5" />
           <span className="truncate">{t("remote.macroLeaveDesk")}</span>
         </ActionButton>
+
+        {standbyPreset && (
+          <ActionButton
+            variant="bay"
+            size="sm"
+            disabled={isBusy}
+            className="col-span-2 min-h-[40px] justify-start"
+            onClick={() => onRunStandbyPreset(standbyPreset)}
+          >
+            <PowerOff className="h-3.5 w-3.5 text-signal" />
+            <span className="truncate">{standbyPreset.name}</span>
+          </ActionButton>
+        )}
       </div>
     </section>
   );
@@ -121,6 +148,7 @@ function QuickDeckMacrosSection({
  */
 export function RemoteQuickDeckSheet({ open, onOpenChange }: RemoteQuickDeckSheetProps) {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
   const { state, busyAction } = useConsoleTelemetry();
   const liveBrightness = useVcpValue("0x10", 70);
   const liveVolume = useVcpValue("0x62", 50);
@@ -132,7 +160,34 @@ export function RemoteQuickDeckSheet({ open, onOpenChange }: RemoteQuickDeckShee
   const kvmRunning = Boolean(state?.kvm?.serverRunning);
   const audioActive = Boolean(state?.audio?.active);
   const hosts = state?.config.hosts ?? [];
+  const standbyPreset = (state?.config.presets ?? []).find(isStandbyPreset);
   const isBusy = busyAction !== null;
+
+  const handleLeaveDesk = async () => {
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.remoteLeaveDeskTitle"),
+      description: t("confirm.remoteLeaveDeskDesc"),
+      targetLabel: remote.activeHost?.label ?? remote.activeHostId ?? undefined,
+      confirmLabel: t("confirm.remoteLeaveDeskBtn"),
+    });
+    if (!ok) return;
+    onOpenChange(false);
+    void actions.handleStopAllWorkflow();
+    void remote.disconnect({ lockHost: true });
+  };
+
+  const handleRunStandbyPreset = async (preset: PresetEntry) => {
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.standbyPresetTitle"),
+      description: t("confirm.standbyPresetDesc"),
+      targetLabel: preset.name,
+      detail: "VCP 0xD6 · DPMS Standby",
+      confirmLabel: t("confirm.standbyPresetBtn"),
+    });
+    if (ok) void actions.handleRunPreset(preset);
+  };
 
   return (
     <ModalShell
@@ -205,16 +260,15 @@ export function RemoteQuickDeckSheet({ open, onOpenChange }: RemoteQuickDeckShee
         <QuickDeckMacrosSection
           hostOs={remote.activeHost?.os ?? "windows"}
           liveBrightness={liveBrightness}
+          standbyPreset={standbyPreset}
+          isBusy={isBusy}
           onSendCombo={(codes) => {
             remote.sendCombo(codes);
             onOpenChange(false);
           }}
           onSetBrightness={(val) => actions.handleSliderChange("0x10", val)}
-          onLeaveDesk={() => {
-            onOpenChange(false);
-            void actions.handleStopAllWorkflow();
-            void remote.disconnect({ lockHost: true });
-          }}
+          onRunStandbyPreset={(preset) => void handleRunStandbyPreset(preset)}
+          onLeaveDesk={() => void handleLeaveDesk()}
         />
 
         <section className="flex flex-col gap-2">

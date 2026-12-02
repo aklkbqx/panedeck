@@ -75,6 +75,7 @@ export function SecurityPanel({
       onRevokeAll={() => void sec.handleRevokeAll()}
       onDisconnectRemote={(id) => void sec.handleDisconnectRemote(id)}
       onKillAllRemote={() => void sec.handleKillAllRemote()}
+      onRotateToken={() => void sec.handleRotateToken()}
     />
   );
 

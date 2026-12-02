@@ -2,7 +2,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useConsoleActions } from "../hooks/useConsoleActions";
 import { useI18n } from "../i18n";
 import { EASE_OUT } from "../lib/motion";
-import { useConsoleNav, useConsoleTelemetry } from "../state";
+import { useConfirm, useConsoleNav, useConsoleTelemetry } from "../state";
 import { BridgeQuickStrip } from "./deck/BridgeQuickStrip";
 import { ModeSwitcherBar } from "./deck/ModeSwitcherBar";
 import { LiveDisplayStage } from "./LiveDisplayStage";
@@ -20,6 +20,7 @@ export interface ModeDeckProps {
  */
 export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
   const { setActiveView } = useConsoleNav();
   const { state, busyAction, syncState, winDiagnostic, setWinDiagnostic } =
     useConsoleTelemetry();
@@ -63,6 +64,27 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
   const resText = state?.display?.resolution ?? t("deck.standby");
   const usbSummary = hubOnMac ? t("hero.usbOnPrimary") : t("hero.usbOnPeer");
 
+  const handleRetrainWithConfirm = async () => {
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.retrainDisplayTitle"),
+      description: t("confirm.retrainDisplayDesc"),
+      targetLabel: state?.display?.name || state?.config.monitorName || undefined,
+      confirmLabel: t("confirm.retrainDisplayBtn"),
+    });
+    if (ok) void actions.handleRetrainDisplay();
+  };
+
+  const handleStopAllWithConfirm = async () => {
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.stopAllBridgesTitle"),
+      description: t("confirm.stopAllBridgesDesc"),
+      confirmLabel: t("confirm.stopAllBridgesBtn"),
+    });
+    if (ok) void actions.handleStopAllWorkflow();
+  };
+
   return (
     <div className="flex flex-col gap-3.5">
       {/* Unified Responsive Mode Readout + Tabular Resolution Telemetry */}
@@ -99,7 +121,7 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
         onSwapLayout={() => void actions.handleSwapLayout()}
         onSwitchInput={(inp) => void actions.handleSwitchInput(inp)}
         onFixMirror={() => void actions.handleFixMirror()}
-        onRetrainDisplay={() => void actions.handleRetrainDisplay()}
+        onRetrainDisplay={() => void handleRetrainWithConfirm()}
       />
 
       {/* Actionable Split PBP & Windows USB/Input Diagnostic Banners */}
@@ -145,7 +167,7 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
         onToggleDeskflow={() => void actions.handleToggleDeskflow()}
         onToggleAudio={() => void actions.handleToggleAudio()}
         onSelectAudioOutput={(dev) => void actions.handleSelectAudioOutput(dev)}
-        onStopAllWorkflow={() => void actions.handleStopAllWorkflow()}
+        onStopAllWorkflow={() => void handleStopAllWithConfirm()}
       />
     </div>
   );

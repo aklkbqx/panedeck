@@ -307,4 +307,46 @@ describe("Web UI HeroUI v3, CSP & No-Built-in-Widgets Invariants", () => {
     expect(touchpadSrc).toContain("remote-dot-grid");
     expect(touchpadSrc).not.toContain('data-theme="dark"');
   });
+
+  it("enforces unified ConfirmModal / ConfirmProvider invariants across critical Web UI actions with zero native dialogs", () => {
+    const confirmModalSrc = readFileSync(join(WEB_SRC, "components", "ui", "ConfirmModal.tsx"), "utf8");
+    expect(confirmModalSrc).toContain("<ModalShell");
+    expect(confirmModalSrc).toContain('role="alertdialog"');
+    expect(confirmModalSrc).toContain('zIndexClass="z-[100050]"');
+    expect(confirmModalSrc).toContain('autoFocus={tone === "danger"}');
+
+    const providersSrc = readFileSync(join(WEB_SRC, "state", "ConsoleProviders.tsx"), "utf8");
+    expect(providersSrc).toContain("<ConfirmProvider>");
+    const stateIndexSrc = readFileSync(join(WEB_SRC, "state", "index.ts"), "utf8");
+    expect(stateIndexSrc).toContain("useConfirm");
+
+    const criticalViews = [
+      "components/views/HostsPowerCard.tsx",
+      "components/remote/RemoteFloatingBar.tsx",
+      "components/remote/RemoteQuickDeckSheet.tsx",
+      "components/security/SessionsSection.tsx",
+      "components/security/PinSection.tsx",
+      "components/security/PasskeySection.tsx",
+      "components/PicturePanel.tsx",
+      "components/ModeDeck.tsx",
+      "components/inspector/RawVcpWorkbench.tsx",
+      "components/views/BridgesView.tsx",
+      "components/views/settings/PeerAndProfileCard.tsx",
+      "components/views/settings/HostsRemoteSettingsCard.tsx",
+      "components/ActivityLogsPanel.tsx",
+    ];
+    for (const rel of criticalViews) {
+      const src = readFileSync(join(WEB_SRC, rel), "utf8");
+      expect(src).toContain("useConfirm");
+    }
+
+    const forbidden: string[] = [];
+    for (const file of walkFiles(WEB_SRC, /\.(tsx?|jsx?)$/)) {
+      const src = readFileSync(file, "utf8");
+      if (/\bwindow\.(?:confirm|alert|prompt)\s*\(|<dialog\b/i.test(src)) {
+        forbidden.push(file.slice(WEB_SRC.length + 1));
+      }
+    }
+    expect(forbidden).toEqual([]);
+  });
 });

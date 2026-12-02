@@ -149,6 +149,7 @@ export function RemoteDesktopCanvas(props: RemoteDesktopCanvasProps) {
         onExpandedChange={props.onBarExpandedChange}
         keyboardOpen={props.keyboardOpen}
         hostOs={props.hostOs}
+        hostLabel={remote.activeHost?.label ?? remote.activeHostId ?? undefined}
         inputMode={remote.inputMode}
         onToggleInputMode={() => remote.setInputMode(remote.inputMode === "trackpad" ? "direct" : "trackpad")}
         audioMuted={remote.audioMuted}

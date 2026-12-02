@@ -150,21 +150,67 @@ impl HostsSubPane {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmTone {
+    Warning,
+    Danger,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAction {
     LockHost(String),
     SleepHost(String),
     KillSession(String),
     KillAllSessions,
+    MirrorRepair,
+    SwapPbp,
+    StopKvm,
+    StopAudio,
 }
 
 impl ConfirmAction {
+    pub fn tone(&self) -> ConfirmTone {
+        match self {
+            Self::SleepHost(_) | Self::KillAllSessions => ConfirmTone::Danger,
+            Self::LockHost(_)
+            | Self::KillSession(_)
+            | Self::MirrorRepair
+            | Self::SwapPbp
+            | Self::StopKvm
+            | Self::StopAudio => ConfirmTone::Warning,
+        }
+    }
+
+    pub fn dialog_title(&self) -> &'static str {
+        match self.tone() {
+            ConfirmTone::Danger => " !! Confirm Action · DANGER ",
+            ConfirmTone::Warning => " ! Confirm Action ",
+        }
+    }
+
     pub fn summary(&self) -> String {
         match self {
             Self::LockHost(id) => format!("Lock host '{id}'?"),
             Self::SleepHost(id) => format!("Put host '{id}' to sleep?"),
             Self::KillSession(id) => format!("Disconnect remote session '{id}'?"),
             Self::KillAllSessions => "Terminate ALL active remote sessions?".to_string(),
+            Self::MirrorRepair => "Repair display mirroring topology?".to_string(),
+            Self::SwapPbp => "Swap Split PBP left/right sides?".to_string(),
+            Self::StopKvm => "Stop active KVM keyboard/mouse bridge?".to_string(),
+            Self::StopAudio => "Stop active 48 kHz LAN audio bridge?".to_string(),
+        }
+    }
+
+    pub fn detail(&self) -> &'static str {
+        match self {
+            Self::LockHost(_) => "Locks the remote OS session immediately until unlocked locally.",
+            Self::SleepHost(_) => "Suspends the host and drops active remote, KVM, and audio links.",
+            Self::KillSession(_) => "Ends the selected remote desktop stream immediately.",
+            Self::KillAllSessions => "Force-disconnects every active remote viewer on this daemon.",
+            Self::MirrorRepair => "Re-applies display mirror arrangement; monitors may briefly blank.",
+            Self::SwapPbp => "Swaps physical PBP inputs and flips KVM screen-edge alignment.",
+            Self::StopKvm => "Disconnects shared mouse & keyboard routing across screens.",
+            Self::StopAudio => "Halts low-latency 48 kHz LAN audio streaming between hosts.",
         }
     }
 }

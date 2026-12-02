@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { useI18n } from "../../i18n";
 import type { PublicPasskeyView } from "../../lib/api";
 import { COLLAPSE_TRANSITION } from "../../lib/motion";
+import { useConfirm } from "../../state";
 import { QrSvg } from "../QrSvg";
 import { ActionButton } from "../ui/Button";
 import { FieldInput } from "../ui/FieldPrimitives";
@@ -39,8 +40,20 @@ export function PasskeySection({
   onIssuePair,
 }: PasskeySectionProps) {
   const { t, locale } = useI18n();
+  const requestConfirm = useConfirm();
   const [copied, setCopied] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const handleConfirmDelete = async (pk: PublicPasskeyView) => {
+    const ok = await requestConfirm({
+      tone: "danger",
+      title: t("confirm.deletePasskeyTitle"),
+      description: t("confirm.deletePasskeyDesc"),
+      targetLabel: pk.label,
+      detail: pk.rpId ? `FIDO2 · ${pk.rpId}` : undefined,
+      confirmLabel: t("confirm.deletePasskeyBtn"),
+    });
+    if (ok) onDeletePasskey(pk.id);
+  };
 
   return (
     <div className="flex flex-col gap-2">
@@ -60,7 +73,6 @@ export function PasskeySection({
       ) : (
         passkeys.map((pk) => {
           const deleting = busy === `pk:del:${pk.id}`;
-          const isConfirming = confirmDeleteId === pk.id;
           return (
             <div
               key={pk.id}
@@ -80,48 +92,19 @@ export function PasskeySection({
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                {!isConfirming && (
-                  <span className="text-[12.5px] font-medium text-lock">{t("security.active")}</span>
-                )}
-                {isConfirming ? (
-                  <div className="flex items-center gap-1.5">
-                    <ActionButton
-                      variant="fault"
-                      size="sm"
-                      disabled={busy !== null}
-                      loading={deleting}
-                      onClick={() => {
-                        setConfirmDeleteId(null);
-                        onDeletePasskey(pk.id);
-                      }}
-                      className="min-h-[36px] px-2.5 text-[12px]"
-                    >
-                      {t("security.confirmDelete")}
-                    </ActionButton>
-                    <ActionButton
-                      variant="well"
-                      size="sm"
-                      disabled={busy !== null}
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="min-h-[36px] px-2.5 text-[12px]"
-                    >
-                      {t("security.cancel")}
-                    </ActionButton>
-                  </div>
-                ) : (
-                  <ActionButton
-                    variant="fault-ghost"
-                    size="sm"
-                    iconOnly
-                    disabled={busy !== null}
-                    loading={deleting}
-                    onClick={() => setConfirmDeleteId(pk.id)}
-                    className="h-10 w-10 rounded-[8px] text-ink-3 lg:h-8 lg:w-8"
-                    aria-label={`Delete ${pk.label}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </ActionButton>
-                )}
+                <span className="text-[12.5px] font-medium text-lock">{t("security.active")}</span>
+                <ActionButton
+                  variant="fault-ghost"
+                  size="sm"
+                  iconOnly
+                  disabled={busy !== null}
+                  loading={deleting}
+                  onClick={() => void handleConfirmDelete(pk)}
+                  className="h-10 w-10 rounded-[8px] text-ink-3 lg:h-8 lg:w-8"
+                  aria-label={`Delete ${pk.label}`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </ActionButton>
               </div>
             </div>
           );

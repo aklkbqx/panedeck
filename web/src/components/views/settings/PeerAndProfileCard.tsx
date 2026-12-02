@@ -1,9 +1,9 @@
 import { RotateCcw } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useState } from "react";
 import { useI18n } from "../../../i18n";
 import type { PublicMonitorConfig } from "../../../lib/api";
 import { COLLAPSE_TRANSITION } from "../../../lib/motion";
+import { useConfirm } from "../../../state";
 import { ActionButton } from "../../ui/Button";
 import { FieldInput, SettingSection } from "../../ui/FieldPrimitives";
 import { SettingToggleRow } from "../../ui/ToggleSwitch";
@@ -16,7 +16,18 @@ interface PeerAndProfileCardProps {
 
 export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
   const { t } = useI18n();
-  const [confirmReset, setConfirmReset] = useState(false);
+  const requestConfirm = useConfirm();
+
+  const handleConfirmResetDefaults = async () => {
+    const ok = await requestConfirm({
+      tone: "danger",
+      title: t("confirm.resetDisplayDefaultsTitle"),
+      description: t("confirm.resetDisplayDefaultsDesc"),
+      targetLabel: config.profileId || "generic-mccs",
+      confirmLabel: t("confirm.resetDisplayDefaultsBtn"),
+    });
+    if (ok) void form.handleResetDisplayDefaults();
+  };
 
   return (
     <div className="flex flex-col gap-5">
@@ -141,47 +152,18 @@ export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
             {t("settingsDlg.resetSectionDesc", { profile: config.profileId || "generic-mccs" })}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            {confirmReset ? (
-              <>
-                <ActionButton
-                  variant="fault-soft"
-                  size="sm"
-                  loading={form.resetting}
-                  onClick={() => {
-                    setConfirmReset(false);
-                    void form.handleResetDisplayDefaults();
-                  }}
-                  className="min-h-[40px] sm:min-h-[36px]"
-                >
-                  {!form.resetting && <RotateCcw className="h-3.5 w-3.5" />}
-                  <span>
-                    {form.resetting ? t("settingsDlg.resetBusy") : t("settingsDlg.resetConfirmBtn")}
-                  </span>
-                </ActionButton>
-                <ActionButton
-                  variant="bay"
-                  size="sm"
-                  disabled={form.resetting}
-                  onClick={() => setConfirmReset(false)}
-                  className="min-h-[40px] text-ink-2 hover:text-ink sm:min-h-[36px]"
-                >
-                  {t("settingsDlg.resetCancelBtn")}
-                </ActionButton>
-              </>
-            ) : (
-              <ActionButton
-                variant="bay"
-                size="sm"
-                loading={form.resetting}
-                onClick={() => setConfirmReset(true)}
-                className="min-h-[40px] sm:min-h-[36px]"
-              >
-                {!form.resetting && <RotateCcw className="h-3.5 w-3.5 text-ink-2" />}
-                <span>
-                  {form.resetting ? t("settingsDlg.resetBusy") : t("settingsDlg.resetBtn")}
-                </span>
-              </ActionButton>
-            )}
+            <ActionButton
+              variant="fault-soft"
+              size="sm"
+              loading={form.resetting}
+              onClick={() => void handleConfirmResetDefaults()}
+              className="min-h-[40px] sm:min-h-[36px]"
+            >
+              {!form.resetting && <RotateCcw className="h-3.5 w-3.5" />}
+              <span>
+                {form.resetting ? t("settingsDlg.resetBusy") : t("settingsDlg.resetBtn")}
+              </span>
+            </ActionButton>
           </div>
         </div>
       </SettingSection>

@@ -402,4 +402,71 @@ mod tests {
         assert!(!needs_poll);
         assert_eq!(app.snapshot.ddc.values["0x10"].current, 95);
     }
+
+    #[test]
+    fn confirm_modal_guards_disruptive_actions_and_supports_confirm_and_cancel() {
+        let mut snap = StateSnapshot::default();
+        snap.ok = true;
+        snap.displays.push(DisplayInfo { id: "d0".into(), service_index: Some(0), ddc_supported: true, ..Default::default() });
+        snap.kvm.server_running = true;
+        snap.audio.active = false;
+        snap.hosts_status.insert("win-pc".into(), HostRuntimeStatus { host_id: "win-pc".into(), power_state: "online".into(), ..Default::default() });
+
+        let mut app = AppState::new(
+            TransportMode::Daemon { base_url: "http://127.0.0.1:3190".into() },
+            snap,
+            TuiTheme::truecolor(),
+            "http://127.0.0.1:3190".into(),
+            None,
+        );
+        app.remote_sessions.push(RemoteSessionItem { id: "rs-1".into(), ..Default::default() });
+
+        // Fast 1-key actions stay immediate (no confirm modal)
+        assert_eq!(app.handle_key(key(KeyCode::Char('1'))), Some(TuiAction::SwitchMode("mac")));
+        assert_eq!(app.handle_key(key(KeyCode::Char('u'))), Some(TuiAction::ToggleUsb));
+        assert_eq!(app.handle_key(key(KeyCode::Char('a'))), Some(TuiAction::ToggleAudio)); // start audio = 1-key
+        assert_eq!(app.confirm, None);
+
+        // MirrorRepair: `m` prompts -> `Esc` cancels -> `m` prompts -> `y` confirms
+        assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::MirrorRepair));
+        assert_eq!(app.handle_key(key(KeyCode::Char('q'))), None); // swallowed while modal open
+        assert!(!app.should_quit);
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+        assert_eq!(app.confirm, None);
+        assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
+        assert_eq!(app.handle_key(key(KeyCode::Char('y'))), Some(TuiAction::MirrorRepair));
+
+        // SwapPbp: `s` prompts -> `Enter` confirms
+        assert_eq!(app.handle_key(key(KeyCode::Char('s'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::SwapPbp));
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(TuiAction::SwapPbp));
+
+        // StopKvm & StopAudio when active prompt confirm; stale state before confirm is race-safe
+        assert_eq!(app.handle_key(key(KeyCode::Char('K'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::StopKvm));
+        assert_eq!(app.handle_key(key(KeyCode::Char('n'))), None);
+        assert_eq!(app.handle_key(key(KeyCode::Char('K'))), None);
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(TuiAction::ToggleKvm));
+        app.snapshot.audio.active = true;
+        assert_eq!(app.handle_key(key(KeyCode::Char('a'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::StopAudio));
+        app.snapshot.audio.active = false; // stopped externally while modal open
+        assert_eq!(app.handle_key(key(KeyCode::Char('y'))), None);
+
+        // Hosts tab: Sleep (`S` + Enter), KillSession (`x` + Esc), KillAllSessions (`X` + y)
+        app.active_view = TuiView::Hosts;
+        app.hosts_pane = HostsSubPane::Hosts;
+        assert_eq!(app.handle_key(key(KeyCode::Char('S'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::SleepHost("win-pc".into())));
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(TuiAction::PowerHost { host_id: "win-pc".into(), action: "sleep" }));
+
+        app.hosts_pane = HostsSubPane::Sessions;
+        assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::KillSession("rs-1".into())));
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+        assert_eq!(app.handle_key(key(KeyCode::Char('X'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::KillAllSessions));
+        assert_eq!(app.handle_key(key(KeyCode::Char('y'))), Some(TuiAction::KillAllSessions));
+    }
 }

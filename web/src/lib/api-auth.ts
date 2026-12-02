@@ -321,7 +321,13 @@ export async function postAuthLogoutAll() {
 }
 
 export async function postAuthRotateToken() {
-  const { data } = await deckFetch<{ ok: boolean; rotated?: boolean; error?: string }>(
+  const { data } = await deckFetch<{
+    ok: boolean;
+    rotated?: boolean;
+    revokedTokenSessions?: number;
+    envOverrideWarning?: boolean;
+    error?: string;
+  }>(
     "/api/auth/token/rotate",
     { method: "POST" }
   );

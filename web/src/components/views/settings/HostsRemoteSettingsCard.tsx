@@ -1,7 +1,7 @@
 import { Plus, Radar, Server, Trash2 } from "lucide-react";
-import { useState } from "react";
 import { useI18n, type MessageKey } from "../../../i18n";
 import type { HostNode, HostPowerCapability } from "../../../lib/api";
+import { useConfirm } from "../../../state";
 import { AlertBanner } from "../../ui/AlertBanner";
 import { ActionButton } from "../../ui/Button";
 import { CollapsibleRow, FieldInput, SettingSection } from "../../ui/FieldPrimitives";
@@ -137,7 +137,19 @@ function HostDraftEditor({
   form: SettingsFormHandle;
 }) {
   const { t } = useI18n();
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const requestConfirm = useConfirm();
+
+  const handleConfirmRemoveHost = async () => {
+    const ok = await requestConfirm({
+      tone: "danger",
+      title: t("confirm.removeHostTitle"),
+      description: t("confirm.removeHostDesc"),
+      targetLabel: host.label || host.id,
+      detail: host.ip.trim() || host.peerUrl.trim() || undefined,
+      confirmLabel: t("confirm.removeHostBtn"),
+    });
+    if (ok) form.removeHostDraft(host.id);
+  };
 
   const roleOptions: SelectOption[] = [
     { value: "primary", label: t("hosts.rolePrimary") },
@@ -251,39 +263,15 @@ function HostDraftEditor({
 
         {allHosts.length > 1 && (
           <div className="flex items-center justify-end gap-2 pt-1">
-            {confirmRemove ? (
-              <>
-                <ActionButton
-                  variant="fault"
-                  size="xs"
-                  onClick={() => {
-                    setConfirmRemove(false);
-                    form.removeHostDraft(host.id);
-                  }}
-                  className="min-h-[44px] sm:min-h-[32px]"
-                >
-                  <span>{t("hosts.confirmRemoveHost")}</span>
-                </ActionButton>
-                <ActionButton
-                  variant="well"
-                  size="xs"
-                  onClick={() => setConfirmRemove(false)}
-                  className="min-h-[44px] sm:min-h-[32px]"
-                >
-                  <span>{t("hosts.cancel")}</span>
-                </ActionButton>
-              </>
-            ) : (
-              <ActionButton
-                variant="fault-ghost"
-                size="xs"
-                onClick={() => setConfirmRemove(true)}
-                className="min-h-[44px] sm:min-h-[32px]"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>{t("hosts.removeHost")}</span>
-              </ActionButton>
-            )}
+            <ActionButton
+              variant="fault-ghost"
+              size="xs"
+              onClick={() => void handleConfirmRemoveHost()}
+              className="min-h-[44px] sm:min-h-[32px]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{t("hosts.removeHost")}</span>
+            </ActionButton>
           </div>
         )}
       </div>

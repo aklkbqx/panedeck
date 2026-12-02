@@ -1,7 +1,7 @@
 import { PowerOff, RefreshCw } from "lucide-react";
 import { useConsoleActions } from "../../hooks/useConsoleActions";
 import { useI18n } from "../../i18n";
-import { useConsoleRemote, useConsoleTelemetry } from "../../state";
+import { useConfirm, useConsoleRemote, useConsoleTelemetry } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
 import {
@@ -59,12 +59,23 @@ function BridgesHeaderActions({
 
 export function BridgesView() {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
   const { state, busyAction, syncState, refreshing, load } = useConsoleTelemetry();
   const remote = useConsoleRemote();
   const actions = useConsoleActions();
   const anyBridgeActive = Boolean(state?.kvm?.serverRunning || state?.audio?.active);
   const stopAllBusy = busyAction === "workflow:stop-all";
   const peerHost = state?.config.hosts?.find((h) => h.role === "peer") ?? state?.config.hosts?.[1];
+
+  const handleStopAllWithConfirm = async () => {
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.stopAllBridgesTitle"),
+      description: t("confirm.stopAllBridgesDesc"),
+      confirmLabel: t("confirm.stopAllBridgesBtn"),
+    });
+    if (ok) void actions.handleStopAllWorkflow();
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5">
@@ -83,7 +94,7 @@ export function BridgesView() {
             stopAllBusy={stopAllBusy}
             busyAction={busyAction}
             onRefresh={() => void load(false)}
-            onStopAll={() => void actions.handleStopAllWorkflow()}
+            onStopAll={() => void handleStopAllWithConfirm()}
           />
         }
       />
@@ -123,7 +134,7 @@ export function BridgesView() {
           syncState={syncState}
           onToggleAudio={() => void actions.handleToggleAudio()}
           onSelectAudioOutput={(dev) => void actions.handleSelectAudioOutput(dev)}
-          onStopAllWorkflow={() => void actions.handleStopAllWorkflow()}
+          onStopAllWorkflow={() => void handleStopAllWithConfirm()}
         />
         <UsbHubCard
           state={state}

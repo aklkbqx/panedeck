@@ -5,6 +5,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, 
 use ratatui::Frame;
 
 use crate::tui::app::{AppState, ConfirmAction};
+use crate::tui::types::ConfirmTone;
 use crate::tui::widgets::panel_block;
 use crate::ui::theme::{format_input_value, vcp_register_name, TuiTheme};
 
@@ -219,31 +220,93 @@ pub fn render_help_modal(frame: &mut Frame, area: Rect, theme: &TuiTheme) {
 }
 
 pub fn render_confirm_modal(frame: &mut Frame, area: Rect, action: &ConfirmAction, theme: &TuiTheme) {
-    let modal_rect = centered_safe_rect(area, 56, 7);
+    let modal_rect = centered_safe_rect(area, 64, 9);
     frame.render_widget(Clear, modal_rect);
+    let accent = match action.tone() {
+        ConfirmTone::Danger => theme.crimson,
+        ConfirmTone::Warning => theme.orange,
+    };
+    let confirm_key_color = match action.tone() {
+        ConfirmTone::Danger => theme.crimson,
+        ConfirmTone::Warning => theme.emerald,
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.orange))
+        .border_style(Style::default().fg(accent).add_modifier(Modifier::BOLD))
         .style(Style::default().bg(theme.elevated).fg(theme.text))
         .title(Span::styled(
-            " Confirm Action ",
-            Style::default().fg(theme.orange).add_modifier(Modifier::BOLD),
+            action.dialog_title(),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         ));
 
-    let lines = vec![
-        Line::from(""),
-        Line::from(Span::styled(
-            format!("  {}", action.summary()),
-            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("  [y/Enter] ", Style::default().fg(theme.emerald).add_modifier(Modifier::BOLD)),
-            Span::raw("Confirm    "),
-            Span::styled("[n/Esc] ", Style::default().fg(theme.crimson).add_modifier(Modifier::BOLD)),
-            Span::raw("Cancel"),
-        ]),
-    ];
+    let mut lines = Vec::with_capacity(6);
+    if modal_rect.height >= 9 {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(Span::styled(
+        format!("  {}", action.summary()),
+        Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(Span::styled(
+        format!("  {}", action.detail()),
+        Style::default().fg(theme.muted),
+    )));
+    if modal_rect.height >= 8 {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(vec![
+        Span::styled(
+            "  [y/Enter] ",
+            Style::default().fg(confirm_key_color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("Confirm", Style::default().fg(theme.text).add_modifier(Modifier::BOLD)),
+        Span::raw("   "),
+        Span::styled(
+            "[n/Esc] ",
+            Style::default().fg(theme.amber).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("Cancel", Style::default().fg(theme.muted)),
+    ]));
     frame.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: true }), modal_rect);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn renders_warning_and_danger_confirm_modals_across_sizes() {
+        let cases = [
+            (ConfirmAction::LockHost("win-pc".into()), "! Confirm Action", "Lock host 'win-pc'?"),
+            (ConfirmAction::SleepHost("win-pc".into()), "DANGER", "Put host 'win-pc' to sleep?"),
+            (ConfirmAction::KillSession("rs-1".into()), "! Confirm Action", "Disconnect remote session 'rs-1'?"),
+            (ConfirmAction::KillAllSessions, "DANGER", "Terminate ALL active remote sessions?"),
+            (ConfirmAction::MirrorRepair, "! Confirm Action", "Repair display mirroring topology?"),
+            (ConfirmAction::SwapPbp, "! Confirm Action", "Swap Split PBP left/right sides?"),
+            (ConfirmAction::StopKvm, "! Confirm Action", "Stop active KVM keyboard/mouse bridge?"),
+            (ConfirmAction::StopAudio, "! Confirm Action", "Stop active 48 kHz LAN audio bridge?"),
+        ];
+        for (w, h) in [(60, 18), (80, 24), (120, 32)] {
+            for (action, title_snip, prompt_snip) in &cases {
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                let theme = TuiTheme::truecolor();
+                term.draw(|f| render_confirm_modal(f, f.area(), action, &theme)).unwrap();
+                let buf = term.backend().buffer();
+                let mut txt = String::new();
+                for y in 0..buf.area.height {
+                    for x in 0..buf.area.width {
+                        txt.push_str(buf[(x, y)].symbol());
+                    }
+                    txt.push('\n');
+                }
+                assert!(txt.contains(title_snip), "missing title '{title_snip}' at {w}x{h}");
+                assert!(txt.contains(prompt_snip), "missing prompt '{prompt_snip}' at {w}x{h}");
+                assert!(txt.contains("[y/Enter] Confirm"), "missing confirm footer at {w}x{h}");
+                assert!(txt.contains("[n/Esc] Cancel"), "missing cancel footer at {w}x{h}");
+            }
+        }
+    }
 }

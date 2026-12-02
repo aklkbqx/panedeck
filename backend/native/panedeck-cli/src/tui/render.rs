@@ -72,10 +72,10 @@ pub fn render_app(frame: &mut Frame, state: &mut AppState) {
 
     render_footer(frame, root[3], state);
 
-    if state.show_help {
-        render_help_modal(frame, area, &theme);
-    } else if let Some(action) = &state.confirm {
+    if let Some(action) = &state.confirm {
         render_confirm_modal(frame, area, action, &theme);
+    } else if state.show_help {
+        render_help_modal(frame, area, &theme);
     }
 }
 

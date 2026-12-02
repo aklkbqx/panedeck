@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { ConfirmProvider } from "./ConfirmContext";
 import { ConsoleAuthProvider } from "./ConsoleAuthContext";
 import { ConsoleControlsProvider } from "./ConsoleControlsContext";
 import { ConsoleNavProvider } from "./ConsoleNavContext";
@@ -7,12 +8,14 @@ import { ConsoleTelemetryProvider } from "./ConsoleTelemetryContext";
 
 /**
  * Public / shell-level providers safe to mount on `/login` and during initial session boot.
- * Holds only theme/responsive nav preferences and session authentication state.
+ * Holds only theme/responsive nav preferences, global confirm modal host, and session auth state.
  */
 export function AppShellProviders({ children }: { children: ReactNode }) {
   return (
     <ConsoleNavProvider>
-      <ConsoleAuthProvider>{children}</ConsoleAuthProvider>
+      <ConfirmProvider>
+        <ConsoleAuthProvider>{children}</ConsoleAuthProvider>
+      </ConfirmProvider>
     </ConsoleNavProvider>
   );
 }

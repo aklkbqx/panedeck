@@ -1,4 +1,11 @@
 export {
+  ConfirmProvider,
+  useConfirm,
+  type ConfirmFn,
+  type ConfirmModalOptions,
+  type ConfirmTone,
+} from "./ConfirmContext";
+export {
   ConsoleAuthProvider,
   useConsoleAuth,
   type AuthState,

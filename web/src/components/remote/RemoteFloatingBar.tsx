@@ -26,6 +26,7 @@ import {
   writeStoredDockSide,
   type RemoteDockSide,
 } from "../../state/remote-context-types";
+import { useConfirm } from "../../state";
 import { ActionButton } from "../ui/Button";
 import {
   RemoteModifierRail,
@@ -42,6 +43,7 @@ interface RemoteFloatingBarProps {
   onExpandedChange: (next: boolean) => void;
   keyboardOpen: boolean;
   hostOs: string;
+  hostLabel?: string;
   inputMode: RemoteInputMode;
   onToggleInputMode: () => void;
   audioMuted: boolean;
@@ -75,6 +77,132 @@ interface RemoteFloatingBarProps {
   onKillAll: () => void;
 }
 
+function RemoteSessionMenu({
+  hostLabel,
+  onMinimize,
+  onDisconnect,
+  onKillAll,
+}: {
+  hostLabel?: string;
+  onMinimize: () => void;
+  onDisconnect: (opts?: { lockHost?: boolean; sleepHost?: boolean }) => void;
+  onKillAll: () => void;
+}) {
+  const { t } = useI18n();
+  const requestConfirm = useConfirm();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const handleLockAndDisconnect = async () => {
+    setMenuOpen(false);
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.remoteLockDisconnectTitle"),
+      description: t("confirm.remoteLockDisconnectDesc"),
+      targetLabel: hostLabel,
+      confirmLabel: t("confirm.remoteLockDisconnectBtn"),
+    });
+    if (ok) onDisconnect({ lockHost: true });
+  };
+
+  const handleSleepAndDisconnect = async () => {
+    setMenuOpen(false);
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.remoteSleepDisconnectTitle"),
+      description: t("confirm.remoteSleepDisconnectDesc"),
+      targetLabel: hostLabel,
+      confirmLabel: t("confirm.remoteSleepDisconnectBtn"),
+    });
+    if (ok) onDisconnect({ sleepHost: true });
+  };
+
+  const handleKillAll = async () => {
+    setMenuOpen(false);
+    const ok = await requestConfirm({
+      tone: "danger",
+      title: t("confirm.remoteKillAllTitle"),
+      description: t("confirm.remoteKillAllDesc"),
+      confirmLabel: t("confirm.remoteKillAllBtn"),
+    });
+    if (ok) onKillAll();
+  };
+
+  return (
+    <Popover isOpen={menuOpen} onOpenChange={setMenuOpen}>
+      <Popover.Trigger>
+        <ActionButton
+          variant="fault-soft"
+          size="sm"
+          iconOnly
+          aria-label={t("remote.sessionMenu")}
+          className="min-h-[44px] min-w-[44px] shrink-0 md:min-h-[36px] md:min-w-[36px]"
+        >
+          <PowerOff className="h-4 w-4" />
+        </ActionButton>
+      </Popover.Trigger>
+      <Popover.Content
+        placement="top end"
+        offset={10}
+        className="w-56 rounded-[14px] bg-bay p-2 text-ink shadow-(--popover-shadow)"
+      >
+        <Popover.Dialog className="flex flex-col gap-1 outline-none">
+          <ActionButton
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setMenuOpen(false);
+              onMinimize();
+            }}
+            className="min-h-[40px] w-full justify-start md:min-h-[34px]"
+          >
+            <Minimize2 className="h-3.5 w-3.5" />
+            <span>{t("remote.minimize")}</span>
+          </ActionButton>
+          <ActionButton
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setMenuOpen(false);
+              onDisconnect();
+            }}
+            className="min-h-[40px] w-full justify-start md:min-h-[34px]"
+          >
+            <PowerOff className="h-3.5 w-3.5" />
+            <span>{t("remote.disconnect")}</span>
+          </ActionButton>
+          <ActionButton
+            variant="ghost"
+            size="sm"
+            onClick={() => void handleLockAndDisconnect()}
+            className="min-h-[40px] w-full justify-start md:min-h-[34px]"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            <span>{t("remote.lockAndDisconnect")}</span>
+          </ActionButton>
+          <ActionButton
+            variant="ghost"
+            size="sm"
+            onClick={() => void handleSleepAndDisconnect()}
+            className="min-h-[40px] w-full justify-start md:min-h-[34px]"
+          >
+            <Moon className="h-3.5 w-3.5" />
+            <span>{t("remote.sleepHost")}</span>
+          </ActionButton>
+          <ActionButton
+            variant="fault-soft"
+            size="sm"
+            onClick={() => void handleKillAll()}
+            className="mt-1 min-h-[40px] w-full justify-start md:min-h-[34px]"
+          >
+            <ShieldOff className="h-3.5 w-3.5" />
+            <span>{t("remote.killAll")}</span>
+          </ActionButton>
+        </Popover.Dialog>
+      </Popover.Content>
+    </Popover>
+  );
+}
+
 /**
  * Thumb-zone collapsible, edge-dockable Floating Action Bar for Mobile & Desktop Remote.
  * Persists Bottom/Left/Right dock side, honors 44px mobile touch targets, and docks above IME.
@@ -84,6 +212,7 @@ export function RemoteFloatingBar({
   onExpandedChange,
   keyboardOpen,
   hostOs,
+  hostLabel,
   inputMode,
   onToggleInputMode,
   audioMuted,
@@ -291,47 +420,12 @@ export function RemoteFloatingBar({
                 <span>{t("remote.quickDeck")}</span>
               </ActionButton>
 
-              <Popover>
-                <Popover.Trigger>
-                  <ActionButton
-                    variant="fault-soft"
-                    size="sm"
-                    iconOnly
-                    aria-label={t("remote.sessionMenu")}
-                    className="min-h-[44px] min-w-[44px] shrink-0 md:min-h-[36px] md:min-w-[36px]"
-                  >
-                    <PowerOff className="h-4 w-4" />
-                  </ActionButton>
-                </Popover.Trigger>
-                <Popover.Content
-                  placement="top end"
-                  offset={10}
-                  className="w-56 rounded-[14px] bg-bay p-2 text-ink shadow-(--popover-shadow)"
-                >
-                  <Popover.Dialog className="flex flex-col gap-1 outline-none">
-                    <ActionButton variant="ghost" size="sm" onClick={onMinimize} className="min-h-[40px] w-full justify-start md:min-h-[34px]">
-                      <Minimize2 className="h-3.5 w-3.5" />
-                      <span>{t("remote.minimize")}</span>
-                    </ActionButton>
-                    <ActionButton variant="ghost" size="sm" onClick={() => onDisconnect()} className="min-h-[40px] w-full justify-start md:min-h-[34px]">
-                      <PowerOff className="h-3.5 w-3.5" />
-                      <span>{t("remote.disconnect")}</span>
-                    </ActionButton>
-                    <ActionButton variant="ghost" size="sm" onClick={() => onDisconnect({ lockHost: true })} className="min-h-[40px] w-full justify-start md:min-h-[34px]">
-                      <Lock className="h-3.5 w-3.5" />
-                      <span>{t("remote.lockAndDisconnect")}</span>
-                    </ActionButton>
-                    <ActionButton variant="ghost" size="sm" onClick={() => onDisconnect({ sleepHost: true })} className="min-h-[40px] w-full justify-start md:min-h-[34px]">
-                      <Moon className="h-3.5 w-3.5" />
-                      <span>{t("remote.sleepHost")}</span>
-                    </ActionButton>
-                    <ActionButton variant="fault-soft" size="sm" onClick={onKillAll} className="mt-1 min-h-[40px] w-full justify-start md:min-h-[34px]">
-                      <ShieldOff className="h-3.5 w-3.5" />
-                      <span>{t("remote.killAll")}</span>
-                    </ActionButton>
-                  </Popover.Dialog>
-                </Popover.Content>
-              </Popover>
+              <RemoteSessionMenu
+                hostLabel={hostLabel}
+                onMinimize={onMinimize}
+                onDisconnect={onDisconnect}
+                onKillAll={onKillAll}
+              />
             </div>
 
             <RemoteModifierRail

@@ -11,6 +11,7 @@ import {
   fetchSessions,
   postAuthLogoutAll,
   postAuthPairIssue,
+  postAuthRotateToken,
   postPasskeyRegisterOptions,
   postPasskeyRegisterVerify,
   putAuthPin,
@@ -277,6 +278,23 @@ export function useSecurityData({
     }
   };
 
+  const handleRotateToken = async () => {
+    if (busy !== null) return;
+    setBusy("tok:rotate");
+    const res = await postAuthRotateToken();
+    setBusy(null);
+    if (res.ok) {
+      if (res.envOverrideWarning) {
+        toast.warning(t("security.tokenRotatedEnvWarn"));
+      } else {
+        toast.success(t("security.tokenRotated"));
+      }
+      void loadAll();
+    } else {
+      toast.error(t("security.tokenRotateFailed"));
+    }
+  };
+
   return {
     loadingInitial,
     passkeys,
@@ -302,5 +320,6 @@ export function useSecurityData({
     handleToggleAccess,
     handleDisconnectRemote,
     handleKillAllRemote,
+    handleRotateToken,
   };
 }

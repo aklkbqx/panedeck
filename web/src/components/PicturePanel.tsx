@@ -10,7 +10,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { useConsoleActions } from "../hooks/useConsoleActions";
 import { useI18n } from "../i18n";
 import {
@@ -20,6 +20,7 @@ import {
 } from "../lib/api";
 import { EASE_OUT } from "../lib/motion";
 import {
+  useConfirm,
   useConsoleControls,
   useConsoleNav,
   useConsoleTelemetry,
@@ -272,6 +273,12 @@ const PresetsSection = memo(function PresetsSection({
   );
 });
 
+function isStandbyPreset(preset: PresetEntry): boolean {
+  return preset.actions.some(
+    (action) => action.vcp.trim().toLowerCase() === "0xd6" && Number(action.value) >= 2
+  );
+}
+
 function ResetPictureControl({
   isBusy,
   resetBusy,
@@ -284,41 +291,17 @@ function ResetPictureControl({
   onReset: () => void;
 }) {
   const { t } = useI18n();
-  const [confirmReset, setConfirmReset] = useState(false);
+  const requestConfirm = useConfirm();
 
-  if (confirmReset) {
-    return (
-      <div className="flex items-center gap-1.5">
-        <ActionButton
-          variant="signal"
-          size="xs"
-          disabled={isBusy}
-          loading={resetBusy}
-          onClick={() => {
-            setConfirmReset(false);
-            onReset();
-          }}
-          className={isRail ? "h-7 min-h-[28px] px-2 text-[11.5px]" : "min-h-[36px] px-2.5 text-[12px]"}
-        >
-          {!resetBusy && <RotateCcw className="h-3 w-3" />}
-          <span>{t("picture.resetConfirm")}</span>
-        </ActionButton>
-        <ActionButton
-          variant="well"
-          size="xs"
-          disabled={isBusy}
-          onClick={() => setConfirmReset(false)}
-          className={
-            isRail
-              ? "h-7 min-h-[28px] px-2 text-[11.5px] font-normal"
-              : "min-h-[36px] px-2.5 text-[12px] font-normal"
-          }
-        >
-          {t("picture.resetCancel")}
-        </ActionButton>
-      </div>
-    );
-  }
+  const handleClick = async () => {
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.resetPictureTitle"),
+      description: t("confirm.resetPictureDesc"),
+      confirmLabel: t("confirm.resetPictureBtn"),
+    });
+    if (ok) onReset();
+  };
 
   return (
     <ActionButton
@@ -326,7 +309,7 @@ function ResetPictureControl({
       size="xs"
       disabled={isBusy}
       loading={resetBusy}
-      onClick={() => setConfirmReset(true)}
+      onClick={() => void handleClick()}
       className={isRail ? "h-7 min-h-[28px] px-2 text-[11.5px]" : "min-h-[36px] px-2.5 text-[12px]"}
     >
       {!resetBusy && <RotateCcw className="h-3 w-3" />}
@@ -335,14 +318,9 @@ function ResetPictureControl({
   );
 }
 
-/**
- * Picture, Sound & Calibration Inspector:
- * - `variant="rail"`: compact vertical stack tuned for 316px–348px sticky right rail (>=1280px)
- * - `variant="panel"`: spacious panel layout for tablet/mobile
- * - Each fader subscribes independently via useVcpControl() so dragging Contrast NEVER re-renders Brightness or Shell!
- */
 export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
   const { setActiveView } = useConsoleNav();
   const { state, busyAction, displays, activeDisplayTarget } = useConsoleTelemetry();
   const actions = useConsoleActions();
@@ -381,8 +359,23 @@ export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
     [actions.handleToggleMute]
   );
   const handleRunPreset = useCallback(
-    (p: PresetEntry) => void actions.handleRunPreset(p),
-    [actions.handleRunPreset]
+    (preset: PresetEntry) => {
+      if (!isStandbyPreset(preset)) {
+        void actions.handleRunPreset(preset);
+        return;
+      }
+      void requestConfirm({
+        tone: "warning",
+        title: t("confirm.standbyPresetTitle"),
+        description: t("confirm.standbyPresetDesc"),
+        targetLabel: preset.name,
+        detail: "VCP 0xD6 · DPMS Standby",
+        confirmLabel: t("confirm.standbyPresetBtn"),
+      }).then((ok) => {
+        if (ok) void actions.handleRunPreset(preset);
+      });
+    },
+    [actions.handleRunPreset, requestConfirm, t]
   );
   const handleResetPicture = useCallback(
     () => void actions.handleResetPicture(),

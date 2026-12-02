@@ -1,6 +1,7 @@
 import { Terminal } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { VENDOR_CODES, type MonitorStatePayload } from "../../lib/api";
+import { useConfirm } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { CollapsibleRow, FieldInput } from "../ui/FieldPrimitives";
 import { InspectorScanSkeleton } from "../ui/Skeleton";
@@ -35,6 +36,20 @@ export function RawVcpWorkbench({
   onLoadCaps,
 }: RawVcpWorkbenchProps) {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
+
+  const handleConfirmRawSet = async () => {
+    const code = rawCode.trim() || "--";
+    const value = rawVal.trim() || "--";
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.rawVcpWriteTitle"),
+      description: t("confirm.rawVcpWriteDesc"),
+      targetLabel: `VCP ${code} = ${value}`,
+      confirmLabel: t("confirm.rawVcpWriteBtn"),
+    });
+    if (ok) onRawSet();
+  };
 
   return (
     <div className="rounded-[14px] bg-well/85 p-3.5">
@@ -99,7 +114,7 @@ export function RawVcpWorkbench({
               size="md"
               disabled={rawBusy !== null}
               loading={rawBusy === "set"}
-              onClick={onRawSet}
+              onClick={() => void handleConfirmRawSet()}
               className="w-full"
             >
               <span>{t("inspector.setBtn")}</span>

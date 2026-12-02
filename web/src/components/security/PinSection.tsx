@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useState, type FormEvent } from "react";
 import { useI18n } from "../../i18n";
 import { COLLAPSE_TRANSITION } from "../../lib/motion";
+import { useConfirm } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { FieldInput } from "../ui/FieldPrimitives";
 
@@ -22,10 +23,20 @@ export function PinSection({
   onRemovePin,
 }: PinSectionProps) {
   const { t, locale } = useI18n();
+  const requestConfirm = useConfirm();
   const [editingPin, setEditingPin] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
   const [newPin, setNewPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
+
+  const handleConfirmRemove = async () => {
+    const ok = await requestConfirm({
+      tone: "danger",
+      title: t("confirm.removePinTitle"),
+      description: t("confirm.removePinDesc"),
+      confirmLabel: t("confirm.removePinBtn"),
+    });
+    if (ok) void onRemovePin();
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -66,48 +77,22 @@ export function PinSection({
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {pinEnabled && !editingPin && (
-            confirmRemove ? (
-              <div className="flex items-center gap-1.5">
-                <ActionButton
-                  variant="fault"
-                  size="sm"
-                  disabled={busy !== null}
-                  loading={busy === "pin:del"}
-                  onClick={() => {
-                    setConfirmRemove(false);
-                    void onRemovePin();
-                  }}
-                >
-                  <span>{t("security.confirmRemove")}</span>
-                </ActionButton>
-                <ActionButton
-                  variant="well"
-                  size="sm"
-                  disabled={busy !== null}
-                  onClick={() => setConfirmRemove(false)}
-                >
-                  <span>{t("security.cancel")}</span>
-                </ActionButton>
-              </div>
-            ) : (
-              <ActionButton
-                variant="fault-ghost"
-                size="sm"
-                disabled={busy !== null}
-                loading={busy === "pin:del"}
-                onClick={() => setConfirmRemove(true)}
-                className="px-2.5 text-[12px]"
-              >
-                <span>{t("security.remove")}</span>
-              </ActionButton>
-            )
+            <ActionButton
+              variant="fault-ghost"
+              size="sm"
+              disabled={busy !== null}
+              loading={busy === "pin:del"}
+              onClick={() => void handleConfirmRemove()}
+              className="px-2.5 text-[12px]"
+            >
+              <span>{t("security.remove")}</span>
+            </ActionButton>
           )}
           <ActionButton
             variant="bay"
             size="sm"
             disabled={busy !== null}
             onClick={() => {
-              setConfirmRemove(false);
               setEditingPin((v) => !v);
               setNewPin("");
               setConfirmPin("");
