@@ -49,7 +49,9 @@ export async function buildSplitFailureResponse(opts: {
   const [finalUsb, windowsReachable, kvmStatus, audioStatus] = await Promise.all([
     opts.ctx.checkUsb(),
     opts.ctx.kvm.probeWindows(opts.activeSplit),
-    opts.ctx.kvm.getStatus(opts.activeSplit),
+    opts.config.modules.kvmProvider !== "deskflow"
+      ? opts.ctx.kvm.getStatus(opts.activeSplit, opts.config.modules.kvmProvider)
+      : opts.ctx.kvm.getStatus(opts.activeSplit),
     opts.ctx.audio.getStatus(opts.config.audio),
   ]);
   opts.ctx.emitEvent("state_changed", { reason: "mode_switch", mode: "split", ok: false });
@@ -170,7 +172,9 @@ export async function buildSingleFailureResponse(opts: {
 }) {
   const [finalUsb, kvmStatus, audioStatus] = await Promise.all([
     opts.ctx.checkUsb(),
-    opts.ctx.kvm.getStatus(opts.config.split),
+    opts.config.modules.kvmProvider !== "deskflow"
+      ? opts.ctx.kvm.getStatus(opts.config.split, opts.config.modules.kvmProvider)
+      : opts.ctx.kvm.getStatus(opts.config.split),
     opts.ctx.audio.getStatus(opts.config.audio),
   ]);
   const failedDiagnostics =

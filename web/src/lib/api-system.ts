@@ -1,22 +1,12 @@
-import type {
-  ModulesConfig,
-  PublicMonitorConfig,
-  SecurityTier,
-  UsbHubBinding,
-} from "../../../backend/src/config";
-import type {
-  DiscoveredPeer,
-  DisplaySummary,
-  PeerHealth,
-  UsbDeviceInfo,
-  UsbHubStatus,
-} from "../../../backend/src/ddc";
+import type { SecurityTier, UsbHubBinding } from "../../../backend/src/config";
+import type { DisplaySummary, PeerHealth, UsbDeviceInfo, UsbHubStatus } from "../../../backend/src/ddc";
 import type { AudioDeviceInventory } from "../../../backend/src/platform";
 import type {
   MonitorProfile,
   ProfileMatchResult,
   VcpDiffEntry,
 } from "../../../backend/src/profiles";
+import type { DiscoveredPeer, ModulesConfig, PublicMonitorConfig } from "./api";
 import { deckFetch, origin } from "./api-client";
 import { isBrowserDemoMode, subscribeDemoEvents } from "./demo-transport";
 
@@ -244,6 +234,9 @@ export function subscribeEvents(
     "sync_status",
     "mode_diagnostics",
     "log_entry",
+    "host_wake_progress",
+    "host_status_changed",
+    "remote_sessions_changed",
   ];
   const listeners = types.map((t) => {
     const fn = handle(t);

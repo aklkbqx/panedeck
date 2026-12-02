@@ -1,8 +1,8 @@
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::cli::VcpAction;
 use crate::commands::emit_json;
-use crate::transport::PaneDeckClient;
+use crate::transport::{PaneDeckClient, TransportMode};
 use crate::ui::table::{gauge, status_pill, Table};
 use crate::ui::theme::{format_input_value, StylePalette};
 
@@ -91,6 +91,45 @@ pub fn cmd_displays(
     Ok(())
 }
 
+fn resolve_brightness_target(
+    client: &PaneDeckClient,
+    service: Option<usize>,
+    display: Option<&str>,
+    software: bool,
+) -> (Option<usize>, Option<String>, bool) {
+    if software {
+        return (service, display.map(ToString::to_string), false);
+    }
+    let is_daemon = matches!(client.mode(), TransportMode::Daemon { .. });
+    if let Ok(disps) = client.list_displays() {
+        let matched = if let Some(did) = display {
+            disps.iter().find(|d| d.id == did)
+        } else if let Some(svc) = service {
+            disps
+                .iter()
+                .find(|d| d.service_index == Some(svc) || d.index == svc)
+        } else {
+            disps
+                .iter()
+                .find(|d| !d.builtin && d.is_main)
+                .or_else(|| disps.iter().find(|d| !d.builtin))
+                .or_else(|| disps.first())
+        };
+        if let Some(d) = matched {
+            // In Daemon mode, primary external display may have working Peer Relay DDC even if
+            // local `/api/displays` reports software-gamma; attempt daemon DDC 0x10 with gamma fallback.
+            let try_ddc = d.ddc_supported
+                || (is_daemon && !d.builtin && display.is_none() && matches!(service, None | Some(0)));
+            return (
+                service.or(d.service_index),
+                display.map(ToString::to_string).or_else(|| Some(d.id.clone())),
+                try_ddc,
+            );
+        }
+    }
+    (service, display.map(ToString::to_string), true)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_brightness(
     client: &PaneDeckClient,
@@ -103,13 +142,13 @@ pub fn cmd_brightness(
     json_out: bool,
     palette: &StylePalette,
 ) -> Result<(), String> {
+    let (eff_service, eff_display, ddc_supported) =
+        resolve_brightness_target(client, service, display, software);
+
     if let Some(raw_val) = value {
         let target = if raw_val.trim().starts_with('+') || raw_val.trim().starts_with('-') {
-            let cur_res = client.get_vcp(0x10, service)?;
-            let cur = cur_res
-                .get("current")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(50) as u16;
+            let (cur, _) =
+                client.get_brightness_auto(eff_service, eff_display.as_deref(), ddc_supported)?;
             resolve_relative_brightness(raw_val, cur)?
         } else {
             resolve_relative_brightness(raw_val, 50)?
@@ -120,45 +159,67 @@ pub fn cmd_brightness(
                 "ok": true,
                 "dryRun": true,
                 "brightness": target,
-                "service": service,
-                "software": software,
+                "service": eff_service,
+                "displayId": eff_display,
+                "software": software || !ddc_supported,
                 "allDisplays": all_displays,
             });
             if json_out {
                 emit_json(&preview);
             } else {
-                println!("[dry-run] Would set brightness to {target}%");
+                let via = if software || !ddc_supported {
+                    "software-gamma"
+                } else {
+                    "ddc"
+                };
+                println!("[dry-run] Would set brightness to {target}% ({via})");
             }
             return Ok(());
         }
 
-        let res = if software {
-            client.set_gamma(target as u8, display)?
-        } else {
-            client.set_vcp(0x10, target, service, all_displays)?
-        };
+        let via = client.set_brightness_auto(
+            target,
+            eff_service,
+            eff_display.as_deref(),
+            ddc_supported,
+            all_displays,
+        )?;
         if json_out {
-            emit_json(&res);
+            emit_json(&json!({
+                "ok": true,
+                "brightness": target,
+                "transport": via,
+                "service": eff_service,
+                "displayId": eff_display,
+                "allDisplays": all_displays,
+            }));
         } else {
             println!(
-                "{} Brightness: {}",
+                "{} Brightness: {}  {}",
                 palette.emerald("✓"),
-                gauge(target, 100, 18, palette)
+                gauge(target, 100, 18, palette),
+                palette.muted(&format!("({via})"))
             );
         }
         return Ok(());
     }
 
-    let res = client.get_vcp(0x10, service)?;
+    let (cur, via) =
+        client.get_brightness_auto(eff_service, eff_display.as_deref(), ddc_supported)?;
     if json_out {
-        emit_json(&res);
+        emit_json(&json!({
+            "ok": true,
+            "current": cur,
+            "max": 100,
+            "transport": via,
+            "displayId": eff_display,
+        }));
     } else {
-        let cur = res.get("current").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
-        let max = res.get("max").and_then(|v| v.as_u64()).unwrap_or(100) as u16;
         println!(
-            "  {} {}",
+            "  {} {}  {}",
             palette.muted("Brightness:"),
-            gauge(cur, max.max(1), 18, palette)
+            gauge(cur, 100, 18, palette),
+            palette.muted(&format!("({via})"))
         );
     }
     Ok(())
@@ -410,9 +471,6 @@ pub fn cmd_profiles(
     println!("\n{}\n", tbl.render(palette));
     Ok(())
 }
-
-#[allow(dead_code)]
-fn _unused_val(_: Value) {}
 
 #[cfg(test)]
 mod tests {

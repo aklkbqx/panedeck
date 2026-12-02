@@ -36,6 +36,7 @@ export const GLOBAL_PAIR_RATE_KEY = "\x00pair-global";
 export const GLOBAL_PIN_RATE_KEY = "\x00pin-global";
 export const RATE_WINDOW_MS = 60_000;
 export const PER_IP_LIMIT = 10;
+export const PASSKEY_OPTIONS_PER_IP_LIMIT = 20;
 export const GLOBAL_PAIR_LIMIT = 20;
 export const PIN_RATE_WINDOW_MS = 15 * 60_000;
 export const PIN_PER_IP_LIMIT = 5;
@@ -157,6 +158,7 @@ export interface AuthManagerOptions {
   stateDir?: string;
   tokenOverride?: string;
   publicOrigin?: string;
+  getPublicOrigin?: () => string;
   trustedProxies?: string[];
   auditLogPath?: string;
 }
@@ -165,7 +167,10 @@ export interface AuthManager {
   readonly enabled: boolean;
   readonly tokenFilePath: string;
   readonly audit: AuthAuditLog;
+  readonly tokenGeneration: number;
   getToken(): string;
+  getTokenGeneration(): number;
+  isTokenEnvOverridden(): boolean;
   rotateToken(clientIp: string, sidPrefix?: string): string;
   isTrustedProxy(peerIp: string | null | undefined): boolean;
   extractClientIp(request: Request, peerIp?: string | null): string;
@@ -183,6 +188,7 @@ export interface AuthManager {
       securityTier: string;
       autoUnlockLocalhost: boolean;
       autoUnlockLan: boolean;
+      runtimeMode?: "local" | "hub";
     }
   ): "localhost" | "lan" | null;
   isWebTokenLoginAllowed(): boolean;
@@ -255,14 +261,18 @@ export interface AuthManager {
   isSessionSteppedUp(session: SessionRecord | null): boolean;
   grantSessionStepUp(sid: string): string | null;
   listSessions(currentSid?: string): PublicSessionView[];
+  isSessionActive(sid: string): boolean;
   revokeSession(sid: string): boolean;
+  revokeSessionsByMethod(method: AuthMethod, excludeSid?: string): string[];
   revokeOtherSessions(keepSid: string): number;
   revokeAllSessions(): number;
   checkRateLimit(clientIp: string): { allowed: boolean; retryAfterSec: number };
+  checkPasskeyOptionsRateLimit(clientIp: string): { allowed: boolean; retryAfterSec: number };
   checkGlobalPairLimit(): { allowed: boolean; retryAfterSec: number };
   recordAuthFailure(clientIp: string): void;
   recordGlobalPairFailure(): void;
   clearAuthFailures(clientIp: string): void;
+  close(): void;
 }
 
 export type { AuthAuditEntry };

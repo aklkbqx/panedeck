@@ -1,6 +1,7 @@
 import { Slider } from "@heroui/react/slider";
 import { Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
+import { useI18n } from "../i18n";
 import { ActionButton } from "./ui/Button";
 
 interface PrecisionFaderProps {
@@ -9,6 +10,7 @@ interface PrecisionFaderProps {
   value: number;
   confirmedValue?: number | null;
   committing?: boolean;
+  disabled?: boolean;
   accent?: "signal" | "primary";
   showTicks?: boolean;
   rightAccessory?: ReactNode;
@@ -29,12 +31,14 @@ export function PrecisionFader({
   value,
   confirmedValue,
   committing = false,
+  disabled = false,
   accent = "primary",
   showTicks = false,
   rightAccessory,
   ariaLabel,
   onChange,
 }: PrecisionFaderProps) {
+  const { t } = useI18n();
   const clamped = Math.max(0, Math.min(100, value));
   const showConfirmedTick =
     typeof confirmedValue === "number" && Math.abs(confirmedValue - clamped) >= 3;
@@ -50,7 +54,7 @@ export function PrecisionFader({
   ];
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className={`flex flex-col gap-2 ${disabled ? "opacity-50" : ""}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-2 text-[15px] font-medium leading-[1.6] text-ink">
           {icon && <span className={accent === "signal" ? "text-signal" : "text-ink-2"}>{icon}</span>}
@@ -59,7 +63,7 @@ export function PrecisionFader({
         <div className="flex items-center gap-2.5">
           {committing && (
             <Loader2
-              aria-label="Syncing with display"
+              aria-label={t("picture.syncingDisplay")}
               className="h-3.5 w-3.5 animate-spin text-signal"
             />
           )}
@@ -70,34 +74,37 @@ export function PrecisionFader({
         </div>
       </div>
 
-      <div className="relative -my-2 flex min-h-[40px] items-center lg:my-0 lg:h-5 lg:min-h-0">
-        <Slider
-          minValue={0}
-          maxValue={100}
-          step={1}
-          value={clamped}
-          onChange={(next) => {
-            const v = Array.isArray(next) ? next[0] : next;
-            if (typeof v === "number") onChange(v);
-          }}
-          aria-label={ariaLabel}
-          className="group relative flex min-h-[40px] w-full cursor-pointer touch-none items-center select-none lg:h-5 lg:min-h-0"
-        >
-          <Slider.Track className="relative h-2 w-full cursor-pointer rounded-[4px] border-0 bg-well before:hidden after:hidden">
-            <Slider.Fill
-              className={`h-full rounded-[4px] ${accent === "signal" ? "bg-signal" : "bg-ink"}`}
-            />
-            <Slider.Thumb className="top-1/2 block h-4 w-4 cursor-grab rounded-full border-2 border-chassis bg-ink shadow-none transition-[transform,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] after:hidden hover:scale-115 focus:outline-none data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-signal data-[dragging=true]:scale-125 data-[dragging=true]:cursor-grabbing data-[dragging=true]:ring-4 data-[dragging=true]:ring-signal/25 in-[:root[data-theme='light']]:border-signal in-[:root[data-theme='light']]:bg-white" />
-          </Slider.Track>
-        </Slider>
+      <div className="-my-2 flex min-h-[40px] items-center px-2 lg:my-0 lg:h-5 lg:min-h-0">
+        <div className="relative flex w-full items-center">
+          <Slider
+            minValue={0}
+            maxValue={100}
+            step={1}
+            value={clamped}
+            isDisabled={disabled}
+            onChange={(next) => {
+              const v = Array.isArray(next) ? next[0] : next;
+              if (typeof v === "number") onChange(v);
+            }}
+            aria-label={ariaLabel}
+            className="group relative flex min-h-[40px] w-full cursor-pointer touch-none items-center select-none data-[disabled=true]:cursor-not-allowed lg:h-5 lg:min-h-0"
+          >
+            <Slider.Track className="relative h-2 w-full cursor-pointer rounded-[4px] border-0 bg-well before:hidden after:hidden">
+              <Slider.Fill
+                className={`h-full rounded-[4px] ${accent === "signal" ? "bg-signal" : "bg-ink"}`}
+              />
+              <Slider.Thumb className="top-1/2 block h-4 w-4 cursor-grab rounded-full border-0 bg-ink shadow-[0_0_0_2px_var(--chassis)] transition-[scale,box-shadow] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none after:hidden hover:scale-115 focus:outline-none data-[dragging=true]:scale-125 data-[dragging=true]:cursor-grabbing data-[dragging=true]:ring-4 data-[dragging=true]:ring-signal/25 in-[:root[data-theme='light']]:bg-white in-[:root[data-theme='light']]:shadow-[0_0_0_2px_var(--signal)]" />
+            </Slider.Track>
+          </Slider>
 
-        {showConfirmedTick && (
-          <span
-            aria-hidden="true"
-            style={{ left: `${confirmedClamped}%` }}
-            className="pointer-events-none absolute top-1/2 h-3.5 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-lock transition-[left,opacity] duration-200 ease-out"
-          />
-        )}
+          {showConfirmedTick && (
+            <span
+              aria-hidden="true"
+              style={{ left: `${confirmedClamped}%` }}
+              className="pointer-events-none absolute top-1/2 h-3.5 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-lock transition-[left,opacity] duration-200 ease-out"
+            />
+          )}
+        </div>
       </div>
 
       {showTicks && (
@@ -107,10 +114,11 @@ export function PrecisionFader({
             return (
               <ActionButton
                 key={stop.val}
-                variant="ghost"
+                variant="plain"
                 size="xs"
+                disabled={disabled}
                 onClick={() => onChange(stop.val)}
-                className={`h-auto min-h-[40px] w-full rounded-[6px] px-0 font-mono text-[12px] hover:[--button-bg:transparent] lg:min-h-0 ${stop.span} ${
+                className={`h-auto min-h-[40px] w-full rounded-[6px] px-0 font-mono text-[12px] lg:min-h-0 ${stop.span} ${
                   near ? "font-medium text-signal" : "font-normal text-ink-3 hover:text-ink"
                 }`}
               >

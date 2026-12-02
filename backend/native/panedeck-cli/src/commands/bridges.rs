@@ -2,7 +2,7 @@ use serde_json::json;
 
 use crate::cli::{AudioAction, KvmAction, PeerAction};
 use crate::commands::emit_json;
-use crate::transport::PaneDeckClient;
+use crate::transport::{normalize_usb_target, PaneDeckClient, TransportMode};
 use crate::ui::table::{status_pill, Table};
 use crate::ui::theme::StylePalette;
 
@@ -14,22 +14,23 @@ pub fn cmd_usb(
     palette: &StylePalette,
 ) -> Result<(), String> {
     if let Some(t) = target {
+        let canonical = normalize_usb_target(t)?;
         if dry_run {
-            let preview = json!({ "ok": true, "dryRun": true, "target": t });
+            let preview = json!({ "ok": true, "dryRun": true, "target": canonical });
             if json_out {
                 emit_json(&preview);
             } else {
-                println!("[dry-run] Would route USB hub to {t}");
+                println!("[dry-run] Would route USB hub to {canonical}");
             }
             return Ok(());
         }
-        let res = client.route_usb(t)?;
+        let res = client.route_usb(canonical)?;
         if json_out {
             emit_json(&res);
         } else {
             let moved = res.get("moved").and_then(|v| v.as_bool()).unwrap_or(false);
             if moved {
-                println!("{} USB hub routed to {t}", palette.emerald("✓"));
+                println!("{} USB hub routed to {canonical}", palette.emerald("✓"));
             } else {
                 println!("{} USB route completed (hub unchanged / OSD locked)", palette.orange("!"));
             }
@@ -37,6 +38,11 @@ pub fn cmd_usb(
         return Ok(());
     }
 
+    if !matches!(client.mode(), TransportMode::Daemon { .. }) {
+        return Err(
+            "Inspecting USB hub attachment requires a running PaneDeck daemon.".to_string(),
+        );
+    }
     let snap = client.fetch_state(false, None)?;
     if json_out {
         emit_json(&json!({ "ok": true, "usbHub": snap.usb_hub }));
@@ -191,41 +197,6 @@ pub fn cmd_audio(
             Ok(())
         }
     }
-}
-
-pub fn cmd_wake(
-    client: &PaneDeckClient,
-    mac: Option<&str>,
-    broadcast: &str,
-    dry_run: bool,
-    json_out: bool,
-    palette: &StylePalette,
-) -> Result<(), String> {
-    if dry_run {
-        let preview = json!({
-            "ok": true,
-            "dryRun": true,
-            "mac": mac,
-            "broadcast": broadcast,
-        });
-        if json_out {
-            emit_json(&preview);
-        } else {
-            println!("[dry-run] Would send Wake-on-LAN packet to {mac:?} via {broadcast}");
-        }
-        return Ok(());
-    }
-    let res = client.wake(mac, broadcast)?;
-    if json_out {
-        emit_json(&res);
-    } else {
-        println!(
-            "{} Wake-on-LAN magic packet sent ({})",
-            palette.emerald("✓"),
-            res.get("via").and_then(|v| v.as_str()).unwrap_or("wol")
-        );
-    }
-    Ok(())
 }
 
 pub fn cmd_peers(

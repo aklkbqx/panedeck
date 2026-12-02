@@ -6,7 +6,7 @@ import {
   type getAudioPaths,
 } from "./config";
 import { callPeerRelayAction } from "./ddc";
-import { parseNetstatTcp, parseNetstatUdp } from "./kvm";
+import { parseNetstatTcp, parseNetstatUdp, readNetstatSnapshot } from "./kvm-config";
 
 export type AudioDirection = "win-to-mac" | "mac-to-win";
 export type ExecFn = (
@@ -109,7 +109,9 @@ export function matchesAudioDevice(list: string[], query: string): boolean {
   if (!q) return false;
   return list.some((name) => {
     const n = name.trim().toLowerCase();
-    return n === q || n.includes(q) || q.includes(n);
+    if (!n) return false;
+    if (n === q || n.includes(q)) return true;
+    return n.length >= 6 && q.includes(n);
   });
 }
 
@@ -163,12 +165,11 @@ function matchesRemotePeer(line: string, host: string): boolean {
 export async function inspectAudioTcpPort(
   exec: ExecFn,
   port: number,
-  peerHost: string
+  peerHost: string,
+  opts?: { useCache?: boolean }
 ): Promise<{ listening: boolean; peerEstablished: boolean }> {
-  const ns = await exec(["netstat", "-an", "-p", "tcp"], 2000);
-  if (ns.code === 0 && ns.stdout) return parseNetstatTcp(ns.stdout, port, peerHost);
-  const ssRes = await exec(["ss", "-Htan"], 2000);
-  if (ssRes.code === 0 && ssRes.stdout) return parseNetstatTcp(ssRes.stdout, port, peerHost);
+  const snap = await readNetstatSnapshot(exec, "tcp", opts);
+  if (snap !== null) return parseNetstatTcp(snap, port, peerHost);
   const res = await exec(["lsof", "-nP", `-iTCP:${port}`], 2000);
   if (res.code !== 0 || !res.stdout) return { listening: false, peerEstablished: false };
   const cleanHost = peerHost.trim();
@@ -186,12 +187,11 @@ export async function inspectAudioTcpPort(
 export async function isAudioUdpBound(
   exec: ExecFn,
   port: number,
-  procHint: string
+  procHint: string,
+  opts?: { useCache?: boolean }
 ): Promise<boolean> {
-  const ns = await exec(["netstat", "-an", "-p", "udp"], 2000);
-  if (ns.code === 0 && ns.stdout) return parseNetstatUdp(ns.stdout, port);
-  const ssRes = await exec(["ss", "-Huan"], 2000);
-  if (ssRes.code === 0 && ssRes.stdout) return parseNetstatUdp(ssRes.stdout, port);
+  const snap = await readNetstatSnapshot(exec, "udp", opts);
+  if (snap !== null) return parseNetstatUdp(snap, port);
   const res = await exec(["lsof", "-nP", `-iUDP:${port}`], 2000);
   return res.code === 0 && res.stdout.toLowerCase().includes(procHint.toLowerCase());
 }
@@ -213,14 +213,15 @@ export async function runWindowsAudioControl(opts: {
   peerRelay?: PeerRelayConfig;
   forceRestart?: boolean;
   direction?: AudioDirection;
+  probeSsh?: () => Promise<boolean>;
 }): Promise<{
   ok: boolean;
-  via: "windows-relay" | "ssh";
+  via: "windows-relay" | "ssh" | "none";
   relayError?: string;
   restoredMonitor?: boolean;
   error?: string;
 }> {
-  const { exec, fetchImpl, cfg, action, keepCable = false, peerRelay, forceRestart = false, direction = "win-to-mac" } = opts;
+  const { exec, fetchImpl, cfg, action, keepCable = false, peerRelay, forceRestart = false, direction = "win-to-mac", probeSsh } = opts;
   let relayError: string | undefined;
   if (peerRelay?.enabled && normalizeAllowedPeerUrl(peerRelay.windowsUrl)) {
     const targetDevice =
@@ -243,6 +244,15 @@ export async function runWindowsAudioControl(opts: {
       };
     }
     relayError = relayRes.error ?? `relay_http_${relayRes.status}`;
+  }
+
+  if (probeSsh && !(await probeSsh())) {
+    return {
+      ok: false,
+      via: "none",
+      relayError,
+      error: relayError ?? "windows_offline",
+    };
   }
 
   const rawAlias = cfg.windowsSshAlias?.trim() || "windows";

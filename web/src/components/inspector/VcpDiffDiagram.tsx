@@ -25,33 +25,33 @@ export function VcpDiffDiagram({
   snapAMs,
   diffs,
   pbpVcpCode,
-  profileId,
-  edidPnp,
   capsText,
 }: VcpDiffDiagramProps) {
   const { t } = useI18n();
 
   return (
     <div className="rounded-[14px] bg-well/85 p-4 text-ink">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
-        <span className="font-medium tracking-[0.04em] text-signal">
-          SAFE 2-TIER VCP DIFF RECORDER · READ-ONLY
-        </span>
-        <span className="inline-flex items-center gap-1.5 text-lock tabular-nums">
-          {scanning && <Loader2 className="h-3 w-3 animate-spin text-signal" />}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+        <span className="inline-flex items-center gap-1.5 font-mono font-medium text-lock tabular-nums">
+          {scanning && <Loader2 className="h-3.5 w-3.5 animate-spin text-signal" />}
           <span>
             {scanning
               ? t("inspectorUi.probing")
               : snapAMs !== null
-                ? `Read-Only Scan · ${snapAMs} ms`
+                ? t("inspectorUi.readSummary", {
+                    count: snapA ? Object.keys(snapA).length : 0,
+                    msText: t("inspectorUi.readMsSuffix", { ms: snapAMs }),
+                  })
                 : t("inspectorUi.readyReadOnly")}
           </span>
         </span>
       </div>
 
-      <div className="grid grid-cols-1 items-stretch gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.15fr)] xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.2fr)_minmax(0,0.95fr)]">
-        <div className="min-w-0 rounded-[9px] bg-bay p-2.5 font-mono text-[10px] leading-[1.7] tabular-nums">
-          <div className="mb-1 text-[9px] tracking-[0.04em] text-ink-3">SNAPSHOT A · BEFORE OSD</div>
+      <div className="grid grid-cols-1 items-stretch gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="min-w-0 rounded-[10px] bg-bay p-3 font-mono text-[11.5px] leading-[1.65] tabular-nums">
+          <div className="mb-1.5 font-sans text-[12px] font-medium text-ink-2">
+            {t("inspectorUi.snapATitle")}
+          </div>
           {scanningStep === "snapA" ? (
             <InspectorScanSkeleton rows={4} />
           ) : snapA ? (
@@ -65,21 +65,18 @@ export function VcpDiffDiagram({
               <div className="truncate text-ink-2">
                 {pbpVcpCode} PBP : {snapA[pbpVcpCode] ? hex4(snapA[pbpVcpCode].current) : "--"}
               </div>
-              <div className="truncate text-ink-3">{Object.keys(snapA).length} registers captured</div>
+              <div className="truncate text-ink-3">{Object.keys(snapA).length} registers</div>
             </>
           ) : (
-            <div className="py-2 font-sans text-[11px] text-ink-3">{t("inspectorUi.noSnapA")}</div>
+            <div className="py-2 font-sans text-[12px] text-ink-3">{t("inspectorUi.noSnapA")}</div>
           )}
         </div>
 
-        <div className="hidden flex-col items-center justify-center font-mono text-[9px] text-signal sm:flex">
-          <span>DIFF</span>
-          <span className="text-[14px] leading-none">→</span>
-        </div>
-
-        <div className="min-w-0 rounded-[9px] bg-bay p-2.5 font-mono text-[10px] leading-[1.7] tabular-nums shadow-(--specular)">
-          <div className="mb-1 text-[9px] tracking-[0.04em] text-signal">
-            {diffs.length > 0 ? `SNAPSHOT B · DELTA FOUND (${diffs.length})` : "SNAPSHOT B · DELTA"}
+        <div className="min-w-0 rounded-[10px] bg-bay p-3 font-mono text-[11.5px] leading-[1.65] tabular-nums shadow-(--specular)">
+          <div className="mb-1.5 font-sans text-[12px] font-medium text-signal">
+            {diffs.length > 0
+              ? t("inspectorUi.diffBFound", { count: diffs.length })
+              : t("inspectorUi.diffBTitle")}
           </div>
           {scanningStep === "snapB" ? (
             <InspectorScanSkeleton rows={4} />
@@ -96,16 +93,16 @@ export function VcpDiffDiagram({
               </div>
             ))
           ) : (
-            <div className="py-2 font-sans text-[11px] text-ink-3">
+            <div className="py-2 font-sans text-[12px] text-ink-3">
               {snapA ? t("inspectorUi.diffHint") : t("inspectorUi.waitingBaseline")}
             </div>
           )}
         </div>
 
-        <div className="min-w-0 rounded-[9px] bg-fault-dim p-2.5 font-mono text-[10px] leading-[1.7] sm:col-span-3 xl:col-span-1">
-          <div className="mb-1 flex items-center justify-between gap-2 text-[9px] font-medium tracking-[0.06em]">
-            <span className="text-fault">HARD BLOCKLIST</span>
-            <span className="text-ink-3 xl:hidden">Blocked at Rust IPC</span>
+        <div className="min-w-0 rounded-[10px] bg-fault-dim p-3 font-mono text-[11.5px] leading-[1.65] sm:col-span-2 xl:col-span-1">
+          <div className="mb-1.5 flex items-center justify-between gap-2 font-sans text-[12px] font-medium">
+            <span className="text-fault">{t("inspectorUi.blocklistShort")}</span>
+            <span className="text-[11px] font-normal text-ink-3">{t("inspectorUi.blockedAtIpc")}</span>
           </div>
           <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 sm:grid-cols-4 xl:grid-cols-1">
             <div className="truncate text-fault">0x04 Factory Rst</div>
@@ -113,15 +110,14 @@ export function VcpDiffDiagram({
             <div className="truncate text-fault">0x08 Color Reset</div>
             <div className="truncate text-fault">0xB0 Settings</div>
           </div>
-          <div className="mt-0.5 hidden truncate text-[9px] text-ink-3 xl:block">
-            Blocked at Rust IPC
-          </div>
         </div>
       </div>
 
-      <div className="mt-2.5 truncate rounded-[8px] bg-chassis/75 px-3 py-1.5 font-mono text-[10px] text-ink-3">
-        {capsText ? `0xF3: ${capsText}` : `Profile: profiles/${profileId}.yaml · EDID ${edidPnp}`}
-      </div>
+      {capsText && (
+        <div className="mt-2.5 truncate rounded-[8px] bg-chassis/75 px-3 py-1.5 font-mono text-[11.5px] text-ink-3">
+          0xF3: {capsText}
+        </div>
+      )}
     </div>
   );
 }

@@ -116,26 +116,90 @@ pub fn status_pill(ok: bool, on_label: &str, off_label: &str, palette: &StylePal
     }
 }
 
+/// Pure-Rust terminal cell width estimate for a Unicode scalar (zero external crates).
+pub fn char_display_width(ch: char) -> usize {
+    let cp = ch as u32;
+    if cp < 0x20 || cp == 0x7F {
+        return 0;
+    }
+    // Combining marks, zero-width joiners/spaces, variation selectors, Thai combining marks
+    if matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x0E31
+            | 0x0E34..=0x0E3A
+            | 0x0E47..=0x0E4E
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+    ) {
+        return 0;
+    }
+    // East Asian Wide / Fullwidth / Emoji presentation blocks
+    if matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2329..=0x232A
+            | 0x2E80..=0x303E
+            | 0x3040..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD
+    ) {
+        return 2;
+    }
+    1
+}
+
+/// Computes terminal display width ignoring full ANSI CSI (`\x1b[...`) and OSC (`\x1b]...`) escapes.
 pub fn visible_width(s: &str) -> usize {
-    let mut len = 0usize;
-    let mut in_esc = false;
-    for ch in s.chars() {
-        if in_esc {
-            if ch == 'm' {
-                in_esc = false;
+    let mut width = 0usize;
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
             }
             continue;
         }
-        if ch == '\x1b' {
-            in_esc = true;
-            continue;
-        }
-        len += 1;
+        width += char_display_width(ch);
     }
-    len
+    width
 }
 
-fn pad_visible(s: &str, target: usize) -> String {
+pub fn pad_visible(s: &str, target: usize) -> String {
     let w = visible_width(s);
     if w >= target {
         return s.to_string();
@@ -145,6 +209,32 @@ fn pad_visible(s: &str, target: usize) -> String {
     for _ in 0..(target - w) {
         out.push(' ');
     }
+    out
+}
+
+/// Truncates plain text safely on UTF-8 char boundaries to at most `max_width` display columns.
+pub fn truncate_visible(s: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if visible_width(s) <= max_width {
+        return s.to_string();
+    }
+    if max_width == 1 {
+        return "…".to_string();
+    }
+    let limit = max_width - 1;
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let cw = char_display_width(ch);
+        if used + cw > limit {
+            break;
+        }
+        out.push(ch);
+        used += cw;
+    }
+    out.push('…');
     out
 }
 
@@ -192,5 +282,16 @@ mod tests {
         assert!(bar.contains('●'));
         assert!(bar.contains('─'));
         assert!(bar.contains("72%"));
+    }
+
+    #[test]
+    fn visible_width_handles_csi_osc_wide_and_combining_chars() {
+        assert_eq!(visible_width("\x1b[38;2;202;162;120mPHL\x1b[0m"), 3);
+        assert_eq!(visible_width("\x1b[2Khello\x1b[0G"), 5);
+        assert_eq!(visible_width("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"), 4);
+        assert_eq!(visible_width("\u{65E5}\u{672C}\u{8A9E}"), 6);
+        assert_eq!(visible_width("\u{0E17}\u{0E35}\u{0E48}"), 1); // base consonant + combining vowel + tone mark
+        assert_eq!(truncate_visible("PHL 499P9 Ultrawide", 10), "PHL 499P9…");
+        assert_eq!(truncate_visible("\u{65E5}\u{672C}\u{8A9E}ABC", 5), "\u{65E5}\u{672C}…");
     }
 }

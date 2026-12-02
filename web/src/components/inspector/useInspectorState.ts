@@ -60,15 +60,22 @@ export function useInspectorState(state: MonitorStatePayload | null, onRefresh: 
   const handleSnapA = async () => {
     if (scanning) return;
     setScanningStep("snapA");
-    const res = await postInspectorSnapshot();
-    setScanningStep(null);
-    if (res.ok && res.values) {
-      setSnapA(res.values);
-      setSnapAMs(res.elapsedMs ?? null);
-      setDiffs([]);
-      setYamlText("");
-      toast.success(t("inspectorUi.snapARecorded", { count: Object.keys(res.values).length }));
-    } else toast.error(res.error ?? "snapshot_failed");
+    try {
+      const res = await postInspectorSnapshot();
+      if (res.ok && res.values) {
+        setSnapA(res.values);
+        setSnapAMs(res.elapsedMs ?? null);
+        setDiffs([]);
+        setYamlText("");
+        toast.success(t("inspectorUi.snapARecorded", { count: Object.keys(res.values).length }));
+      } else {
+        toast.error(res.error ?? "snapshot_failed");
+      }
+    } catch {
+      toast.error("snapshot_failed");
+    } finally {
+      setScanningStep(null);
+    }
   };
 
   const handleSnapB = async () => {
@@ -78,28 +85,32 @@ export function useInspectorState(state: MonitorStatePayload | null, onRefresh: 
       return;
     }
     setScanningStep("snapB");
-    const snapBRes = await postInspectorSnapshot();
-    if (!snapBRes.ok || !snapBRes.values) {
+    try {
+      const snapBRes = await postInspectorSnapshot();
+      if (!snapBRes.ok || !snapBRes.values) {
+        toast.error(snapBRes.error ?? "snapshot_b_failed");
+        return;
+      }
+      const diffRes = await postInspectorDiff({
+        before: snapA,
+        after: snapBRes.values,
+        displayName: state?.display?.name || state?.config.monitorName || "Custom Display",
+        edidPnp: state?.display?.edidPnp,
+        aspectRatio: state?.display?.aspectRatio,
+        nativeWidth: state?.display?.pixelWidth ?? undefined,
+        nativeHeight: state?.display?.pixelHeight ?? undefined,
+      });
+      if (diffRes.ok) {
+        setDiffs(diffRes.diffs ?? []);
+        setYamlText(diffRes.yaml ?? "");
+        if ((diffRes.diffs?.length ?? 0) > 0) {
+          toast.success(`${t("inspector.diffFound")}: ${diffRes.diffs!.length}`);
+        } else toast.info(t("inspector.noDiff"));
+      }
+    } catch {
+      toast.error("snapshot_b_failed");
+    } finally {
       setScanningStep(null);
-      toast.error(snapBRes.error ?? "snapshot_b_failed");
-      return;
-    }
-    const diffRes = await postInspectorDiff({
-      before: snapA,
-      after: snapBRes.values,
-      displayName: state?.display?.name || state?.config.monitorName || "Custom Display",
-      edidPnp: state?.display?.edidPnp,
-      aspectRatio: state?.display?.aspectRatio,
-      nativeWidth: state?.display?.pixelWidth ?? undefined,
-      nativeHeight: state?.display?.pixelHeight ?? undefined,
-    });
-    setScanningStep(null);
-    if (diffRes.ok) {
-      setDiffs(diffRes.diffs ?? []);
-      setYamlText(diffRes.yaml ?? "");
-      if ((diffRes.diffs?.length ?? 0) > 0) {
-        toast.success(`${t("inspector.diffFound")}: ${diffRes.diffs!.length}`);
-      } else toast.info(t("inspector.noDiff"));
     }
   };
 
@@ -137,29 +148,52 @@ export function useInspectorState(state: MonitorStatePayload | null, onRefresh: 
   const handleRawGet = async () => {
     if (rawBusy) return;
     setRawBusy("get");
-    const res = await getVcpDirect(rawCode.trim());
-    setRawBusy(null);
-    setRawLog(JSON.stringify(res, null, 2));
+    try {
+      const res = await getVcpDirect(rawCode.trim());
+      setRawLog(JSON.stringify(res, null, 2));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "request_failed";
+      setRawLog(JSON.stringify({ ok: false, error: msg }, null, 2));
+      toast.error(msg);
+    } finally {
+      setRawBusy(null);
+    }
   };
 
   const handleRawSet = async () => {
     if (rawBusy) return;
     setRawBusy("set");
-    const res = await postVcp(rawCode.trim(), rawVal.trim());
-    setRawBusy(null);
-    setRawLog(JSON.stringify(res, null, 2));
-    if (res.ok) {
-      toast.success(`VCP ${rawCode.trim()} = ${rawVal.trim()}`);
-      onRefresh();
-    } else toast.error(t("inspectorUi.setFailed", { code: rawCode.trim() }));
+    try {
+      const res = await postVcp(rawCode.trim(), rawVal.trim());
+      setRawLog(JSON.stringify(res, null, 2));
+      if (res.ok) {
+        toast.success(`VCP ${rawCode.trim()} = ${rawVal.trim()}`);
+        onRefresh();
+      } else {
+        toast.error(t("inspectorUi.setFailed", { code: rawCode.trim() }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "request_failed";
+      setRawLog(JSON.stringify({ ok: false, error: msg }, null, 2));
+      toast.error(t("inspectorUi.setFailed", { code: rawCode.trim() }));
+    } finally {
+      setRawBusy(null);
+    }
   };
 
   const handleLoadCaps = async () => {
     if (rawBusy) return;
     setRawBusy("caps");
-    const res = await getCapabilities(true);
-    setRawBusy(null);
-    setCapsText(res.capabilities ? String(res.capabilities) : JSON.stringify(res));
+    try {
+      const res = await getCapabilities(true);
+      setCapsText(res.capabilities ? String(res.capabilities) : JSON.stringify(res));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "request_failed";
+      setCapsText(JSON.stringify({ ok: false, error: msg }));
+      toast.error(msg);
+    } finally {
+      setRawBusy(null);
+    }
   };
 
   return {

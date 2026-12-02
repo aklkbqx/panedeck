@@ -2,34 +2,75 @@
   "name": "PaneDeck",
   "short_name": "PaneDeck",
   "description": "PaneDeck — Universal Display, PBP Split, KVM & 48 kHz LAN Audio Console",
-  "start_url": "/",
+  "start_url": "./",
   "display": "standalone",
   "background_color": "#090a0c",
   "theme_color": "#090a0c",
   "icons": [
     {
-      "src": "/icon-192.png",
+      "src": "./icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512.png",
+      "src": "./icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-maskable-512.png",
+      "src": "./icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/icon.svg",
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Remote Desktop",
+      "short_name": "Remote",
+      "description": "Wake and control remote workstations",
+      "url": "./?view=remote",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Wireless Touchpad",
+      "short_name": "Touchpad",
+      "description": "Launch zero-video wireless trackpad",
+      "url": "./?view=remote&action=touchpad",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Bridges & Power",
+      "short_name": "Bridges",
+      "description": "Hosts power, KVM, USB and LAN audio bridges",
+      "url": "./?view=bridges",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }

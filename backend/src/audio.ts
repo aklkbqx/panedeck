@@ -22,7 +22,7 @@ import {
   type PeerRelayConfig,
 } from "./config";
 import { callPeerRelayAction, HW_WORKER_BIN } from "./ddc";
-import { probeHostOnline } from "./kvm";
+import { invalidateNetstatSnapshotCache, probeHostOnline, resolvePeerHostFromConfig } from "./kvm-config";
 import { createPlatformAdapter, type PlatformAdapter } from "./platform";
 
 export const SONOBUS_BIN = "/Applications/SonoBus.app/Contents/MacOS/SonoBus";
@@ -152,10 +152,18 @@ function readPersistedRole(rt: AudioRuntimeCtx): AudioDirection | null {
   return null;
 }
 
-async function probeAudioWindows(rt: AudioRuntimeCtx, cfg: AudioShareConfig): Promise<boolean> {
-  const host = cfg.windowsHost?.trim();
+async function probeAudioWindows(
+  rt: AudioRuntimeCtx,
+  cfg: AudioShareConfig,
+  peerRelay?: PeerRelayConfig
+): Promise<boolean> {
+  const host = resolvePeerHostFromConfig(cfg.windowsHost, peerRelay);
   if (!host) return false;
   return rt.probeHost(host, [22], 220);
+}
+
+function hasEnabledPeerRelay(peerRelay?: PeerRelayConfig): boolean {
+  return Boolean(peerRelay?.enabled && normalizeAllowedPeerUrl(peerRelay.windowsUrl));
 }
 
 async function restoreMacOutputFromLoopback(
@@ -194,10 +202,15 @@ async function ensureLaunchAgentRunning(
   return kick.code === 0;
 }
 
-async function getAudioStatus(rt: AudioRuntimeCtx, cfg: AudioShareConfig): Promise<AudioStatus> {
+async function getAudioStatus(
+  rt: AudioRuntimeCtx,
+  cfg: AudioShareConfig,
+  opts?: { fresh?: boolean }
+): Promise<AudioStatus> {
+  const useCache = !opts?.fresh;
   const [tcp, macReceiverRunning, windowsReachable, macDevs] = await Promise.all([
-    inspectAudioTcpPort(rt.exec, cfg.serverPort, cfg.windowsHost),
-    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus"),
+    inspectAudioTcpPort(rt.exec, cfg.serverPort, cfg.windowsHost, { useCache }),
+    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", { useCache }),
     probeAudioWindows(rt, cfg),
     rt.inspectMacAudio(),
   ]);
@@ -291,13 +304,14 @@ async function prepareMacAudioRole(
     matchesAudioDevice(macDevs.outputs, loopbackName) &&
     matchesAudioDevice(macDevs.inputs, loopbackName);
   if (!hasLoopback) {
-    if (await probeAudioWindows(rt, cfg)) {
+    if (hasEnabledPeerRelay(peerRelay) || (await probeAudioWindows(rt, cfg, peerRelay))) {
       await runWindowsAudioControl({
         exec: rt.exec,
         fetchImpl: rt.fetchImpl,
         cfg,
         action: "stop",
         peerRelay,
+        probeSsh: () => probeAudioWindows(rt, cfg, peerRelay),
       });
     }
     rt.state.lastChangedAt = new Date().toISOString();
@@ -343,9 +357,10 @@ async function startAudioBridge(
     return { ok: false, active: false, state: "stopped", error: "audio_bridge_not_installed" };
   }
 
+  const effectiveHost = resolvePeerHostFromConfig(cfg.windowsHost, startOpts?.peerRelay);
   const resolvedPaths = resolveAudioRuntimePaths(rt.paths, cfg, rt.pathExists);
   const [tcpInitial, macUp, macDevs] = await Promise.all([
-    inspectAudioTcpPort(rt.exec, cfg.serverPort, cfg.windowsHost),
+    inspectAudioTcpPort(rt.exec, cfg.serverPort, effectiveHost),
     isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus"),
     rt.inspectMacAudio(),
   ]);
@@ -399,7 +414,7 @@ async function startAudioBridge(
   let windowsSynced = false;
   let windowsVia: "windows-relay" | "ssh" | "none" = "none";
   let relayError: string | undefined;
-  if (await probeAudioWindows(rt, cfg)) {
+  if (hasEnabledPeerRelay(startOpts?.peerRelay) || (await probeAudioWindows(rt, cfg, startOpts?.peerRelay))) {
     const winRes = await runWindowsAudioControl({
       exec: rt.exec,
       fetchImpl: rt.fetchImpl,
@@ -408,20 +423,27 @@ async function startAudioBridge(
       peerRelay: startOpts?.peerRelay,
       forceRestart: Boolean(startOpts?.manual) || directionChanged || resolvedDirection === "mac-to-win",
       direction: resolvedDirection,
+      probeSsh: () => probeAudioWindows(rt, cfg, startOpts?.peerRelay),
     });
     windowsSynced = winRes.ok;
     windowsVia = winRes.via;
     relayError = winRes.relayError;
-    if (winRes.ok) {
+    if (winRes.ok && effectiveHost) {
       for (let i = 0; i < 12; i++) {
-        if ((await inspectAudioTcpPort(rt.exec, cfg.serverPort, cfg.windowsHost)).peerEstablished) break;
+        if ((await inspectAudioTcpPort(rt.exec, cfg.serverPort, effectiveHost)).peerEstablished) break;
         await rt.waitMs(250);
       }
     }
   }
 
+  invalidateNetstatSnapshotCache(rt.exec);
   rt.state.activeDirection = resolvedDirection;
-  const st = await getAudioStatus(rt, cfg);
+  const st = await getAudioStatus(rt, cfg, { fresh: true });
+  if (!st.active && resolvedDirection === "mac-to-win") {
+    // Prevent leaving macOS muted on BlackHole loopback when bridge startup failed.
+    await restoreMacOutputFromLoopback(rt, cfg);
+    rt.state.activeDirection = null;
+  }
   rt.state.lastChangedAt = new Date().toISOString();
   rt.state.lastEvent =
     st.state === "streaming"
@@ -461,11 +483,7 @@ async function stopAudioBridge(
     ]);
     if (!aooTcp.listening && !macUp && !procUp) {
       rt.state.activeDirection = null;
-      if (
-        stopOpts?.peerRelay?.enabled &&
-        normalizeAllowedPeerUrl(stopOpts.peerRelay.windowsUrl) &&
-        (await probeAudioWindows(rt, cfg))
-      ) {
+      if (hasEnabledPeerRelay(stopOpts?.peerRelay) && stopOpts?.peerRelay) {
         const targetDevice =
           cfg.outputDevice && cfg.outputDevice !== "System Default" ? cfg.outputDevice : "";
         const relayRes = await callPeerRelayAction(stopOpts.peerRelay, "/audio/stop", {
@@ -498,7 +516,7 @@ async function stopAudioBridge(
   let windowsSynced = false;
   let windowsVia: "windows-relay" | "ssh" | "none" = "none";
   let relayError: string | undefined;
-  if (await probeAudioWindows(rt, cfg)) {
+  if (hasEnabledPeerRelay(stopOpts?.peerRelay) || (await probeAudioWindows(rt, cfg, stopOpts?.peerRelay))) {
     const winRes = await runWindowsAudioControl({
       exec: rt.exec,
       fetchImpl: rt.fetchImpl,
@@ -506,6 +524,7 @@ async function stopAudioBridge(
       action: "stop",
       keepCable: !restoreMonitor,
       peerRelay: stopOpts?.peerRelay,
+      probeSsh: () => probeAudioWindows(rt, cfg, stopOpts?.peerRelay),
     });
     windowsSynced = winRes.ok;
     windowsVia = winRes.via;
@@ -545,7 +564,8 @@ async function stopAudioBridge(
   }
   await restoreMacOutputFromLoopback(rt, cfg);
 
-  const st = await getAudioStatus(rt, cfg);
+  invalidateNetstatSnapshotCache(rt.exec);
+  const st = await getAudioStatus(rt, cfg, { fresh: true });
   rt.state.lastChangedAt = new Date().toISOString();
   rt.state.lastEvent = st.active
     ? "Audio stop attempted, background process still active"
@@ -677,7 +697,7 @@ export function createAudioController(opts?: {
     start: (cfg, startOpts) => startAudioBridge(rt, cfg, startOpts),
     stop: (cfg, stopOpts) => stopAudioBridge(rt, cfg, stopOpts),
     async syncWindowsOnly(cfg, peerRelay) {
-      if (!(await probeAudioWindows(rt, cfg))) {
+      if (!hasEnabledPeerRelay(peerRelay) && !(await probeAudioWindows(rt, cfg, peerRelay))) {
         return { ok: false, synced: false, via: "none" as const, error: "windows_offline" };
       }
       const res = await runWindowsAudioControl({
@@ -686,6 +706,7 @@ export function createAudioController(opts?: {
         cfg,
         action: "start",
         peerRelay,
+        probeSsh: () => probeAudioWindows(rt, cfg, peerRelay),
       });
       if (res.ok) {
         rt.state.lastChangedAt = new Date().toISOString();

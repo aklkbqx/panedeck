@@ -1,7 +1,11 @@
 pub mod bridges;
 pub mod console;
 pub mod control;
+pub mod doctor;
 pub mod hardware;
+pub mod logs;
+pub mod remote;
+pub mod service;
 
 use crate::cli::Commands;
 use crate::transport::PaneDeckClient;
@@ -37,7 +41,7 @@ pub fn dispatch_command(
             limit,
             follow,
             clear,
-        } => console::cmd_logs(
+        } => logs::cmd_logs(
             client,
             level.as_deref(),
             category.as_deref(),
@@ -81,10 +85,39 @@ pub fn dispatch_command(
         Commands::Kvm { action } => bridges::cmd_kvm(client, action, json, palette),
         Commands::Audio { action } => bridges::cmd_audio(client, action, json, palette),
         Commands::Wake {
+            host_id,
             mac,
             broadcast,
+            port,
+            burst,
+            wait,
+            await_remote,
+            timeout_ms,
+            cancel,
             dry_run,
-        } => bridges::cmd_wake(client, mac.as_deref(), &broadcast, dry_run, json, palette),
+        } => remote::cmd_wake(
+            client,
+            host_id.as_deref(),
+            mac.as_deref(),
+            broadcast.as_deref(),
+            port,
+            burst,
+            wait,
+            await_remote,
+            timeout_ms,
+            cancel,
+            dry_run,
+            json,
+            palette,
+        ),
+        Commands::Power {
+            host_id,
+            action,
+            confirm,
+            delay_sec,
+            dry_run,
+        } => remote::cmd_power(client, &host_id, action, confirm, delay_sec, dry_run, json, palette),
+        Commands::Remote { action } => remote::cmd_remote(client, action, json, palette),
         Commands::Peers { action } => bridges::cmd_peers(client, action, json, palette),
         Commands::Relay { args } => {
             let sim = matches!(client.mode(), crate::transport::TransportMode::Sim);
@@ -101,12 +134,12 @@ pub fn dispatch_command(
         Commands::Sessions => control::cmd_sessions(client, json, palette),
         Commands::RevokeAll => control::cmd_revoke_all(client, json, palette),
         Commands::RotateToken => control::cmd_rotate_token(client, json, palette),
-        Commands::Doctor => control::cmd_doctor(client, json, palette),
+        Commands::Doctor => doctor::cmd_doctor(client, json, palette),
         Commands::Service { action, dry_run } => {
-            control::cmd_service(action, dry_run, json, palette)
+            service::cmd_service(action, dry_run, json, palette)
         }
-        Commands::Udev => control::cmd_udev(json),
-        Commands::Completion { shell } => control::cmd_completion(shell),
+        Commands::Udev => service::cmd_udev(json),
+        Commands::Completion { shell } => service::cmd_completion(shell),
         Commands::Config { action } => control::cmd_config(client, action, json),
     }
 }

@@ -150,7 +150,6 @@ export function scheduleSliderChange(
     t,
     vcpStore,
     sliderTimers,
-    setPendingVcps,
     activeDisplayRef,
     syncAllBrightnessRef,
   } = cs;
@@ -171,16 +170,15 @@ export function scheduleSliderChange(
     setTimeout(async () => {
       sliderTimers.current.delete(vcp);
       if (!isStillSameDisplay()) return;
-      setPendingVcps((cur) => ({ ...cur, [vcp]: true }));
+      const writeSeq = vcpStore.beginWrite(vcp);
       if (vcp === "0x10" && !target.ddcSupported) {
         const gRes = await postDisplayGamma(clamped, target.id);
         if (!isStillSameDisplay()) return;
-        setPendingVcps((cur) => ({ ...cur, [vcp]: false }));
-        if (gRes.ok) {
-          vcpStore.setConfirmed("0x10", typeof gRes.brightness === "number" ? gRes.brightness : clamped);
-        } else {
-          toast.error(t("appToast.softBrightFailed"));
-        }
+        const confirmed = gRes.ok
+          ? (typeof gRes.brightness === "number" ? gRes.brightness : clamped)
+          : null;
+        vcpStore.completeWrite(vcp, writeSeq, confirmed);
+        if (!gRes.ok) toast.error(t("appToast.softBrightFailed"));
         return;
       }
       const res = await postVcp(vcp, clamped, {
@@ -188,12 +186,9 @@ export function scheduleSliderChange(
         syncAllDisplays: vcp === "0x10" && syncAllBrightnessRef.current,
       });
       if (!isStillSameDisplay()) return;
-      setPendingVcps((cur) => ({ ...cur, [vcp]: false }));
-      if (res.ok) {
-        if (typeof res.current === "number") vcpStore.setConfirmed(vcp, res.current);
-      } else {
-        toast.error(t("appToast.vcpFailed", { vcp }));
-      }
+      const confirmed = res.ok && typeof res.current === "number" ? res.current : null;
+      vcpStore.completeWrite(vcp, writeSeq, confirmed);
+      if (!res.ok) toast.error(t("appToast.vcpFailed", { vcp }));
     }, 65)
   );
 }

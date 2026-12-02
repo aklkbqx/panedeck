@@ -62,12 +62,18 @@ export function AlertBanner({
     <Alert
       status={cfg.status}
       role={role ?? (tone === "fault" ? "alert" : "status")}
-      className={`flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] px-3.5 py-2.5 text-[13px] ${cfg.container} ${className}`}
+      className={`flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] px-3.5 py-2.5 text-[13px] shadow-none ${cfg.container} ${className}`}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        {icon && <Alert.Indicator className={`mt-0.5 shrink-0 ${cfg.icon}`}>{icon}</Alert.Indicator>}
+        {icon && (
+          <Alert.Indicator className={`mt-0.5 shrink-0 p-0 ${cfg.icon}`}>{icon}</Alert.Indicator>
+        )}
         <Alert.Content className="min-w-0 flex-1">
-          {title && <Alert.Title className="text-[13px] font-medium text-inherit">{title}</Alert.Title>}
+          {title && (
+            <Alert.Title className="text-[13px] font-medium leading-[1.45] text-inherit">
+              {title}
+            </Alert.Title>
+          )}
           {description && (
             <Alert.Description className="text-[12px] leading-[1.5] text-ink-2">
               {description}

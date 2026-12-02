@@ -10,6 +10,8 @@ export interface ModeWakeGuard {
 const phase1MutexChains = new WeakMap<AppContext["runtime"], Map<string, Promise<void>>>();
 /** Per-AppContext, per-monitor active Phase 2 AbortControllers for clean timer cancellation. */
 const phase2Controllers = new WeakMap<AppContext["runtime"], Map<string, AbortController>>();
+/** Per-AppContext, per-monitor generation numbers so switching monitor B never aborts monitor A. */
+const monitorGenerations = new WeakMap<AppContext["runtime"], Map<string, number>>();
 
 function getMutexMap(runtime: AppContext["runtime"]): Map<string, Promise<void>> {
   let map = phase1MutexChains.get(runtime);
@@ -29,11 +31,32 @@ function getPhase2Map(runtime: AppContext["runtime"]): Map<string, AbortControll
   return map;
 }
 
-export function monitorKeyFor(serviceIndex?: number): string {
-  return typeof serviceIndex === "number" ? `svc:${serviceIndex}` : "primary";
+function getGenerationMap(runtime: AppContext["runtime"]): Map<string, number> {
+  let map = monitorGenerations.get(runtime);
+  if (!map) {
+    map = new Map();
+    monitorGenerations.set(runtime, map);
+  }
+  return map;
 }
 
-/** Acquires the per-monitor Phase 1 mutex so concurrent mode clicks never interleave DDC writes. */
+export function monitorKeyFor(serviceIndex?: number): string {
+  return typeof serviceIndex === "number" && serviceIndex > 0 ? `svc:${serviceIndex}` : "svc:0";
+}
+
+/** Allocates a monotonically increasing generation ID scoped to `monitorKey` (while bumping global transitionGen). */
+export function nextMonitorGen(runtime: AppContext["runtime"], monitorKey: string): number {
+  const gen = ++runtime.transitionGen;
+  getGenerationMap(runtime).set(monitorKey, gen);
+  return gen;
+}
+
+/** Returns true when a newer mode transition has superseded `gen` on the same monitor. */
+export function isMonitorGenStale(runtime: AppContext["runtime"], monitorKey: string, gen: number): boolean {
+  return getGenerationMap(runtime).get(monitorKey) !== gen;
+}
+
+/** Acquires the per-monitor Phase 1 mutex so concurrent mode/control operations never interleave DDC writes. */
 export async function acquirePhase1Lock(
   runtime: AppContext["runtime"],
   monitorKey: string
@@ -57,6 +80,20 @@ export async function acquirePhase1Lock(
       map.delete(monitorKey);
     }
   };
+}
+
+/** Runs an exclusive hardware operation under the per-monitor Phase 1 lock. */
+export async function withPhase1Lock<T>(
+  runtime: AppContext["runtime"],
+  monitorKey: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const release = await acquirePhase1Lock(runtime, monitorKey);
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
 }
 
 /** Aborts any active Phase 2 background sync timers for the given monitor. */

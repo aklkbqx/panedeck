@@ -3,6 +3,14 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 import { join } from "node:path";
+import { createAgentInputStreamController, decodeAgentInputFrame } from "./agent-input";
+import {
+  handleAgentDisplayInspect,
+  handleAgentPower,
+  handleAgentRemoteHealth,
+  handleAgentRetrainDisplay,
+  handleAgentWol,
+} from "./agent-power";
 import { createAudioController, type AudioController } from "./audio";
 import { atomicWriteText0600, isLoopbackIp, isPrivateLanIp, normalizeIp, safeStringEqual } from "./auth-net";
 import {
@@ -12,6 +20,7 @@ import {
   resolveUserConfigDir,
   toHexByte,
   type AudioShareConfig,
+  type HostPowerAction,
   type KvmProvider,
   type PeerRelayConfig,
   type SplitModeConfig,
@@ -19,12 +28,13 @@ import {
 import {
   createNativeDdcRunner,
   inspectConnectedDisplays,
-  inspectDisplaySummary,
   inspectUsbHub,
   type DdcRunner,
 } from "./ddc";
 import { createKvmController, type KvmController } from "./kvm";
 import { createPlatformAdapter, type PlatformAdapter } from "./platform";
+
+export { decodeAgentInputFrame };
 
 export interface HardwareAgentDeps {
   token?: string;
@@ -33,6 +43,9 @@ export interface HardwareAgentDeps {
   kvm?: KvmController;
   audio?: AudioController;
   platform?: PlatformAdapter;
+  allowPower?: boolean;
+  allowInput?: boolean;
+  powerExec?: (cmd: string[]) => Promise<void> | void;
   getPeerIp?: (request: Request) => string | null;
 }
 
@@ -44,7 +57,10 @@ export function loadOrInitAgentToken(opts?: { token?: string; tokenFilePath?: st
     opts?.tokenFilePath?.trim() ||
     process.env.PANEDECK_AGENT_TOKEN_FILE?.trim() ||
     join(resolveUserConfigDir(), "node-relay.token");
-  const explicit = opts?.token?.trim() || process.env.PANEDECK_AGENT_TOKEN?.trim() || process.env.PANEDECK_RELAY_TOKEN?.trim();
+  const explicit =
+    opts?.token?.trim() ||
+    process.env.PANEDECK_AGENT_TOKEN?.trim() ||
+    process.env.PANEDECK_RELAY_TOKEN?.trim();
   if (explicit) return { token: explicit, tokenFilePath };
   if (existsSync(tokenFilePath)) {
     const existing = readFileSync(tokenFilePath, "utf8").trim();
@@ -70,81 +86,138 @@ function buildDdcServiceArgs(base: string[], service?: string | number | null): 
   return base;
 }
 
-/**
- * Lightweight LAN-only Hardware Node Agent (`panedeck --agent --port 3850`).
- * Runs on Mac mini (or Linux/Windows workstations) while the Control Plane Hub runs 24/7 on `private`.
- */
-export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
-  const { token } = loadOrInitAgentToken(deps);
-  const ddc = deps.ddc ?? createNativeDdcRunner();
-  const kvm = deps.kvm ?? createKvmController();
-  const audio = deps.audio ?? createAudioController();
-  const platform = deps.platform ?? createPlatformAdapter();
-  let ddcQuietUntil = 0;
-  let releaseActiveWake: (() => void) | null = null;
+function createKvmRoutesPlugin(kvm: KvmController) {
+  const splitBody = t.Object({
+    split: t.Record(t.String(), t.Unknown()),
+    provider: t.Optional(t.String()),
+    opts: t.Optional(t.Record(t.String(), t.Unknown())),
+  });
+  return new Elysia()
+    .post(
+      "/kvm/status",
+      async ({ body }) => {
+        const b = body as unknown as { split: SplitModeConfig; provider?: KvmProvider };
+        return kvm.getStatus(b.split, b.provider);
+      },
+      { body: splitBody }
+    )
+    .post(
+      "/kvm/write-configs",
+      async ({ body }) => {
+        const b = body as unknown as { split: SplitModeConfig; provider?: KvmProvider };
+        return kvm.writeConfigs(b.split, b.provider);
+      },
+      { body: splitBody }
+    )
+    .post(
+      "/kvm/start",
+      async ({ body }) => {
+        const b = body as unknown as {
+          split: SplitModeConfig;
+          opts?: { manual?: boolean; windowsSshAlias?: string; forceRestart?: boolean; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
+        };
+        return kvm.start(b.split, b.opts);
+      },
+      { body: splitBody }
+    )
+    .post(
+      "/kvm/stop",
+      async ({ body }) => {
+        const b = body as unknown as {
+          split: SplitModeConfig;
+          opts?: { manual?: boolean; windowsSshAlias?: string; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
+        };
+        return kvm.stop(b.split, b.opts);
+      },
+      { body: splitBody }
+    )
+    .post(
+      "/kvm/restart",
+      async ({ body }) => {
+        const b = body as unknown as {
+          split: SplitModeConfig;
+          opts?: { manual?: boolean; windowsSshAlias?: string; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
+        };
+        return kvm.restart(b.split, b.opts);
+      },
+      { body: splitBody }
+    );
+}
 
-  const armQuietWindow = (ms: number) => {
-    const clamped = Math.max(0, Math.min(20_000, Math.round(ms)));
-    if (clamped > 0) ddcQuietUntil = Math.max(ddcQuietUntil, Date.now() + clamped);
-  };
-  const isQuietNow = () => Date.now() < ddcQuietUntil;
-  const acquireWakeHold = (seconds: number) => {
-    try {
-      releaseActiveWake?.();
-    } catch {
-      // ignore
-    }
-    const clamped = Math.max(2, Math.min(30, Math.round(seconds)));
-    releaseActiveWake = platform.holdDisplayWake(clamped);
-  };
-
-  const app = new Elysia()
-    .onBeforeHandle(({ request, set, server }) => {
-      const peerIp = resolveAgentPeerIp(request, server, deps.getPeerIp);
-      if (!peerIp || (!isLoopbackIp(peerIp) && !isPrivateLanIp(peerIp))) {
-        set.status = 403;
-        return { ok: false as const, error: "forbidden_non_lan_ip" };
-      }
-      const pathname = new URL(request.url).pathname;
-      if (request.method === "GET" && pathname === "/health") {
-        return undefined;
-      }
-      const provided = (request.headers.get("x-relay-token") ?? "").trim();
-      if (!provided || !safeStringEqual(provided, token)) {
-        set.status = 401;
-        return { ok: false as const, error: "unauthorized" };
-      }
-      return undefined;
-    })
-    .get("/health", () => ({
+function createAudioRoutesPlugin(audio: AudioController) {
+  const audioBody = t.Object({
+    cfg: t.Record(t.String(), t.Unknown()),
+    opts: t.Optional(t.Record(t.String(), t.Unknown())),
+  });
+  return new Elysia()
+    .post(
+      "/audio/status",
+      async ({ body }) => {
+        const b = body as unknown as { cfg: AudioShareConfig };
+        return audio.getStatus(b.cfg);
+      },
+      { body: audioBody }
+    )
+    .get("/audio/devices", async () => ({
       ok: true as const,
-      service: "panedeck-node-agent",
-      version: APP_VERSION,
-      os: process.platform,
-      host: osHostname().replace(/\.local$/i, ""),
-      capabilities: [
-        "vcp",
-        "vcp-batch",
-        "status",
-        "safe-snapshot",
-        "caps",
-        "display",
-        "displays",
-        "usb",
-        "wake",
-        "hold-wake",
-        "retrain-display",
-        "mirror",
-        "gamma",
-        "wol",
-        "kvm",
-        "audio",
-      ],
+      devices: (await audio.listNativeOutputs?.()) ?? null,
     }))
+    .post(
+      "/audio/output",
+      async ({ body }) => (await audio.setNativeOutput?.(body.deviceName)) ?? { ok: false, error: "unsupported" },
+      { body: t.Object({ deviceName: t.String({ minLength: 1, maxLength: 128 }) }) }
+    )
+    .post(
+      "/audio/ensure-output",
+      async ({ body }) => {
+        const b = body as unknown as { cfg: AudioShareConfig };
+        return (await audio.ensureMacOutput?.(b.cfg)) ?? { ok: false, error: "unsupported" };
+      },
+      { body: audioBody }
+    )
+    .post(
+      "/audio/start",
+      async ({ body }) => {
+        const b = body as unknown as {
+          cfg: AudioShareConfig;
+          opts?: { manual?: boolean; direction?: "win-to-mac" | "mac-to-win" | "auto"; peerRelay?: PeerRelayConfig };
+        };
+        return audio.start(b.cfg, b.opts);
+      },
+      { body: audioBody }
+    )
+    .post(
+      "/audio/stop",
+      async ({ body }) => {
+        const b = body as unknown as {
+          cfg: AudioShareConfig;
+          opts?: { manual?: boolean; restoreMonitorAudio?: boolean; peerRelay?: PeerRelayConfig };
+        };
+        return audio.stop(b.cfg, b.opts);
+      },
+      { body: audioBody }
+    );
+}
+
+function createBridgeRoutesPlugin(kvm: KvmController, audio: AudioController, platform: PlatformAdapter) {
+  return new Elysia()
+    .get("/usb", ({ query }) => inspectUsbHub(query.vidPid ? { vidPid: query.vidPid } : undefined))
+    .get("/usb/devices", async () => ({ ok: true as const, devices: await platform.inspectUsbDevices() }))
+    .use(createKvmRoutesPlugin(kvm))
+    .use(createAudioRoutesPlugin(audio));
+}
+
+function createVcpDisplayPlugin(opts: {
+  ddc: DdcRunner;
+  isQuietNow: () => boolean;
+  armQuietWindow: (ms: number) => void;
+  clearWakeHold: () => void;
+  acquireWakeHold: (seconds: number) => void;
+}) {
+  const { ddc, isQuietNow, armQuietWindow, clearWakeHold, acquireWakeHold } = opts;
+  return new Elysia()
     .get("/vcp", async ({ query, set }) => {
-      if (isQuietNow()) {
-        return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
-      }
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
       const code = parseIntStrict(query.code, 0, 255);
       if (code === null) {
         set.status = 400;
@@ -152,26 +225,26 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       }
       return ddc.run(buildDdcServiceArgs(["get", toHexByte(code)], query.service));
     })
-    .get("/vcp/batch", async ({ query }) => {
-      if (isQuietNow()) {
-        return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true, values: {} };
-      }
+    .get("/vcp/batch", async ({ query, request }) => {
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true, values: {} };
       const rawCodes = (query.codes ?? "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 32);
       const values: Record<string, Record<string, unknown>> = {};
       for (const raw of rawCodes) {
+        if (request.signal?.aborted) break;
         const code = parseIntStrict(raw, 0, 255);
         if (code === null) continue;
         const hex = toHexByte(code);
         const res = await ddc.run(buildDdcServiceArgs(["get", hex], query.service));
-        if (res.ok !== false && typeof res.current === "number") {
-          values[hex] = res;
-        }
+        if (res.ok !== false && typeof res.current === "number") values[hex] = res;
       }
       return { ok: true as const, values };
     })
     .post(
       "/vcp",
       async ({ body, set }) => {
+        if (isQuietNow()) {
+          return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+        }
         const code = parseIntStrict(body.code, 0, 255);
         const value = parseIntStrict(body.value, 0, 65535);
         if (code === null || value === null) {
@@ -188,51 +261,28 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         body: t.Object({
           code: t.Union([t.String(), t.Number()]),
           value: t.Union([t.String(), t.Number()]),
-          serviceIndex: t.Optional(t.Union([t.Integer({ minimum: 0, maximum: 7 }), t.Null()])),
+          serviceIndex: t.Optional(t.Union([t.Integer({ minimum: 0, maximum: 11 }), t.Null()])),
         }),
       }
     )
     .get("/status", ({ query }) => {
-      if (isQuietNow()) {
-        return { ok: false as const, responsive: false, error: "local_ddc_quiet_window", quietWindow: true };
-      }
+      if (isQuietNow()) return { ok: false as const, responsive: false, error: "local_ddc_quiet_window", quietWindow: true };
       const base = query.full === "1" ? ["status"] : ["status", "--fast"];
       return ddc.run(buildDdcServiceArgs(base, query.service));
     })
-    .get("/safe-snapshot", ({ query }) => ddc.run(buildDdcServiceArgs(["safe-snapshot"], query.service)))
-    .get("/caps", ({ query }) => ddc.run(buildDdcServiceArgs(["caps"], query.service)))
-    .post("/scan", () => ddc.run(["scan"]))
-    .get("/display", async () => {
-      const summary = await inspectDisplaySummary(ddc);
-      if (summary.physicalCount === 0 && !summary.edidMissing) {
-        const list = await inspectConnectedDisplays(ddc, { skipDdcProbe: true }).catch(() => []);
-        const zeroVendor = list.find(
-          (d) =>
-            !d.builtin &&
-            !d.asleep &&
-            (d.edidMissing || (d.vendorHex !== undefined && /^(?:0x)?0+$/i.test(d.vendorHex.trim())))
-        );
-        if (zeroVendor) {
-          armQuietWindow(4000);
-          return {
-            ...summary,
-            name: "EDID Missing (Fallback)",
-            resolution:
-              zeroVendor.pixelWidth && zeroVendor.pixelHeight
-                ? `${zeroVendor.pixelWidth} × ${zeroVendor.pixelHeight}`
-                : summary.resolution,
-            refreshHz: zeroVendor.refreshHz ?? summary.refreshHz,
-            asleep: false,
-            pixelWidth: zeroVendor.pixelWidth ?? summary.pixelWidth,
-            pixelHeight: zeroVendor.pixelHeight ?? summary.pixelHeight,
-            physicalCount: 0,
-            edidMissing: true,
-          };
-        }
-      }
-      if (summary.edidMissing) armQuietWindow(4000);
-      return summary;
+    .get("/safe-snapshot", ({ query }) => {
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+      return ddc.run(buildDdcServiceArgs(["safe-snapshot"], query.service));
     })
+    .get("/caps", ({ query }) => {
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+      return ddc.run(buildDdcServiceArgs(["caps"], query.service));
+    })
+    .post("/scan", () => {
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+      return ddc.run(["scan"]);
+    })
+    .get("/display", () => handleAgentDisplayInspect(ddc, armQuietWindow))
     .get("/displays", ({ query }) =>
       inspectConnectedDisplays(ddc, { skipDdcProbe: query.skipDdcProbe === "1" || isQuietNow() }).then((displays) => ({
         ok: true as const,
@@ -260,31 +310,8 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
     )
     .post(
       "/retrain-display",
-      async ({ body }) => {
-        const sleepMs = typeof body?.sleepMs === "number" ? Math.max(1000, Math.min(5000, Math.round(body.sleepMs))) : 2400;
-        const quietMs = typeof body?.quietMs === "number" ? body.quietMs : 6500;
-        armQuietWindow(quietMs);
-        try {
-          releaseActiveWake?.();
-        } catch {
-          // ignore
-        }
-        releaseActiveWake = null;
-        let res = await ddc.run(["retrain-display", "--sleep-ms", String(sleepMs)]);
-        if (res.ok === false && res.error === "invalid_arguments" && process.platform === "darwin") {
-          try {
-            const p = Bun.spawn(["/usr/bin/pmset", "displaysleepnow"], { stdout: "ignore", stderr: "ignore" });
-            await p.exited;
-            await Bun.sleep(sleepMs);
-            await ddc.run(["wake"]);
-            res = { ok: true, retrained: true, sleepMs, via: "agent-pmset-fallback" };
-          } catch (err) {
-            res = { ok: false, error: err instanceof Error ? err.message : "pmset_fallback_failed" };
-          }
-        }
-        acquireWakeHold(12);
-        return res;
-      },
+      ({ body }) =>
+        handleAgentRetrainDisplay({ ddc, body: body ?? undefined, armQuietWindow, clearWakeHold, acquireWakeHold }),
       {
         body: t.Optional(
           t.Object({
@@ -308,92 +335,149 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
           displayId: t.Optional(t.String({ maxLength: 64 })),
         }),
       }
-    )
-    .post(
-      "/wol",
-      ({ body, set }) => {
-        const mac = body.mac.trim();
-        if (!/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(mac)) {
-          set.status = 400;
-          return { ok: false as const, error: "invalid_mac" };
-        }
-        return ddc.run(["wol", mac]);
-      },
-      { body: t.Object({ mac: t.String({ minLength: 17, maxLength: 17 }) }) }
-    )
-    .get("/usb", ({ query }) => inspectUsbHub(query.vidPid ? { vidPid: query.vidPid } : undefined))
-    .get("/usb/devices", async () => ({ ok: true as const, devices: await platform.inspectUsbDevices() }))
-    .post("/kvm/status", async ({ body }) => {
-      const b = body as { split: SplitModeConfig; provider?: KvmProvider };
-      return kvm.getStatus(b.split, b.provider);
-    })
-    .post("/kvm/write-configs", async ({ body }) => {
-      const b = body as { split: SplitModeConfig; provider?: KvmProvider };
-      return kvm.writeConfigs(b.split, b.provider);
-    })
-    .post("/kvm/start", async ({ body }) => {
-      const b = body as {
-        split: SplitModeConfig;
-        opts?: { manual?: boolean; windowsSshAlias?: string; forceRestart?: boolean; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
-      };
-      return kvm.start(b.split, b.opts);
-    })
-    .post("/kvm/stop", async ({ body }) => {
-      const b = body as {
-        split: SplitModeConfig;
-        opts?: { manual?: boolean; windowsSshAlias?: string; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
-      };
-      return kvm.stop(b.split, b.opts);
-    })
-    .post("/kvm/restart", async ({ body }) => {
-      const b = body as {
-        split: SplitModeConfig;
-        opts?: { manual?: boolean; windowsSshAlias?: string; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
-      };
-      return kvm.restart(b.split, b.opts);
-    })
-    .post("/audio/status", async ({ body }) => {
-      const b = body as { cfg: AudioShareConfig };
-      return audio.getStatus(b.cfg);
-    })
-    .get("/audio/devices", async () => ({
-      ok: true as const,
-      devices: (await audio.listNativeOutputs?.()) ?? null,
-    }))
-    .post(
-      "/audio/output",
-      async ({ body }) => (await audio.setNativeOutput?.(body.deviceName)) ?? { ok: false, error: "unsupported" },
-      { body: t.Object({ deviceName: t.String({ minLength: 1, maxLength: 128 }) }) }
-    )
-    .post("/audio/ensure-output", async ({ body }) => {
-      const b = body as { cfg: AudioShareConfig };
-      return (await audio.ensureMacOutput?.(b.cfg)) ?? { ok: false, error: "unsupported" };
-    })
-    .post("/audio/start", async ({ body }) => {
-      const b = body as {
-        cfg: AudioShareConfig;
-        opts?: { manual?: boolean; direction?: "win-to-mac" | "mac-to-win" | "auto"; peerRelay?: PeerRelayConfig };
-      };
-      return audio.start(b.cfg, b.opts);
-    })
-    .post("/audio/stop", async ({ body }) => {
-      const b = body as {
-        cfg: AudioShareConfig;
-        opts?: { manual?: boolean; restoreMonitorAudio?: boolean; peerRelay?: PeerRelayConfig };
-      };
-      return audio.stop(b.cfg, b.opts);
+    );
+}
+
+/**
+ * Lightweight LAN-only Hardware Node Agent (`panedeck --agent --port 3850`).
+ * Runs on Mac mini (or Linux/Windows workstations) while the Control Plane Hub runs 24/7 on a dedicated host.
+ */
+export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
+  const { token } = loadOrInitAgentToken(deps);
+  const ddc = deps.ddc ?? createNativeDdcRunner();
+  const kvm = deps.kvm ?? createKvmController();
+  const audio = deps.audio ?? createAudioController();
+  const platform = deps.platform ?? createPlatformAdapter();
+  const allowPower =
+    deps.allowPower ??
+    (process.argv.includes("--allow-power") || process.env.PANEDECK_AGENT_ALLOW_POWER === "1");
+  const allowInput =
+    deps.allowInput ??
+    (process.argv.includes("--allow-input") || process.env.PANEDECK_AGENT_ALLOW_INPUT === "1");
+  const powerExec =
+    deps.powerExec ??
+    ((cmd: string[]) => {
+      try {
+        Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore" });
+      } catch {
+        // ignore spawn failure on unsupported OS
+      }
     });
+
+  let ddcQuietUntil = 0;
+  let releaseActiveWake: (() => void) | null = null;
+  const pendingPowerTimers = new Set<ReturnType<typeof setTimeout>>();
+  const inputStream = createAgentInputStreamController(ddc);
+
+  const baseCapabilities = [
+    "vcp", "vcp-batch", "status", "safe-snapshot", "caps", "display", "displays", "usb",
+    "wake", "hold-wake", "retrain-display", "mirror", "gamma", "wol", "remote-health", "kvm", "audio",
+    ...(allowPower ? ["power"] : []),
+    ...(allowInput ? ["input"] : []),
+  ];
+
+  const armQuietWindow = (ms: number) => {
+    const clamped = Math.max(0, Math.min(20_000, Math.round(ms)));
+    if (clamped > 0) ddcQuietUntil = Math.max(ddcQuietUntil, Date.now() + clamped);
+  };
+  const isQuietNow = () => Date.now() < ddcQuietUntil;
+  const clearWakeHold = () => {
+    try {
+      releaseActiveWake?.();
+    } catch {
+      // ignore
+    }
+    releaseActiveWake = null;
+  };
+  const acquireWakeHold = (seconds: number) => {
+    clearWakeHold();
+    releaseActiveWake = platform.holdDisplayWake(Math.max(2, Math.min(30, Math.round(seconds))));
+  };
+
+  const app = new Elysia()
+    .onBeforeHandle({ as: "global" }, ({ request, set, server }) => {
+      const peerIp = resolveAgentPeerIp(request, server, deps.getPeerIp);
+      if (!peerIp || (!isLoopbackIp(peerIp) && !isPrivateLanIp(peerIp))) {
+        set.status = 403;
+        return { ok: false as const, error: "forbidden_non_lan_ip" };
+      }
+      if (request.method === "GET" && new URL(request.url).pathname === "/health") return undefined;
+      const provided = (request.headers.get("x-relay-token") ?? "").trim();
+      if (!provided || !safeStringEqual(provided, token)) {
+        set.status = 401;
+        return { ok: false as const, error: "unauthorized" };
+      }
+      return undefined;
+    })
+    .get("/health", () => ({
+      ok: true as const,
+      service: "panedeck-node-agent",
+      version: APP_VERSION,
+      os: process.platform,
+      host: osHostname().replace(/\.local$/i, ""),
+      capabilities: baseCapabilities,
+    }))
+    .get("/remote/health", () => handleAgentRemoteHealth({ ddc, baseCapabilities, allowPower, allowInput }))
+    .use(createVcpDisplayPlugin({ ddc, isQuietNow, armQuietWindow, clearWakeHold, acquireWakeHold }))
+    .post("/wol", ({ body, set }) => handleAgentWol({ ddc, body, set }), {
+      body: t.Object({
+        mac: t.String({ minLength: 17, maxLength: 17 }),
+        broadcast: t.Optional(t.String({ maxLength: 32 })),
+        port: t.Optional(t.Number({ minimum: 7, maximum: 9 })),
+        burst: t.Optional(t.Number({ minimum: 1, maximum: 5 })),
+      }),
+    })
+    .post(
+      "/power",
+      ({ body, set }) =>
+        handleAgentPower({
+          allowPower,
+          body: { action: body.action as HostPowerAction, delaySec: body.delaySec },
+          set,
+          pendingPowerTimers,
+          powerExec,
+        }),
+      {
+        body: t.Object({
+          action: t.Union([t.Literal("lock"), t.Literal("sleep"), t.Literal("reboot"), t.Literal("shutdown")]),
+          delaySec: t.Optional(t.Number({ minimum: 0, maximum: 30 })),
+        }),
+      }
+    )
+    .ws("/input/stream", {
+      beforeHandle({ set }) {
+        if (!allowInput) {
+          set.status = 403;
+          return { ok: false as const, error: "input_disabled" };
+        }
+        return undefined;
+      },
+      open(ws) {
+        inputStream.open(ws.raw as unknown as object, () => {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        });
+      },
+      async message(ws, msg) {
+        await inputStream.message(ws.raw as unknown as object, msg);
+      },
+      close(ws) {
+        inputStream.closeSocket(ws.raw as unknown as object);
+      },
+    })
+    .use(createBridgeRoutesPlugin(kvm, audio, platform));
 
   return {
     app,
     token,
     close: () => {
-      try {
-        releaseActiveWake?.();
-      } catch {
-        // ignore
-      }
-      releaseActiveWake = null;
+      for (const tmr of pendingPowerTimers) clearTimeout(tmr);
+      pendingPowerTimers.clear();
+      inputStream.shutdown();
+      clearWakeHold();
       ddc.close?.();
     },
   };

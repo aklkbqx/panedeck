@@ -12,7 +12,11 @@ fn main() {
             std::process::exit(panedeck_hw::relay::run_relay_cli(&args[1..], sim));
         }
         Some("discover") => {
-            println!("{}", panedeck_hw::relay::run_discover_cli(&args[1..]));
+            if sim {
+                println!("{}", panedeck_hw::dispatch_once(&args, true));
+            } else {
+                println!("{}", panedeck_hw::relay::run_discover_cli(&args[1..]));
+            }
         }
         _ => {
             println!("{}", panedeck_hw::dispatch_once(&args, sim));

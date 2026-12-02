@@ -39,14 +39,22 @@ async function runSplitBridges(
       deskflowStopped = true;
       return { ok: true, running: false, error: undefined as string | undefined };
     }
+    const readKvmStatus = () =>
+      config.modules.kvmProvider !== "deskflow"
+        ? ctx.kvm.getStatus(activeSplit, config.modules.kvmProvider)
+        : ctx.kvm.getStatus(activeSplit);
+    if (!policy.kvmActiveByModule) {
+      const curKvm = await readKvmStatus();
+      return { ok: true, running: curKvm.serverRunning, error: undefined as string | undefined };
+    }
     const kvmOpts = buildKvmActionOpts(config);
-    if (activeSplit.autoStartDeskflowOnSplit && activeSplit.autoManageDeskflow) {
+    if (activeSplit.autoStartDeskflowOnSplit) {
       const r = await ctx.kvm.start(activeSplit, kvmOpts);
       kvmVia = r.windowsVia;
       if (r.relayError) relayErrors.push(`kvm:${r.relayError}`);
       return r;
     }
-    const curKvm = await ctx.kvm.getStatus(activeSplit);
+    const curKvm = await readKvmStatus();
     if (isStale()) return { ok: true, running: curKvm.serverRunning, error: undefined as string | undefined };
     if (curKvm.serverRunning) {
       const stopRes = await ctx.kvm.stop(activeSplit, kvmOpts);
@@ -94,6 +102,7 @@ export async function runSplitPhase2(
   const { ctx, config, activeSplit, myGen, monitorKey, phase1DisplayMs, isStale, controller, wake, policy, timings } = params;
   const phase2StartedAt = Date.now();
   const relayErrors: string[] = [];
+  let completedOk = false;
 
   try {
     if (isStale()) return null;
@@ -123,7 +132,9 @@ export async function runSplitPhase2(
       ctx.checkUsb(),
       ctx.checkDisplay(),
       ctx.kvm.probeWindows(activeSplit),
-      ctx.kvm.getStatus(activeSplit),
+      config.modules.kvmProvider !== "deskflow"
+        ? ctx.kvm.getStatus(activeSplit, config.modules.kvmProvider)
+        : ctx.kvm.getStatus(activeSplit),
       ctx.audio.getStatus(config.audio),
     ]);
     if (isStale()) return null;
@@ -159,12 +170,13 @@ export async function runSplitPhase2(
     );
     ctx.emitEvent("state_changed", { reason: "mode_sync", mode: "split", ok: true });
 
+    completedOk = true;
     return {
       phase2SyncMs, deskflowRunning: dfRes.running, deskflowStopped, deskflowError: dfRes.error,
       audioActive: audioRes.active, audioState: audioRes.state, audioError: audioRes.error,
       finalUsb, displayAfter, windowsReachable, kvmStatus, audioStatus,
     };
   } finally {
-    finalizePhase2(ctx, "split", myGen, monitorKey, controller, wake, isStale);
+    finalizePhase2(ctx, "split", myGen, monitorKey, controller, wake, isStale, completedOk);
   }
 }

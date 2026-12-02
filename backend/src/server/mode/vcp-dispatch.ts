@@ -7,9 +7,12 @@ export {
   cancelPhase2,
   clearPhase2Controller,
   createWakeGuard,
+  isMonitorGenStale,
   monitorKeyFor,
+  nextMonitorGen,
   registerPhase2Controller,
   waitCancelable,
+  withPhase1Lock,
   type ModeWakeGuard,
 } from "./concurrency";
 
@@ -39,9 +42,14 @@ export interface ModeVcpResult {
   peerError?: string;
 }
 
+export interface ModeVcpStepOptions {
+  respectQuietWindow?: boolean;
+  peerOnly?: boolean;
+}
+
 export interface ModeVcpDispatcher {
-  sendViaBest(vcpHex: string, val: number, preferPeer: boolean): Promise<ModeVcpResult>;
-  runStep(vcpHex: string, val: number, preferPeer?: boolean): Promise<ModeVcpResult>;
+  sendViaBest(vcpHex: string, val: number, preferPeer: boolean, extra?: ModeVcpStepOptions): Promise<ModeVcpResult>;
+  runStep(vcpHex: string, val: number, preferPeer?: boolean, extra?: ModeVcpStepOptions): Promise<ModeVcpResult>;
   waitUntil(
     initialDelayMs: number,
     intervalMs: number,
@@ -66,7 +74,8 @@ export function createModeVcpDispatcher(opts: {
   const sendViaBest = async (
     vcpHex: string,
     val: number,
-    preferPeer: boolean
+    preferPeer: boolean,
+    extra?: ModeVcpStepOptions
   ): Promise<ModeVcpResult> => {
     if (isStale() || signal?.aborted) {
       return { ok: false, via: "local", durationMs: 0, error: "superseded" };
@@ -74,6 +83,8 @@ export function createModeVcpDispatcher(opts: {
     const res = await ctx.writeBestVcp(config, vcpHex, val, {
       preferPeer,
       ...(typeof serviceIndex === "number" ? { serviceIndex } : {}),
+      ...(extra?.respectQuietWindow ? { respectQuietWindow: true } : {}),
+      ...(extra?.peerOnly ? { peerOnly: true } : {}),
     });
     if (res.via === "windows-relay" && res.ok) relayUsed = true;
     if (res.peerError) {
@@ -115,8 +126,8 @@ export function createModeVcpDispatcher(opts: {
     };
   };
 
-  const runStep = async (vcpHex: string, val: number, preferPeer = false) => {
-    const res = await sendViaBest(vcpHex, val, preferPeer);
+  const runStep = async (vcpHex: string, val: number, preferPeer = false, extra?: ModeVcpStepOptions) => {
+    const res = await sendViaBest(vcpHex, val, preferPeer, extra);
     if (res.error !== "superseded") {
       steps.push({
         target: res.via,

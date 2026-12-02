@@ -40,7 +40,7 @@ export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
             >
               <div className="grid grid-cols-1 gap-3 pt-2 pb-1 sm:grid-cols-2">
                 <FieldInput
-                  label="Primary Node URL"
+                  label={t("settingsDlg.primaryNodeUrl")}
                   type="url"
                   mono
                   value={form.primaryRelayUrl}
@@ -48,7 +48,7 @@ export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
                   placeholder="http://primary-host.local:3850"
                 />
                 <FieldInput
-                  label="Primary Node Token"
+                  label={t("settingsDlg.primaryNodeToken")}
                   type="password"
                   mono
                   value={form.primaryRelayToken}
@@ -85,7 +85,7 @@ export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
             >
               <div className="grid grid-cols-1 gap-3 pt-2 pb-1 sm:grid-cols-2">
                 <FieldInput
-                  label="Relay URL"
+                  label={t("settingsDlg.peerRelayUrl")}
                   type="url"
                   mono
                   value={form.peerUrl}
@@ -93,7 +93,7 @@ export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
                   placeholder="http://peer-host.local:3850"
                 />
                 <FieldInput
-                  label="Relay Token"
+                  label={t("settingsDlg.peerRelayToken")}
                   type="password"
                   mono
                   value={form.peerToken}

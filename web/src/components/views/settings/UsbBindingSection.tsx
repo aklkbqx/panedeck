@@ -103,8 +103,9 @@ export function UsbBindingSection({
                 {t("settings.usbManualDesc")}
               </p>
             </div>
-            <div className="inline-flex h-10 shrink-0 items-center gap-1 rounded-[10px] bg-chassis/80 p-1">
+            <div role="group" aria-label={t("settings.usbManualTitle")} className="inline-flex h-10 shrink-0 items-center gap-1 rounded-[10px] bg-chassis/80 p-1">
               <ActionButton
+                aria-pressed={usbHub?.hubAttachedToMac !== false}
                 variant={
                   busyAction === "usb:mac"
                     ? "signal-soft"
@@ -125,6 +126,7 @@ export function UsbBindingSection({
                 <span>{t("bridges.usbMac")}</span>
               </ActionButton>
               <ActionButton
+                aria-pressed={usbHub?.hubAttachedToMac === false}
                 variant={
                   busyAction === "usb:windows"
                     ? "signal-soft"

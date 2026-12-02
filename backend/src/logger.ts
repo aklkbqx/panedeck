@@ -20,6 +20,8 @@ export type LogCategory =
   | "audio"
   | "pbp-watcher"
   | "relay"
+  | "power"
+  | "remote"
   | "http"
   | "system";
 
@@ -75,7 +77,7 @@ const DEFAULT_MAX_ROTATED_FILES = 2; // Keep up to 2 rotated archives (15 MB har
 const RING_LIMIT = 300;
 const STATE_LATENCY_WINDOW = 60;
 const SENSITIVE_KEY_RE =
-  /token|secret|password|cookie|authorization|credential|passphrase|apikey|api_key|privatekey|private_key|sessionid|session_id|jwt/i;
+  /token|secret|password|cookie|authorization|credential|passphrase|apikey|api_key|privatekey|private_key|sessionid|session_id|jwt|ticket|clipboard|sdp|icepwd|ice_pwd|turnsecret|turn_secret|hmac/i;
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi;
 
 export function getDefaultSystemLogPath(): string {

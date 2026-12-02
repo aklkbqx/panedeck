@@ -37,3 +37,102 @@ pub fn dispatch(args: &[String]) -> String {
         "{\"ok\":false,\"error\":\"macos_shim_empty_output\"}".to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extract_refresh_hz_token(json: &str) -> Option<&str> {
+        let pos = json.find("\"refreshHz\":")?;
+        let rest = &json[pos + "\"refreshHz\":".len()..];
+        let end = rest.find([',', '}']).unwrap_or(rest.len());
+        Some(rest[..end].trim())
+    }
+
+    #[test]
+    fn macos_displays_and_display_emit_integer_refresh_hz_and_normalized_vendor_hex() {
+        let disps = dispatch(&["displays".into(), "--no-ddc-probe".into()]);
+        assert!(disps.contains("\"ok\":true"), "displays failed: {disps}");
+        if let Some(hz) = extract_refresh_hz_token(&disps) {
+            assert!(
+                hz == "null" || hz.parse::<u32>().is_ok(),
+                "expected integer or null refreshHz, got `{hz}` in {disps}"
+            );
+        }
+        if let Some(pos) = disps.find("\"vendorHex\":\"") {
+            let val = &disps[pos + "\"vendorHex\":\"".len()..];
+            let end = val.find('"').unwrap_or(0);
+            let hex = &val[..end];
+            assert!(hex.starts_with("0x") && hex.len() == 6, "bad vendorHex `{hex}` in {disps}");
+        }
+
+        let disp = dispatch(&["display".into()]);
+        assert!(disp.contains("\"ok\":true"), "display failed: {disp}");
+        if let Some(hz) = extract_refresh_hz_token(&disp) {
+            assert!(
+                hz == "null" || hz.parse::<u32>().is_ok(),
+                "expected integer or null refreshHz in display, got `{hz}` in {disp}"
+            );
+        }
+        if !disp.contains("\"asleep\":true") {
+            assert!(disp.contains("\"name\":\""), "display missing name field: {disp}");
+        }
+    }
+
+    #[test]
+    fn macos_gamma_get_is_non_mutating_and_returns_valid_percentage() {
+        let out = dispatch(&["gamma-get".into()]);
+        assert!(out.contains("\"ok\":true"), "gamma-get failed: {out}");
+        assert!(out.contains("\"transport\":\"software-gamma\""), "missing transport: {out}");
+        let pos = out.find("\"brightness\":").expect("missing brightness");
+        let rest = &out[pos + "\"brightness\":".len()..];
+        let end = rest.find([',', '}']).unwrap_or(rest.len());
+        let pct: i32 = rest[..end].trim().parse().expect("brightness must be integer");
+        assert!((0..=100).contains(&pct), "out of range brightness {pct}");
+    }
+
+    #[test]
+    fn macos_shim_reports_clean_json_error_on_buffer_overflow() {
+        let c_cmd = CString::new("audio-devices").unwrap();
+        let ptrs = [c_cmd.as_ptr()];
+        let mut tiny = vec![0u8; 64];
+        let rc = unsafe {
+            panedeck_macos_dispatch(
+                ptrs.len() as c_int,
+                ptrs.as_ptr(),
+                tiny.as_mut_ptr() as *mut c_char,
+                tiny.len(),
+            )
+        };
+        let nul = tiny.iter().position(|&b| b == 0).unwrap_or(tiny.len());
+        let text = String::from_utf8_lossy(&tiny[..nul]).to_string();
+        if rc != 0 {
+            assert_eq!(text, "{\"ok\":false,\"error\":\"macos_shim_output_overflow\"}");
+        } else {
+            assert!(text.starts_with('{') && text.ends_with('}'));
+        }
+    }
+
+    #[test]
+    fn macos_shim_validates_no_ddc_probe_and_strict_args() {
+        let disps = dispatch(&["displays".into(), "--no-ddc-probe".into()]);
+        assert!(disps.contains("\"ok\":true"), "{disps}");
+        if disps.contains("\"serviceIndex\":0") {
+            assert!(disps.contains("\"ddcProbed\":false"), "{disps}");
+            assert!(disps.contains("\"ddcSupported\":null"), "{disps}");
+            assert!(disps.contains("\"transport\":\"ddc-unprobed\""), "{disps}");
+        }
+
+        let bad_gamma = dispatch(&["gamma-get".into(), "--display".into(), "cg-999999999".into()]);
+        assert!(bad_gamma.contains("display_not_found"), "{bad_gamma}");
+
+        let bad_bright = dispatch(&["gamma-set".into(), "abc".into()]);
+        assert!(bad_bright.contains("invalid_brightness"), "{bad_bright}");
+
+        let bad_svc = dispatch(&["get".into(), "0x10".into(), "--service".into(), "bad".into()]);
+        assert!(bad_svc.contains("invalid_service_index"), "{bad_svc}");
+
+        let bad_vcp = dispatch(&["get".into(), "xyz".into()]);
+        assert!(bad_vcp.contains("invalid_vcp_code"), "{bad_vcp}");
+    }
+}

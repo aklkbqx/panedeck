@@ -1,7 +1,13 @@
 import { Modal } from "@heroui/react/modal";
 import { Lock, Moon, Sun, Wrench, X } from "lucide-react";
 import { useI18n } from "../../i18n";
-import { useConsoleAuth, useConsoleNav, type ConsoleView } from "../../state";
+import {
+  useConsoleAuth,
+  useConsoleNav,
+  useConsoleRemote,
+  useConsoleTelemetry,
+  type ConsoleView,
+} from "../../state";
 import { PaneDeckLogo } from "../PaneDeckLogo";
 import { ActionButton } from "../ui/Button";
 import { SelectField } from "../ui/SelectField";
@@ -41,6 +47,20 @@ export function MobileDrawer({
   const { t, locale, toggleLocale } = useI18n();
   const { activeView, setActiveView, setSetupOpen, theme, toggleTheme } = useConsoleNav();
   const { passkeysEnrolled } = useConsoleAuth();
+  const { state } = useConsoleTelemetry();
+  const remote = useConsoleRemote();
+  const isHubMode = state?.runtimeMode === "hub";
+  const primaryOnline = Boolean(state?.primaryHealth?.reachable);
+  const peerOnline = Boolean(state?.peerHealth?.reachable);
+  const remoteEnabled = state?.config.modules?.remote !== false;
+  const controlItems = remoteEnabled
+    ? CONTROL_NAV_ITEMS
+    : CONTROL_NAV_ITEMS.filter((item) => item.id !== "remote");
+  const remoteDot: "waking" | "active" | null = remote.anyHostWaking
+    ? "waking"
+    : remote.hasActiveSession
+      ? "active"
+      : null;
 
   const selectedDisplayValue = String(
     meta.activeServiceIndex ?? meta.displays[0]?.serviceIndex ?? meta.displays[0]?.index ?? 0
@@ -64,24 +84,19 @@ export function MobileDrawer({
         >
           <Modal.Dialog
             aria-label={t("nav.workspaceNav")}
-            className="safe-drawer my-0 flex h-[100dvh] w-[min(296px,86vw)] max-w-none flex-col overflow-hidden rounded-none bg-chassis p-0 text-ink shadow-(--modal-shadow) focus:outline-none"
+            className="safe-drawer my-0 flex h-full w-[min(296px,86vw)] max-w-none flex-col overflow-hidden rounded-none bg-chassis p-0 text-ink shadow-(--modal-shadow) focus:outline-none"
           >
             {/* Drawer Header */}
             <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-3.5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <PaneDeckLogo size={26} split={isSplitActive} theme={theme} />
-                <div className="min-w-0">
-                  <Modal.Heading className="truncate text-[14px] font-semibold leading-tight tracking-[-0.015em] text-ink">
-                    {t("app.name")}
-                  </Modal.Heading>
-                  <p className="truncate font-mono text-[10.5px] leading-tight text-ink-4">
-                    {meta.hostText}
-                  </p>
-                </div>
+                <Modal.Heading className="truncate text-[14px] font-semibold leading-tight tracking-[-0.015em] text-ink">
+                  {t("app.name")}
+                </Modal.Heading>
               </div>
               <Modal.CloseTrigger
                 aria-label={t("nav.closeMenu")}
-                className="tactile static inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-well/70 text-ink-3 hover:bg-keycap-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60"
+                className="tactile static inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-well/70 text-ink-3 hover:bg-keycap-hover hover:text-ink focus:outline-none [&_svg]:m-0"
               >
                 <X className="h-4 w-4" />
               </Modal.CloseTrigger>
@@ -117,13 +132,14 @@ export function MobileDrawer({
             {/* Navigation Groups */}
             <nav
               aria-label={t("nav.drawerNav")}
-              className="panedeck-scroll flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
+              className="panedeck-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 py-4"
             >
               <DrawerNavGroup
                 title={t("nav.groupControl")}
-                items={CONTROL_NAV_ITEMS}
+                items={controlItems}
                 activeView={activeView}
                 showSecurityDot={false}
+                remoteDot={remoteDot}
                 onSelect={handleSelectView}
               />
               <DrawerNavGroup
@@ -131,6 +147,7 @@ export function MobileDrawer({
                 items={SYSTEM_NAV_ITEMS}
                 activeView={activeView}
                 showSecurityDot={!passkeysEnrolled}
+                remoteDot={null}
                 onSelect={handleSelectView}
               />
             </nav>
@@ -151,16 +168,39 @@ export function MobileDrawer({
                 <StatusChip
                   tone={realtimeConnected ? "neutral" : "signal"}
                   size="xs"
-                  className="shrink-0 rounded-[5px] bg-well/80 tracking-wider"
+                  className={`shrink-0 rounded-[5px] tracking-wider ${
+                    realtimeConnected ? "bg-well/80" : ""
+                  }`}
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      realtimeConnected ? "bg-lock" : "animate-pulse bg-signal"
+                      realtimeConnected ? "bg-lock" : "status-pulse bg-signal"
                     }`}
                   />
                   <span>{meta.realtimeBadge}</span>
                 </StatusChip>
               </div>
+
+              {isHubMode && (
+                <div className="flex items-center justify-between gap-1.5 rounded-[8px] bg-bay/70 px-2.5 py-1.5 font-mono text-[11px]">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-ink-3">
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${primaryOnline ? "bg-lock" : "bg-signal"}`}
+                    />
+                    <span className="truncate">
+                      {state?.config.modes.mac.label || t("settingsDlg.primaryFallback")}
+                    </span>
+                  </span>
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-ink-3">
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${peerOnline ? "bg-lock" : "bg-ink-4/50"}`}
+                    />
+                    <span className="truncate">
+                      {state?.config.modes.windows.label || t("settingsDlg.peerFallback")}
+                    </span>
+                  </span>
+                </div>
+              )}
 
               <ActionButton
                 variant="well"
@@ -223,6 +263,7 @@ interface DrawerNavGroupProps {
   items: readonly ShellNavItem[];
   activeView: ConsoleView;
   showSecurityDot: boolean;
+  remoteDot: "waking" | "active" | null;
   onSelect: (view: ConsoleView) => void;
 }
 
@@ -231,19 +272,24 @@ function DrawerNavGroup({
   items,
   activeView,
   showSecurityDot,
+  remoteDot,
   onSelect,
 }: DrawerNavGroupProps) {
   const { t } = useI18n();
 
   return (
-    <div className="flex flex-col gap-1">
-      <div className="px-2.5 pb-1 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-4">
-        {title}
-      </div>
+    <div role="group" aria-label={title} className="flex flex-col gap-1">
       {items.map((item) => {
         const Icon = item.icon;
         const active = activeView === item.id;
-        const hasBadge = item.id === "security" && showSecurityDot;
+        const isRemoteBadge = item.id === "remote" && remoteDot !== null;
+        const hasBadge = (item.id === "security" && showSecurityDot) || isRemoteBadge;
+        const dotClass =
+          isRemoteBadge && remoteDot === "active"
+            ? "bg-lock"
+            : isRemoteBadge && remoteDot === "waking"
+              ? "bg-signal status-pulse"
+              : "bg-signal";
         return (
           <button
             key={item.id}
@@ -264,7 +310,7 @@ function DrawerNavGroup({
             )}
             <Icon className={`h-[18px] w-[18px] shrink-0 ${active ? "text-signal" : "text-ink-3"}`} />
             <span className="min-w-0 flex-1 truncate">{t(item.labelKey)}</span>
-            {hasBadge && <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-signal" />}
+            {hasBadge && <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />}
           </button>
         );
       })}

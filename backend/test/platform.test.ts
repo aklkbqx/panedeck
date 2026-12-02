@@ -10,8 +10,10 @@ import {
   parsePactlSinks,
   parseWindowsPnpUsb,
   parseWpctlSinks,
+  parseWpctlSources,
   readLinuxSysfsUsb,
 } from "../src/platform";
+import { execPlatformQuiet } from "../src/platform/types";
 
 describe("PlatformAdapter cross-OS abstractions", () => {
   it("darwin: parses ioreg IOUSB VID:PID nodes, binds hub VID:PID, detects KVM & CoreAudio", async () => {
@@ -206,5 +208,71 @@ describe("PlatformAdapter cross-OS abstractions", () => {
     } finally {
       rmSync(tmpSys, { recursive: true, force: true });
     }
+  });
+
+  it("security & edge regressions: Windows audio env passing, macOS Apple display hubs & stop errors, Linux inputs, exec timeout", async () => {
+    // 1. Windows setDefaultAudioOutput passes Unicode smart-quote device names strictly via env (zero PS interpolation)
+    let capturedCmd: string[] = [];
+    let capturedEnv: Record<string, string> | undefined;
+    const winAdapter = createWindowsPlatformAdapter({
+      exec: async (cmd, _timeout, env) => {
+        capturedCmd = cmd;
+        capturedEnv = env;
+        return { code: 0, stdout: JSON.stringify({ ok: true, selected: "Safe" }), stderr: "" };
+      },
+      hwBin: null,
+    });
+    const injectionPayload = "Speaker’; calc.exe; #";
+    const winRes = await winAdapter.setDefaultAudioOutput(injectionPayload);
+    expect(winRes.ok).toBe(true);
+    expect(capturedCmd.join(" ")).not.toContain("calc.exe");
+    expect(capturedCmd.join(" ")).toContain("$env:PANEDECK_AUDIO_DEVICE");
+    expect(capturedEnv?.PANEDECK_AUDIO_DEVICE).toBe(injectionPayload);
+
+    // 2. macOS preserves external Apple display USB hubs while filtering internal Apple controllers, and surfaces stop errors
+    const macIoreg = [
+      "+-o AppleUSBXHCI Root Hub Simulation@00000000",
+      '    "idVendor" = 0x05ac',
+      '    "idProduct" = 0x8007',
+      "  +-o Apple Studio Display@01100000",
+      '      "idVendor" = 0x05ac',
+      '      "idProduct" = 0x1114',
+      '      "bDeviceClass" = 9',
+    ].join("\n");
+    const macDevs = parseMacIoregUsb(macIoreg);
+    expect(macDevs.some((d) => d.vidPid === "05ac:1114" && d.name === "Apple Studio Display")).toBe(true);
+    expect(macDevs.some((d) => d.vidPid === "05ac:8007")).toBe(false);
+
+    const macErrAdapter = createMacosPlatformAdapter({
+      exec: async () => ({ code: 1, stdout: "", stderr: "Operation not permitted" }),
+      hwBin: null,
+    });
+    const stopRes = await macErrAdapter.stopKvmService("org.deskflow.server", "deskflow");
+    expect(stopRes.ok).toBe(false);
+
+    // 3. Linux parses PipeWire Sources & PulseAudio non-monitor sources into inputs
+    const wpWithSources = [
+      "Audio",
+      " ├─ Sinks:",
+      " │  *   46. Built-in Audio Analog Stereo [vol: 0.75]",
+      " └─ Sources:",
+      "    *   55. USB Condenser Mic [vol: 0.90]",
+    ].join("\n");
+    expect(parseWpctlSources(wpWithSources)).toEqual([
+      { isDefault: true, id: "55", name: "USB Condenser Mic" },
+    ]);
+    const paInv = parsePactlSinks(
+      "Default Sink: alsa_output.pci",
+      "0\talsa_output.pci\tPipeWire\n",
+      "1\talsa_output.pci.monitor\tPipeWire\n2\talsa_input.usb_mic\tPipeWire\n"
+    );
+    expect(paInv?.inputs).toEqual(["alsa_input.usb_mic"]);
+
+    // 4. execPlatformQuiet returns 124 promptly on timeout without hanging
+    const t0 = Date.now();
+    const timed = await execPlatformQuiet(["/bin/sleep", "5"], 120);
+    expect(timed.code).toBe(124);
+    expect(timed.stderr).toBe("exec_timeout");
+    expect(Date.now() - t0).toBeLessThan(1500);
   });
 });

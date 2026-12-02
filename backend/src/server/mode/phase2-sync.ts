@@ -32,7 +32,8 @@ export function finalizePhase2(
   monitorKey: string,
   controller: AbortController,
   wake: ModeWakeGuard,
-  isStale: () => boolean
+  isStale: () => boolean,
+  completedOk: boolean
 ) {
   wake.release();
   clearPhase2Controller(ctx.runtime, monitorKey, controller);
@@ -48,7 +49,7 @@ export function finalizePhase2(
   }
   ctx.invalidateDdcCache();
   invalidateStateProbeCaches(ctx.runtime);
-  ctx.deps.onModeTransitionEnd?.(modeId, !isStale());
+  ctx.deps.onModeTransitionEnd?.(modeId, completedOk && !isStale());
 }
 
 /** Retries restoring the preferred macOS USB DAC output after USB hub re-enumeration. */

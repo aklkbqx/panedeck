@@ -67,9 +67,7 @@ const BrightnessFaderRow = memo(function BrightnessFaderRow({
             size="xs"
             aria-pressed={syncAllBrightness}
             onClick={() => setSyncAllBrightness((v) => !v)}
-            className={`h-auto min-h-0 rounded-[6px] px-2 py-0.5 font-mono text-[10.5px] ${
-              syncAllBrightness ? "ring-1 ring-signal/40" : ""
-            }`}
+            className="h-7 min-h-[28px] rounded-[7px] px-2 font-mono text-[11px]"
           >
             <span>
               {syncAllBrightness ? t("display.syncAllActive") : t("display.syncAll")}
@@ -97,8 +95,10 @@ const BrightnessFaderRow = memo(function BrightnessFaderRow({
 });
 
 const ContrastFaderRow = memo(function ContrastFaderRow({
+  disabled = false,
   onChange,
 }: {
+  disabled?: boolean;
   onChange: (val: number) => void;
 }) {
   const { t } = useI18n();
@@ -111,6 +111,7 @@ const ContrastFaderRow = memo(function ContrastFaderRow({
       value={value}
       confirmedValue={confirmed}
       committing={pending}
+      disabled={disabled}
       accent="primary"
       ariaLabel={t("picture.contrast")}
       onChange={onChange}
@@ -120,12 +121,14 @@ const ContrastFaderRow = memo(function ContrastFaderRow({
 
 const SpeakerFaderRow = memo(function SpeakerFaderRow({
   muted,
+  disabled = false,
   isBusy,
   muteBusy,
   onChange,
   onToggleMute,
 }: {
   muted: boolean;
+  disabled?: boolean;
   isBusy: boolean;
   muteBusy: boolean;
   onChange: (val: number) => void;
@@ -141,6 +144,7 @@ const SpeakerFaderRow = memo(function SpeakerFaderRow({
       value={value}
       confirmedValue={confirmed}
       committing={pending}
+      disabled={disabled}
       accent="primary"
       ariaLabel={t("picture.speaker")}
       onChange={onChange}
@@ -150,8 +154,9 @@ const SpeakerFaderRow = memo(function SpeakerFaderRow({
             variant={muted ? "fault-soft" : "ghost"}
             size="md"
             iconOnly
-            disabled={isBusy}
+            disabled={disabled || isBusy}
             loading={muteBusy}
+            aria-pressed={muted}
             onClick={onToggleMute}
             aria-label={muted ? t("picture.unmuteSpeaker") : t("picture.muteSpeaker")}
             className="h-9 w-9 min-h-0 min-w-0 rounded-md lg:h-7 lg:w-7"
@@ -166,11 +171,13 @@ const SpeakerFaderRow = memo(function SpeakerFaderRow({
 
 const PresetsSection = memo(function PresetsSection({
   presets,
+  disabled = false,
   busyAction,
   isRail,
   onRunPreset,
 }: {
   presets: PresetEntry[];
+  disabled?: boolean;
   busyAction: string | null;
   isRail: boolean;
   onRunPreset: (preset: PresetEntry) => void;
@@ -227,7 +234,8 @@ const PresetsSection = memo(function PresetsSection({
                 key={p.id}
                 variant={active || applying ? "bay" : "well"}
                 size={isRail ? "sm" : "lg"}
-                disabled={isBusy}
+                disabled={disabled || isBusy}
+                aria-pressed={active}
                 aria-busy={applying || undefined}
                 onClick={() => onRunPreset(p)}
                 className={`w-full rounded-[9px] whitespace-normal ${
@@ -236,7 +244,7 @@ const PresetsSection = memo(function PresetsSection({
                     : "h-auto min-h-[44px] px-3 py-2 text-[13px] leading-[1.3]"
                 } ${
                   active || applying
-                    ? "[--button-bg:var(--signal-dim)] [--button-bg-hover:var(--signal-dim)] font-medium text-ink"
+                    ? "[--button-bg:var(--signal-dim)] [--button-bg-hover:var(--signal-dim)] [--button-bg-pressed:var(--signal-dim)] font-medium text-ink"
                     : "font-normal text-ink-2 hover:text-ink"
                 }`}
               >
@@ -417,21 +425,30 @@ export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
           onChange={handleBrightnessChange}
         />
 
-        <ContrastFaderRow onChange={handleContrastChange} />
+        <ContrastFaderRow
+          disabled={!activeDisplayTarget.ddcSupported}
+          onChange={handleContrastChange}
+        />
 
         <SpeakerFaderRow
           muted={muted}
+          disabled={!activeDisplayTarget.ddcSupported}
           isBusy={isBusy}
           muteBusy={busyAction === "vcp:mute"}
           onChange={handleSpeakerChange}
           onToggleMute={handleToggleMute}
         />
+
+        {!activeDisplayTarget.ddcSupported && (
+          <p className="text-[11.5px] leading-[1.45] text-ink-3">{t("picture.ddcRequiredHint")}</p>
+        )}
       </section>
 
       {/* Presets & Calibration */}
       <section className={`flex flex-col ${isRail ? "gap-2.5" : "gap-3"}`} aria-labelledby="presets-heading">
         <PresetsSection
           presets={presets}
+          disabled={!activeDisplayTarget.ddcSupported}
           busyAction={busyAction}
           isRail={isRail}
           onRunPreset={handleRunPreset}
@@ -450,7 +467,7 @@ export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
               ariaLabel="SmartImage"
               placeholder="--"
               value={activeSmart !== undefined ? String(activeSmart) : ""}
-              disabled={isBusy}
+              disabled={isBusy || !activeDisplayTarget.ddcSupported}
               loading={busyAction === "vcp:0xDC"}
               options={smartOptions}
               onValueChange={(val) => {
@@ -467,7 +484,7 @@ export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
               ariaLabel={t("picture.colorTemp")}
               placeholder="--"
               value={activeColorTemp !== undefined ? String(activeColorTemp) : ""}
-              disabled={isBusy}
+              disabled={isBusy || !activeDisplayTarget.ddcSupported}
               loading={busyAction === "vcp:0x14"}
               options={colorTempOptions}
               onValueChange={(val) => {
@@ -487,7 +504,7 @@ export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
         variant="ghost"
         size={isRail ? "sm" : "lg"}
         onClick={() => setActiveView("inspector")}
-        className={`group h-auto w-full justify-between rounded-[8px] whitespace-normal text-left hover:[--button-bg:color-mix(in_oklab,var(--well)_60%,transparent)] ${
+        className={`group h-auto w-full justify-between rounded-[8px] whitespace-normal text-left [--button-bg-hover:color-mix(in_oklab,var(--well)_60%,transparent)] [--button-bg-pressed:var(--well)] ${
           isRail
             ? "min-h-[36px] gap-1.5 px-1.5 py-1.5 text-[12px] leading-[1.35]"
             : "min-h-[44px] gap-2 px-1.5 py-2 text-[13px] leading-[1.35]"

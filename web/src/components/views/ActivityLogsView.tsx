@@ -8,7 +8,7 @@ export function ActivityLogsView() {
   const { latestLogEntry } = useConsoleTelemetry();
 
   return (
-    <div className="view-enter-up flex min-h-0 flex-1 flex-col gap-5">
+    <div className="flex min-h-0 flex-1 flex-col gap-5">
       <ViewHeader title={t("logs.title")} description={t("logs.subtitle")} />
       <ActivityLogsPanel active latestEntry={latestLogEntry} fullHeight hideHeader />
     </div>

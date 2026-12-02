@@ -31,7 +31,7 @@ export function KvmBridgeCard({
   const kvm = state?.kvm;
   const kvmBusy = busyAction === "kvm:toggle" || busyAction === "workflow:stop-all";
   const kvmSyncing = Boolean(syncState?.active && syncState.targets.kvm);
-  const wakeBusy = busyAction === "win:wake";
+  const wakeBusy = busyAction === "win:wake" || Boolean(busyAction?.startsWith("wake:"));
   const swapBusy = busyAction === "kvm:swap";
   const isInputLeap = state?.config.modules?.kvmProvider === "input-leap";
 
@@ -169,8 +169,13 @@ export function AudioBridgeCard({
   const audioBusy = busyAction === "audio:toggle" || busyAction === "workflow:stop-all";
   const audioSyncing = Boolean(syncState?.active && syncState.targets.audio);
   const stopAllBusy = busyAction === "workflow:stop-all";
-  const outputOptions = (audio?.availableOutputs ?? []).map((name) => ({ value: name, label: name }));
+  const rawOutputs = audio?.availableOutputs ?? [];
   const selectedOutput = audio?.macDefaultOutput || audio?.outputDevice || "System Default";
+  const outputOptions = (
+    rawOutputs.length > 0 && selectedOutput && !rawOutputs.includes(selectedOutput)
+      ? [selectedOutput, ...rawOutputs]
+      : rawOutputs
+  ).map((name) => ({ value: name, label: name }));
 
   return (
     <section className="flex flex-col gap-3 rounded-[14px] bg-well/85 p-4">
@@ -250,7 +255,7 @@ export function AudioBridgeCard({
       {onSelectAudioOutput && outputOptions.length > 0 && (
         <SelectField
           label={t("bridges.nativeAudioTitle")}
-          value={outputOptions.some((o) => o.value === selectedOutput) ? selectedOutput : outputOptions[0]!.value}
+          value={selectedOutput}
           onValueChange={onSelectAudioOutput}
           options={outputOptions}
           disabled={isBusy}

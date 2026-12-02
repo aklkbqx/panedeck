@@ -26,17 +26,17 @@ export function SearchInput({
       aria-label={ariaLabel}
       className={`min-w-0 flex-1 ${className}`}
     >
-      <SearchField.Group className="flex h-9 w-full items-center gap-2 rounded-[10px] bg-well px-3 text-ink transition-colors hover:bg-keycap-hover focus-within:bg-bay focus-within:ring-1 focus-within:ring-signal/70">
-        <SearchField.SearchIcon className="shrink-0 text-ink-3">
-          <Search className="h-3.5 w-3.5" />
+      <SearchField.Group className="flex h-9 w-full items-center gap-2 rounded-[10px] bg-well px-3 text-ink shadow-none transition-colors hover:bg-keycap-hover focus-within:bg-bay">
+        <SearchField.SearchIcon className="ms-0 size-3.5 shrink-0 text-ink-3">
+          <Search />
         </SearchField.SearchIcon>
         <SearchField.Input
           placeholder={placeholder}
-          className="h-full min-w-0 flex-1 bg-transparent text-[12.5px] text-ink placeholder:text-ink-4 outline-none"
+          className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12.5px] text-ink placeholder:text-ink-4 outline-none"
         />
         {value.length > 0 && (
-          <SearchField.ClearButton className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-well hover:text-ink">
-            <X className="h-3 w-3" />
+          <SearchField.ClearButton className="me-0 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-transparent text-ink-3 hover:bg-bay hover:text-ink [&_svg]:m-0 [&_svg]:size-3">
+            <X />
           </SearchField.ClearButton>
         )}
       </SearchField.Group>

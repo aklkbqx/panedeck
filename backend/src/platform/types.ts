@@ -39,7 +39,8 @@ export interface PlatformExecResult {
 
 export type PlatformExecFn = (
   cmd: string[],
-  timeoutMs?: number
+  timeoutMs?: number,
+  env?: Record<string, string>
 ) => Promise<PlatformExecResult>;
 
 export interface PlatformAdapterOptions {
@@ -75,24 +76,48 @@ export interface PlatformAdapter {
 /** Shared bounded-timeout subprocess runner used by all OS platform adapters. */
 export async function execPlatformQuiet(
   cmd: string[],
-  timeoutMs = 5000
+  timeoutMs = 5000,
+  extraEnv?: Record<string, string>
 ): Promise<PlatformExecResult> {
   try {
-    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
-    const timer = setTimeout(() => {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // already exited
-      }
-    }, timeoutMs);
-    const [stdout, stderr, code] = await Promise.all([
+    const proc = Bun.spawn(cmd, {
+      stdout: "pipe",
+      stderr: "pipe",
+      ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
+    });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<PlatformExecResult>((resolve) => {
+      timer = setTimeout(() => {
+        try {
+          if (process.platform !== "win32" && typeof proc.pid === "number" && proc.pid > 0) {
+            try {
+              process.kill(-proc.pid, "SIGKILL");
+            } catch {
+              // fallback to direct child kill
+            }
+          }
+          proc.kill("SIGKILL");
+        } catch {
+          // already exited
+        }
+        resolve({ code: 124, stdout: "", stderr: "exec_timeout" });
+      }, timeoutMs);
+    });
+    const runPromise = Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
       proc.exited,
-    ]);
-    clearTimeout(timer);
-    return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+    ]).then(([stdout, stderr, code]) => ({
+      code,
+      stdout: stdout.trim(),
+      stderr: stderr.trim(),
+    }));
+    const result = await Promise.race([runPromise, timeoutPromise]);
+    if (timer) clearTimeout(timer);
+    if (result.code === 124 && result.stderr === "exec_timeout") {
+      void runPromise.catch(() => undefined);
+    }
+    return result;
   } catch (err) {
     return {
       code: 127,

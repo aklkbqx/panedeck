@@ -8,7 +8,9 @@ export async function handleStateQuery(
   const full = query.full === "1";
   const forceFreshDdc = query.fresh === "1";
   const svc = typeof query.service === "string" && /^\d+$/.test(query.service) ? query.service : "";
-  const stateKey = `${full ? "full" : "fast"}:${svc}`;
+  // Treat explicit ?service=0 identically to the primary default query for cache/inflight coalescing.
+  const canonicalSvc = svc === "0" ? "" : svc;
+  const stateKey = `${full ? "full" : "fast"}:${canonicalSvc}`;
   const inflightKey = forceFreshDdc ? `fresh:${stateKey}` : stateKey;
   const existing = ctx.runtime.inflightState.get(inflightKey);
   if (existing) return existing;

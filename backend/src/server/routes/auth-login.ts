@@ -20,13 +20,15 @@ function resolveStatusContext(ctx: AppContext, request: Request, server: RouteSe
   const autoUnlockScope = auth.resolveAutoUnlockScope(request, meta.peerIp, {
     securityTier: cfg.securityTier,
     ...cfg.authAccess,
+    runtimeMode: ctx.runtimeMode,
   });
   const isLocalOrLanViewer =
     Boolean(autoUnlockScope) ||
     (Boolean(meta.peerIp) &&
       (isLoopbackIp(meta.clientIp) || isPrivateLanIp(meta.clientIp)) &&
       !request.headers.get("cf-connecting-ip") &&
-      !request.headers.get("cf-ray"));
+      !request.headers.get("cf-ray") &&
+      !request.headers.get("via"));
   return {
     ...meta,
     autoUnlockScope,
@@ -52,53 +54,21 @@ function resolveStatusContext(ctx: AppContext, request: Request, server: RouteSe
 function handleAuthStatus(
   ctx: AppContext,
   request: Request,
-  set: RouteSetLike,
+  _set: RouteSetLike,
   server: RouteServer
 ) {
-  const { auth, applySetCookies } = ctx;
+  const { auth } = ctx;
   const s = resolveStatusContext(ctx, request, server);
   const rl = auth.checkRateLimit(s.clientIp);
   const authCtx = auth.authenticateRequest(request, s.peerIp);
   const manualLocked = auth.hasManualLockCookie(request, s.peerIp);
-
-  if (!authCtx.authenticated && auth.enabled && s.autoUnlockScope && !manualLocked) {
-    const issued = auth.issueSession({
-      authMethod: s.autoUnlockScope === "localhost" ? "local" : "lan",
-      clientIp: s.clientIp,
-      userAgent: s.userAgent,
-      secure: s.secure,
-      grantInitialStepUp: s.autoUnlockScope === "localhost",
-    });
-    applySetCookies(set.headers, issued.setCookies);
-    auth.audit.record({
-      kind: "auto_unlock",
-      ok: true,
-      clientIp: s.clientIp,
-      sidPrefix: issued.session.sid.slice(0, 8),
-      deviceLabel: issued.session.deviceLabel,
-      detail: s.autoUnlockScope,
-    });
-    const stepped = auth.isSessionSteppedUp(issued.session);
-    return {
-      ...s.baseFields,
-      authenticated: true,
-      pinUpdatedAt: s.pinUpdatedAt,
-      autoUnlockEligible: true,
-      stepUpActive: stepped,
-      reauthUntil: stepped ? issued.session.reauthUntil : undefined,
-      currentSid: issued.session.sid,
-      authMethod: issued.session.authMethod,
-      csrfToken: issued.csrfToken,
-      rateLimited: false,
-      retryAfterSec: 0,
-    };
-  }
 
   if (!authCtx.authenticated) {
     return {
       ...s.baseFields,
       authenticated: false,
       autoUnlockEligible: Boolean(s.autoUnlockScope),
+      manualLocked: Boolean(manualLocked),
       rateLimited: !rl.allowed,
       retryAfterSec: rl.retryAfterSec,
     };
@@ -110,6 +80,7 @@ function handleAuthStatus(
     authenticated: true,
     pinUpdatedAt: s.pinUpdatedAt,
     autoUnlockEligible: Boolean(s.autoUnlockScope),
+    manualLocked: Boolean(manualLocked),
     stepUpActive: stepped,
     reauthUntil: stepped ? authCtx.session?.reauthUntil : undefined,
     currentSid: authCtx.session?.sid,
@@ -132,6 +103,7 @@ function handleLocalUnlock(
   const scope = auth.resolveAutoUnlockScope(request, peerIp, {
     securityTier: cfg.securityTier,
     ...cfg.authAccess,
+    runtimeMode: ctx.runtimeMode,
   });
   if (!scope) {
     auth.audit.record({ kind: "local_unlock", ok: false, clientIp, detail: "not_allowed" });
@@ -399,6 +371,8 @@ async function handlePasskeyLoginOptions(
   const { peerIp, clientIp } = extractRequestMeta(ctx, request, server);
   const rlErr = checkIpRateLimit(ctx, clientIp, set);
   if (rlErr) return rlErr;
+  const optRl = ctx.auth.checkPasskeyOptionsRateLimit(clientIp);
+  if (!optRl.allowed) return rateLimitResponse(set, optRl.retryAfterSec);
   const res = await ctx.auth.beginPasskeyAuthentication(request, peerIp, "login");
   if (!res.ok) {
     set.status = 400;

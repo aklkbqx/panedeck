@@ -3,7 +3,7 @@ import { classifyWebAuthnError } from "../lib/webauthn-error";
 import { Fingerprint, KeyRound, ShieldAlert } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
-import { useI18n } from "../i18n";
+import { useI18n, type MessageKey } from "../i18n";
 import {
   postStepUpPasskeyOptions,
   postStepUpPasskeyVerify,
@@ -11,15 +11,25 @@ import {
   postStepUpToken,
 } from "../lib/api";
 import { COLLAPSE_TRANSITION } from "../lib/motion";
+import { useConsoleAuth } from "../state";
 import { AlertBanner } from "./ui/AlertBanner";
 import { ActionButton } from "./ui/Button";
 import { FieldInput } from "./ui/FieldPrimitives";
 import { ModalBody, ModalHeader, ModalShell } from "./ui/ModalShell";
 
+const STEP_UP_REASON_KEYS: Record<string, MessageKey> = {
+  remote_session: "stepUp.reason.remote_session",
+  host_power: "stepUp.reason.host_power",
+  host_config: "stepUp.reason.host_config",
+  detect_mac: "stepUp.reason.detect_mac",
+};
+
 interface StepUpDialogProps {
   open: boolean;
   passkeysEnrolled: boolean;
   pinEnabled: boolean;
+  reason?: string;
+  targetLabel?: string;
   onCancel: () => void;
   onVerified: () => void;
 }
@@ -28,10 +38,24 @@ export function StepUpDialog({
   open,
   passkeysEnrolled,
   pinEnabled,
+  reason,
+  targetLabel,
   onCancel,
   onVerified,
 }: StepUpDialogProps) {
   const { t } = useI18n();
+  const { stepUpMeta } = useConsoleAuth();
+  const resolvedReason = reason ?? stepUpMeta?.reason;
+  const resolvedTarget = targetLabel ?? stepUpMeta?.targetLabel;
+  const reasonLabel = resolvedReason
+    ? STEP_UP_REASON_KEYS[resolvedReason]
+      ? t(STEP_UP_REASON_KEYS[resolvedReason])
+      : resolvedReason
+    : null;
+  const contextLabel =
+    reasonLabel && resolvedTarget
+      ? `${reasonLabel} · ${resolvedTarget}`
+      : reasonLabel || resolvedTarget || null;
 
   const currentHost = typeof window !== "undefined" ? window.location.hostname : "";
   const isRawIpHost =
@@ -152,12 +176,17 @@ export function StepUpDialog({
         title={t("stepUp.title")}
         description={t("stepUp.description")}
         closeLabel={t("stepUp.close")}
-        onClose={onCancel}
       />
 
-      <div className="h-px w-full bg-line/70" />
-
       <ModalBody className="flex flex-col gap-3">
+        {contextLabel && (
+          <AlertBanner
+            tone="signal"
+            icon={<ShieldAlert className="h-3.5 w-3.5" />}
+            title={contextLabel}
+            className="px-3 py-2 text-xs"
+          />
+        )}
         {canUsePasskey && (
           <ActionButton
             variant="signal"
@@ -196,7 +225,7 @@ export function StepUpDialog({
               size="md"
               disabled={isBusy || pin.length < 6}
               loading={busyKind === "pin"}
-              className="w-full text-xs"
+              className="min-h-[44px] w-full text-xs md:min-h-[40px]"
             >
               <span>
                 {busyKind === "pin"
@@ -209,10 +238,10 @@ export function StepUpDialog({
 
         {(canUsePasskey || pinEnabled) && !showToken && (
           <ActionButton
-            variant="ghost"
+            variant="plain"
             size="xs"
             onClick={() => setShowToken(true)}
-            className="mx-auto h-auto min-h-0 py-1 text-xs font-normal text-ink-3 underline-offset-2 hover:[--button-bg:transparent] hover:underline"
+            className="mx-auto min-h-[44px] px-3 py-1.5 text-xs font-normal text-ink-3 underline-offset-2 hover:text-signal hover:underline md:min-h-[32px]"
           >
             {t("stepUp.useTokenBtn")}
           </ActionButton>
@@ -231,7 +260,7 @@ export function StepUpDialog({
             >
               <div className="flex flex-col gap-3 rounded-[14px] bg-well/80 p-3.5">
                 <FieldInput
-                  label="Master Token (~/.config/panedeck/web.token)"
+                  label={t("stepUp.tokenLabel")}
                   type="password"
                   mono
                   leadingIcon={<KeyRound className="h-3.5 w-3.5" />}
@@ -245,7 +274,7 @@ export function StepUpDialog({
                   size="md"
                   disabled={isBusy || !token.trim()}
                   loading={busyKind === "token"}
-                  className="w-full text-xs"
+                  className="min-h-[44px] w-full text-xs md:min-h-[40px]"
                 >
                   <span>
                     {busyKind === "token"

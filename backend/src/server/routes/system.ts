@@ -17,7 +17,8 @@ import {
   matchMonitorProfile,
   parseMccsCapabilities,
 } from "../../profiles";
-import { MAX_SSE_CLIENTS, type AppContext } from "../context";
+import { MAX_SSE_CLIENTS, buildBaseSecurityHeaders, type AppContext } from "../context";
+import { getProbeCache, readCachedDisplay, readFastDdcStatus } from "../state-probe-cache";
 
 const VALID_LOG_LEVELS = new Set<LogLevel>(["debug", "info", "warn", "error"]);
 const VALID_LOG_CATS = new Set<LogCategory>([
@@ -28,6 +29,8 @@ const VALID_LOG_CATS = new Set<LogCategory>([
   "audio",
   "pbp-watcher",
   "relay",
+  "power",
+  "remote",
   "http",
   "system",
 ]);
@@ -60,8 +63,10 @@ function handleSseEvents(
     set.status = 429;
     return { ok: false, error: "too_many_sse_clients" };
   }
+  const peerIp = resolvePeerIp(request, server);
+  const secure = auth.isHttpsRequest(request, peerIp);
   const authCtx = auth.enabled
-    ? auth.authenticateRequest(request, resolvePeerIp(request, server))
+    ? auth.authenticateRequest(request, peerIp)
     : null;
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -112,15 +117,14 @@ function handleSseEvents(
       });
     },
     cancel: cleanup,
-  });
+  }, { highWaterMark: 64 });
   return new Response(stream, {
     headers: {
+      ...buildBaseSecurityHeaders(secure),
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-store, must-revalidate",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
-      "X-Content-Type-Options": "nosniff",
-      "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet",
     },
   });
 }
@@ -186,63 +190,68 @@ function handleSetupComplete(
     const stepErr = requireStepUp(authCtx, set);
     if (stepErr) return stepErr;
   }
-  const patch: Partial<MonitorConfig> = {
-    setupCompleted: true,
-    securityTier: body.securityTier ?? cur.securityTier,
-    profileId: body.profileId ?? cur.profileId,
-    monitorName: body.monitorName?.trim() || cur.monitorName,
-    ...(body.modules ? { modules: { ...cur.modules, ...body.modules } } : {}),
-  };
-  if (body.applyProfile && body.profileId) {
-    const found = loadCommunityProfiles().find((p) => p.id === body.profileId);
-    if (found) {
-      patch.monitorName = found.displayName;
-      if (found.pbpVcp && found.verified === true) {
-        patch.split = {
-          ...cur.split,
-          pbpOnVcp: found.pbpVcp,
-          pbpOnValue: found.pbpOnValue,
-          pbpOffVcp: found.pbpVcp,
-          pbpOffValue: found.pbpOffValue,
-          pbpSwapVcp: found.pbpSwapVcp,
-          pbpSwapValue: found.pbpSwapValue,
-        };
-      }
-      if (found.inputs.length > 0) {
-        patch.inputs = found.inputs.map((inp) => ({
-          id: inp.id,
-          vcpValue: inp.value,
-          hex: inp.hex,
-          portLabel: inp.label,
-          deviceName: inp.label,
-        }));
-      }
-      if (typeof found.usbBounceInputVcp === "number") {
-        patch.modes = {
-          ...cur.modes,
-          mac: { ...cur.modes.mac, usbBounceInputVcp: found.usbBounceInputVcp },
-        };
+  const next = store.update((latest) => {
+    const patch: Partial<MonitorConfig> = {
+      setupCompleted: true,
+      securityTier: body.securityTier ?? latest.securityTier,
+      profileId: body.profileId ?? latest.profileId,
+      monitorName: body.monitorName?.trim() || latest.monitorName,
+      ...(body.modules ? { modules: { ...latest.modules, ...body.modules } } : {}),
+    };
+    if (body.applyProfile && body.profileId) {
+      const found = loadCommunityProfiles().find((p) => p.id === body.profileId);
+      if (found) {
+        patch.monitorName = found.displayName;
+        if (found.pbpVcp && found.verified === true) {
+          patch.split = {
+            ...latest.split,
+            pbpOnVcp: found.pbpVcp,
+            pbpOnValue: found.pbpOnValue,
+            pbpOffVcp: found.pbpVcp,
+            pbpOffValue: found.pbpOffValue,
+            pbpSwapVcp: found.pbpSwapVcp,
+            pbpSwapValue: found.pbpSwapValue,
+          };
+        }
+        if (found.inputs.length > 0) {
+          patch.inputs = found.inputs.map((inp) => ({
+            id: inp.id,
+            vcpValue: inp.value,
+            hex: inp.hex,
+            portLabel: inp.label,
+            deviceName: inp.label,
+          }));
+        }
+        if (typeof found.usbBounceInputVcp === "number") {
+          patch.modes = {
+            ...latest.modes,
+            mac: { ...latest.modes.mac, usbBounceInputVcp: found.usbBounceInputVcp },
+          };
+        }
       }
     }
-  }
-  const next = store.patch(patch);
+    return patch;
+  });
   emitEvent("state_changed", { reason: "setup_complete", profileId: next.profileId });
   return { ok: true as const, config: redactConfig(next) };
 }
 
 export function createSystemRoutes(ctx: AppContext) {
-  const { auth, checkDisplay, ddc, logger, requireStepUp, resolvePeerIp, runtime, store } = ctx;
+  const { auth, ddc, logger, requireStepUp, resolvePeerIp, runtime, store } = ctx;
 
   return new Elysia({ prefix: "/api" })
     .get("/logs", ({ query }) => handleLogsQuery(ctx, query))
-    .get("/logs/export", () => new Response(logger.exportNdjson(), {
-      headers: {
-        "Content-Type": "application/x-ndjson; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="panedeck-logs.jsonl"',
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-      },
-    }))
+    .get("/logs/export", ({ request, server }) => {
+      const secure = auth.isHttpsRequest(request, resolvePeerIp(request, server));
+      return new Response(logger.exportNdjson(), {
+        headers: {
+          ...buildBaseSecurityHeaders(secure),
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="panedeck-logs.jsonl"',
+          "Cache-Control": "no-store",
+        },
+      });
+    })
     .delete("/logs", ({ request, set, server }) => {
       const peerIp = resolvePeerIp(request, server);
       const authCtx = auth.authenticateRequest(request, peerIp);
@@ -255,12 +264,25 @@ export function createSystemRoutes(ctx: AppContext) {
     .get("/health", () => ({ ok: true, service: "panedeck", version: APP_VERSION, time: new Date().toISOString() }))
     .get("/events", ({ request, set, server }) => handleSseEvents(ctx, request, server, set))
     .get("/profiles", async () => {
-      const [display, statusRaw] = await Promise.all([checkDisplay(), ddc.run(["status"])]);
+      const cache = getProbeCache(runtime);
+      const config = store.read();
+      const [display, statusRaw] = await Promise.all([
+        readCachedDisplay(ctx, cache, false),
+        readFastDdcStatus(ctx, {
+          ddcArgs: ["status", "--fast"],
+          stateKey: "fast:",
+          full: false,
+          bypass: false,
+          localSilentNow: ctx.isLocalDdcSilentFast(config),
+          localQuietNow: ctx.isLocalDdcQuiet(),
+        }),
+      ]);
       const status = statusRaw as unknown as DdcStatusResponse;
       const profiles = loadCommunityProfiles();
       const matched = matchMonitorProfile({
         displayName: display.name,
         edidPnp: display.edidPnp,
+        edidProductCode: display.edidProductCode,
         capabilitiesRaw: runtime.cachedCaps?.capabilities,
         ddcResponsive: status.responsive !== false && status.ok,
         profiles,

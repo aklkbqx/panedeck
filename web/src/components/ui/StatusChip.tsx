@@ -20,8 +20,8 @@ const TONE_CLASSES: Record<StatusChipTone, string> = {
 };
 
 const SIZE_CLASSES: Record<"xs" | "sm", string> = {
-  xs: "px-1.5 py-0.5 text-[10px] leading-tight",
-  sm: "px-2 py-0.5 text-[11px] leading-tight",
+  xs: "px-1.5 py-0.5 text-[11px] leading-tight",
+  sm: "px-2 py-0.5 text-[11.5px] leading-tight",
 };
 
 /**

@@ -9,8 +9,10 @@ export type ActionButtonVariant =
   | "bay"
   | "well"
   | "ghost"
+  | "plain"
   | "fault"
   | "fault-soft"
+  | "fault-ghost"
   | "lock-soft";
 
 export type ActionButtonSize = "xs" | "sm" | "md" | "lg";
@@ -32,20 +34,24 @@ export interface ActionButtonProps
 
 const VARIANT_CLASSES: Record<ActionButtonVariant, string> = {
   signal:
-    "[--button-bg:var(--signal)] [--button-bg-hover:color-mix(in_oklab,var(--signal)_92%,var(--signal-fg)_8%)] [--button-fg:var(--signal-fg)] font-semibold",
+    "[--button-bg:var(--signal)] [--button-bg-hover:color-mix(in_oklab,var(--signal)_92%,var(--signal-fg)_8%)] [--button-bg-pressed:color-mix(in_oklab,var(--signal)_85%,var(--signal-fg)_15%)] [--button-fg:var(--signal-fg)] font-semibold",
   "signal-soft":
-    "[--button-bg:var(--signal-dim)] [--button-bg-hover:var(--signal)] [--button-fg:var(--signal)] hover:[--button-fg:var(--signal-fg)] font-semibold",
-  ink: "[--button-bg:var(--ink)] [--button-bg-hover:color-mix(in_oklab,var(--ink)_90%,var(--chassis)_10%)] [--button-fg:var(--ink-inverse)] font-medium",
-  bay: "[--button-bg:var(--bay)] [--button-bg-hover:var(--keycap-hover)] [--button-fg:var(--ink)] font-medium",
-  well: "[--button-bg:var(--well)] [--button-bg-hover:var(--keycap-hover)] [--button-fg:var(--ink-2)] hover:[--button-fg:var(--ink)] font-medium",
+    "[--button-bg:var(--signal-dim)] [--button-bg-hover:var(--signal)] [--button-bg-pressed:var(--signal)] [--button-fg:var(--signal)] hover:[--button-fg:var(--signal-fg)] data-[hovered=true]:[--button-fg:var(--signal-fg)] font-semibold",
+  ink: "[--button-bg:var(--ink)] [--button-bg-hover:color-mix(in_oklab,var(--ink)_90%,var(--chassis)_10%)] [--button-bg-pressed:color-mix(in_oklab,var(--ink)_82%,var(--chassis)_18%)] [--button-fg:var(--ink-inverse)] font-medium",
+  bay: "[--button-bg:var(--bay)] [--button-bg-hover:var(--keycap-hover)] [--button-bg-pressed:var(--keycap-hover)] [--button-fg:var(--ink)] font-medium",
+  well: "[--button-bg:var(--well)] [--button-bg-hover:var(--keycap-hover)] [--button-bg-pressed:var(--keycap-hover)] [--button-fg:var(--ink-2)] hover:[--button-fg:var(--ink)] data-[hovered=true]:[--button-fg:var(--ink)] font-medium",
   ghost:
-    "[--button-bg:transparent] [--button-bg-hover:var(--well)] [--button-fg:var(--ink-2)] hover:[--button-fg:var(--ink)] font-medium",
+    "[--button-bg:transparent] [--button-bg-hover:var(--well)] [--button-bg-pressed:var(--well)] [--button-fg:var(--ink-2)] hover:[--button-fg:var(--ink)] data-[hovered=true]:[--button-fg:var(--ink)] font-medium",
+  plain:
+    "[--button-bg:transparent] [--button-bg-hover:transparent] [--button-bg-pressed:transparent] [--button-fg:var(--ink-3)] hover:[--button-fg:var(--ink)] data-[hovered=true]:[--button-fg:var(--ink)] font-medium",
   fault:
-    "[--button-bg:var(--fault)] [--button-bg-hover:color-mix(in_oklab,var(--fault)_90%,var(--ink-inverse)_10%)] [--button-fg:var(--ink-inverse)] font-semibold",
+    "[--button-bg:var(--fault)] [--button-bg-hover:color-mix(in_oklab,var(--fault)_90%,var(--ink-inverse)_10%)] [--button-bg-pressed:color-mix(in_oklab,var(--fault)_82%,var(--ink-inverse)_18%)] [--button-fg:var(--ink-inverse)] font-semibold",
   "fault-soft":
-    "[--button-bg:var(--fault-dim)] [--button-bg-hover:var(--fault)] [--button-fg:var(--fault)] hover:[--button-fg:var(--ink-inverse)] font-medium",
+    "[--button-bg:var(--fault-dim)] [--button-bg-hover:var(--fault)] [--button-bg-pressed:var(--fault)] [--button-fg:var(--fault)] hover:[--button-fg:var(--ink-inverse)] data-[hovered=true]:[--button-fg:var(--ink-inverse)] font-medium",
+  "fault-ghost":
+    "[--button-bg:transparent] [--button-bg-hover:var(--fault-dim)] [--button-bg-pressed:var(--fault-dim)] [--button-fg:var(--fault)] font-medium",
   "lock-soft":
-    "[--button-bg:var(--lock-dim)] [--button-bg-hover:var(--lock)] [--button-fg:var(--lock)] hover:[--button-fg:var(--ink-inverse)] font-medium",
+    "[--button-bg:var(--lock-dim)] [--button-bg-hover:var(--lock)] [--button-bg-pressed:var(--lock)] [--button-fg:var(--lock)] hover:[--button-fg:var(--ink-inverse)] data-[hovered=true]:[--button-fg:var(--ink-inverse)] font-medium",
 };
 
 const SIZE_CLASSES: Record<ActionButtonSize, string> = {
@@ -93,7 +99,7 @@ export function ActionButton({
       isPending={loading}
       aria-busy={loading || undefined}
       onPress={handlePress}
-      className={`[&_svg]:m-0 focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-50 ${VARIANT_CLASSES[variant]} ${sizeClass} ${className}`}
+      className={`[&_svg]:m-0 disabled:opacity-50 ${VARIANT_CLASSES[variant]} ${sizeClass} ${className}`}
       {...rest}
     >
       {loading && !iconOnly && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}

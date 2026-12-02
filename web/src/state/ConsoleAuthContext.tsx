@@ -11,7 +11,14 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { fetchAuthStatus, setStepUpRequester, type AuthStatusPayload } from "../lib/api";
+import {
+  fetchAuthStatus,
+  postAuthLocalUnlock,
+  setStepUpRequester,
+  setUnauthorizedHandler,
+  type AuthStatusPayload,
+  type StepUpRequestMeta,
+} from "../lib/api";
 
 export type AuthState = "checking" | "locked" | "unlocked";
 
@@ -32,8 +39,9 @@ export interface ConsoleAuthContextValue {
   setDismissPasskeyPrompt: Dispatch<SetStateAction<boolean>>;
   stepUpOpen: boolean;
   setStepUpOpen: Dispatch<SetStateAction<boolean>>;
+  stepUpMeta: StepUpRequestMeta | null;
   /** Coalesced step-up requester: concurrent callers share one in-flight prompt Promise. */
-  requestStepUp: () => Promise<boolean>;
+  requestStepUp: (meta?: StepUpRequestMeta) => Promise<boolean>;
   /** Resolve the active step-up prompt (closes dialog and notifies all coalesced callers). */
   resolveStepUp: (verified: boolean) => void;
   /** Compatibility ref for Wave 1 StepUpDialog callers; delegates to resolveStepUp. */
@@ -55,6 +63,7 @@ export function ConsoleAuthProvider({ children }: { children: ReactNode }) {
   const [publicHttpsUrl, setPublicHttpsUrl] = useState<string | null>(null);
   const [dismissPasskeyPrompt, setDismissPasskeyPrompt] = useState(false);
   const [stepUpOpen, setStepUpOpenRaw] = useState(false);
+  const [stepUpMeta, setStepUpMeta] = useState<StepUpRequestMeta | null>(null);
   const stepUpOpenRef = useRef(false);
 
   const inflightStepUpRef = useRef<Promise<boolean> | null>(null);
@@ -68,6 +77,7 @@ export function ConsoleAuthProvider({ children }: { children: ReactNode }) {
     stepUpResolverRef.current = null;
     stepUpOpenRef.current = false;
     setStepUpOpenRaw(false);
+    setStepUpMeta(null);
     resolve?.(verified);
   }, []);
 
@@ -79,18 +89,23 @@ export function ConsoleAuthProvider({ children }: { children: ReactNode }) {
         resolveStepUp(false);
         return;
       }
+      if (!resolved) setStepUpMeta(null);
       setStepUpOpenRaw(resolved);
     },
     [resolveStepUp]
   );
 
-  const requestStepUp = useCallback((): Promise<boolean> => {
+  const requestStepUp = useCallback((meta?: StepUpRequestMeta): Promise<boolean> => {
     if (authStateRef.current === "locked") {
       return Promise.resolve(false);
+    }
+    if (meta && (meta.reason || meta.targetLabel)) {
+      setStepUpMeta(meta);
     }
     if (inflightStepUpRef.current) {
       return inflightStepUpRef.current;
     }
+    setStepUpMeta(meta && (meta.reason || meta.targetLabel) ? meta : null);
     const promise = new Promise<boolean>((resolve) => {
       rawStepUpResolveRef.current = resolve;
       stepUpResolverRef.current = (ok: boolean) => resolveStepUp(ok);
@@ -108,18 +123,6 @@ export function ConsoleAuthProvider({ children }: { children: ReactNode }) {
     }
   }, [authState, resolveStepUp]);
 
-  useEffect(() => {
-    setStepUpRequester(requestStepUp);
-    return () => {
-      setStepUpRequester(null);
-      const resolve = rawStepUpResolveRef.current;
-      rawStepUpResolveRef.current = null;
-      inflightStepUpRef.current = null;
-      stepUpResolverRef.current = null;
-      resolve?.(false);
-    };
-  }, [requestStepUp]);
-
   const refreshAuthMeta = useCallback(async (): Promise<AuthStatusPayload | null> => {
     const st = await fetchAuthStatus();
     if (!st) return null;
@@ -134,15 +137,52 @@ export function ConsoleAuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    setStepUpRequester(requestStepUp);
+    setUnauthorizedHandler(() => {
+      if (authStateRef.current === "unlocked") {
+        setAuthState("locked");
+        void refreshAuthMeta();
+      }
+    });
+    return () => {
+      setStepUpRequester(null);
+      setUnauthorizedHandler(null);
+      const resolve = rawStepUpResolveRef.current;
+      rawStepUpResolveRef.current = null;
+      inflightStepUpRef.current = null;
+      stepUpResolverRef.current = null;
+      resolve?.(false);
+    };
+  }, [refreshAuthMeta, requestStepUp]);
+
+  useEffect(() => {
     let active = true;
-    void refreshAuthMeta().then((st) => {
+    void (async () => {
+      const st = await refreshAuthMeta();
       if (!active) return;
-      if (!st || (st.authRequired && !st.authenticated)) {
+      if (!st) {
         setAuthState("locked");
         return;
       }
-      setAuthState("unlocked");
-    });
+      if (!st.authRequired || st.authenticated) {
+        setAuthState("unlocked");
+        return;
+      }
+      if (st.autoUnlockEligible && !st.manualLocked) {
+        try {
+          const unlockRes = await postAuthLocalUnlock();
+          if (!active) return;
+          if (unlockRes.ok && unlockRes.authenticated) {
+            void refreshAuthMeta();
+            setAuthState("unlocked");
+            return;
+          }
+        } catch {
+          // fall through to locked state when explicit local-unlock fails
+        }
+      }
+      if (active) setAuthState("locked");
+    })();
     return () => {
       active = false;
     };
@@ -166,6 +206,7 @@ export function ConsoleAuthProvider({ children }: { children: ReactNode }) {
       setDismissPasskeyPrompt,
       stepUpOpen,
       setStepUpOpen,
+      stepUpMeta,
       requestStepUp,
       resolveStepUp,
       stepUpResolverRef,
@@ -183,6 +224,7 @@ export function ConsoleAuthProvider({ children }: { children: ReactNode }) {
       dismissPasskeyPrompt,
       stepUpOpen,
       setStepUpOpen,
+      stepUpMeta,
       requestStepUp,
       resolveStepUp,
       refreshAuthMeta,

@@ -8,19 +8,31 @@ import { COLLAPSE_TRANSITION } from "../../lib/motion";
 import {
   useConsoleAuth,
   useConsoleNav,
+  useConsoleRemote,
   useConsoleTelemetry,
   type ConsoleView as ConsoleViewId,
 } from "../../state";
 import { MobileNavBar } from "../MobileNavBar";
+import { RemoteMinimizedBar, RemoteStage } from "../remote/RemoteStage";
 import { AlertBanner } from "../ui/AlertBanner";
 import { ActionButton } from "../ui/Button";
-import { ConsoleSkeleton } from "../ui/Skeleton";
+import {
+  BridgesViewSkeleton,
+  ConsoleSkeleton,
+  InspectorViewSkeleton,
+  LogsViewSkeleton,
+  SecurityViewSkeleton,
+  SettingsViewSkeleton,
+} from "../ui/Skeleton";
 import { AppSidebar } from "./AppSidebar";
 import { ConsoleView } from "./ConsoleView";
 import { MobileDrawer } from "./MobileDrawer";
 import { TopContextBar } from "./TopContextBar";
 import { deriveShellDisplayMeta } from "./nav-items";
 
+const RemoteView = lazy(() =>
+  import("../views/RemoteView").then((m) => ({ default: m.RemoteView }))
+);
 const BridgesView = lazy(() =>
   import("../views/BridgesView").then((m) => ({ default: m.BridgesView }))
 );
@@ -37,8 +49,21 @@ const SettingsView = lazy(() =>
   import("../views/SettingsView").then((m) => ({ default: m.SettingsView }))
 );
 
-function ViewFallback() {
-  return <ConsoleSkeleton showHeader={false} />;
+function ViewFallback({ view }: { view: Exclude<ConsoleViewId, "console"> }) {
+  switch (view) {
+    case "remote":
+      return <ConsoleSkeleton showHeader={false} />;
+    case "bridges":
+      return <BridgesViewSkeleton />;
+    case "inspector":
+      return <InspectorViewSkeleton />;
+    case "logs":
+      return <LogsViewSkeleton />;
+    case "security":
+      return <SecurityViewSkeleton />;
+    case "settings":
+      return <SettingsViewSkeleton />;
+  }
 }
 
 function DemoModeBanner() {
@@ -217,6 +242,7 @@ function useShellDisplayMeta() {
 export function AppShell() {
   const { nav, effectiveSidebarCollapsed, handleToggleSidebar } = useShellNavigationEffects();
   const telemetry = useConsoleTelemetry();
+  const remote = useConsoleRemote();
   const actions = useConsoleActions();
   const meta = useShellDisplayMeta();
 
@@ -229,65 +255,70 @@ export function AppShell() {
 
   return (
     <div className="flex min-h-[100dvh] w-full flex-col bg-chassis text-ink">
-      <DemoModeBanner />
+      <div aria-hidden={remote.isFullscreenActive || undefined} className="contents">
+        <DemoModeBanner />
 
-      <div className="flex min-h-0 flex-1 overflow-x-clip">
-        <AppSidebar
-          collapsed={effectiveSidebarCollapsed}
-          onToggleCollapse={handleToggleSidebar}
-          meta={meta}
-          isSplitActive={isSplitActive}
-          realtimeConnected={realtimeConnected}
-          isLoggingOut={isLoggingOut}
-          onSelectDisplay={telemetry.handleSelectDisplay}
-          onLogout={handleLogout}
-        />
-
-        <div className="flex min-w-0 flex-1 flex-col">
-          <TopContextBar
+        <div className="flex min-h-0 flex-1 overflow-x-clip">
+          <AppSidebar
+            collapsed={effectiveSidebarCollapsed}
+            onToggleCollapse={handleToggleSidebar}
             meta={meta}
+            isSplitActive={isSplitActive}
             realtimeConnected={realtimeConnected}
-            refreshing={telemetry.refreshing}
             isLoggingOut={isLoggingOut}
             onSelectDisplay={telemetry.handleSelectDisplay}
-            onRefresh={handleRefresh}
             onLogout={handleLogout}
           />
 
-          <main className="safe-shell-main mx-auto w-full max-w-[1520px] min-w-0 flex-1">
-            {telemetry.state === null ? (
-              telemetry.loadError ? (
-                <ShellLoadError
-                  refreshing={telemetry.refreshing}
-                  onRetry={() => void telemetry.load(false)}
-                />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <TopContextBar
+              meta={meta}
+              realtimeConnected={realtimeConnected}
+              refreshing={telemetry.refreshing}
+              isLoggingOut={isLoggingOut}
+              onSelectDisplay={telemetry.handleSelectDisplay}
+              onRefresh={handleRefresh}
+              onLogout={handleLogout}
+            />
+
+            <main className="safe-shell-main mx-auto w-full max-w-[1520px] min-w-0 flex-1">
+              {telemetry.state === null ? (
+                telemetry.loadError ? (
+                  <ShellLoadError
+                    refreshing={telemetry.refreshing}
+                    onRetry={() => void telemetry.load(false)}
+                  />
+                ) : (
+                  <ConsoleSkeleton showHeader={false} />
+                )
               ) : (
-                <ConsoleSkeleton showHeader={false} />
-              )
-            ) : (
-              <>
-                <PasskeyEnrollBanner />
-                <ActiveViewRouter activeView={nav.activeView} />
-              </>
-            )}
-          </main>
+                <>
+                  <PasskeyEnrollBanner />
+                  <ActiveViewRouter activeView={nav.activeView} />
+                </>
+              )}
+            </main>
+          </div>
         </div>
+
+        <MobileNavBar />
+
+        {!nav.isDesktop && (
+          <MobileDrawer
+            open={nav.mobileDrawerOpen}
+            onOpenChange={nav.setMobileDrawerOpen}
+            meta={meta}
+            isSplitActive={isSplitActive}
+            realtimeConnected={realtimeConnected}
+            isLoggingOut={isLoggingOut}
+            onSelectDisplay={telemetry.handleSelectDisplay}
+            onLogout={handleLogout}
+          />
+        )}
       </div>
 
-      <MobileNavBar />
-
-      {!nav.isDesktop && (
-        <MobileDrawer
-          open={nav.mobileDrawerOpen}
-          onOpenChange={nav.setMobileDrawerOpen}
-          meta={meta}
-          isSplitActive={isSplitActive}
-          realtimeConnected={realtimeConnected}
-          isLoggingOut={isLoggingOut}
-          onSelectDisplay={telemetry.handleSelectDisplay}
-          onLogout={handleLogout}
-        />
-      )}
+      <RemoteStage />
+      <RemoteMinimizedBar />
     </div>
   );
 }
@@ -296,10 +327,18 @@ function ActiveViewRouter({ activeView }: { activeView: ConsoleViewId }) {
   switch (activeView) {
     case "console":
       return <ConsoleView />;
+    case "remote":
+      return (
+        <div key="view-remote" className="view-enter-up min-w-0">
+          <Suspense fallback={<ViewFallback view="remote" />}>
+            <RemoteView />
+          </Suspense>
+        </div>
+      );
     case "bridges":
       return (
         <div key="view-bridges" className="view-enter-up min-w-0">
-          <Suspense fallback={<ViewFallback />}>
+          <Suspense fallback={<ViewFallback view="bridges" />}>
             <BridgesView />
           </Suspense>
         </div>
@@ -307,7 +346,7 @@ function ActiveViewRouter({ activeView }: { activeView: ConsoleViewId }) {
     case "inspector":
       return (
         <div key="view-inspector" className="view-enter-up min-w-0">
-          <Suspense fallback={<ViewFallback />}>
+          <Suspense fallback={<ViewFallback view="inspector" />}>
             <InspectorView />
           </Suspense>
         </div>
@@ -315,7 +354,7 @@ function ActiveViewRouter({ activeView }: { activeView: ConsoleViewId }) {
     case "logs":
       return (
         <div key="view-logs" className="view-enter-up min-w-0">
-          <Suspense fallback={<ViewFallback />}>
+          <Suspense fallback={<ViewFallback view="logs" />}>
             <ActivityLogsView />
           </Suspense>
         </div>
@@ -323,7 +362,7 @@ function ActiveViewRouter({ activeView }: { activeView: ConsoleViewId }) {
     case "security":
       return (
         <div key="view-security" className="view-enter-up min-w-0">
-          <Suspense fallback={<ViewFallback />}>
+          <Suspense fallback={<ViewFallback view="security" />}>
             <SecurityView />
           </Suspense>
         </div>
@@ -331,7 +370,7 @@ function ActiveViewRouter({ activeView }: { activeView: ConsoleViewId }) {
     case "settings":
       return (
         <div key="view-settings" className="view-enter-up min-w-0">
-          <Suspense fallback={<ViewFallback />}>
+          <Suspense fallback={<ViewFallback view="settings" />}>
             <SettingsView />
           </Suspense>
         </div>

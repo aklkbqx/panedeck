@@ -3,11 +3,13 @@ import type { AudioShareConfig, PeerRelayConfig, SplitModeConfig } from "./confi
 import type { DisplaySummary } from "./ddc";
 import type { KvmController } from "./kvm";
 import type { SystemLogger } from "./logger";
+import { loadCommunityProfiles, matchMonitorProfile, type MonitorProfile } from "./profiles";
 
 interface PbpWatcherOptions {
   getSplitConfig: () => SplitModeConfig;
   getAudioConfig?: () => AudioShareConfig;
   getPeerRelayConfig?: () => PeerRelayConfig;
+  getProfile?: () => MonitorProfile | undefined;
   inspectDisplay: () => Promise<DisplaySummary>;
   kvm: KvmController;
   audio?: AudioController;
@@ -15,6 +17,39 @@ interface PbpWatcherOptions {
   onStateChanged?: (reason: string) => void;
   logger?: SystemLogger;
   intervalMs?: number;
+}
+
+let cachedProfilesForWatcher: { list: MonitorProfile[]; at: number } | null = null;
+function getWatcherProfiles(): MonitorProfile[] {
+  const now = Date.now();
+  if (cachedProfilesForWatcher && now - cachedProfilesForWatcher.at < 60_000) {
+    return cachedProfilesForWatcher.list;
+  }
+  try {
+    const list = loadCommunityProfiles();
+    cachedProfilesForWatcher = { list, at: now };
+    return list;
+  } catch {
+    return cachedProfilesForWatcher?.list ?? [];
+  }
+}
+
+function isFullscreenNativeDisplay(display: DisplaySummary, explicitProfile?: MonitorProfile): boolean {
+  if (display.asleep || display.edidMissing || display.pbpDetected) return false;
+  const w = display.pixelWidth;
+  if (!w || w <= 0) return false;
+  const profile =
+    explicitProfile ??
+    matchMonitorProfile({
+      displayName: display.name,
+      edidPnp: display.edidPnp,
+      edidProductCode: display.edidProductCode,
+      profiles: getWatcherProfiles(),
+    }).profile;
+  if (profile && profile.nativeWidth > 0 && profile.pbpVcp) {
+    return Math.abs(w - profile.nativeWidth) <= 16 || w >= profile.nativeWidth;
+  }
+  return w >= 3440;
 }
 
 async function handlePbpActive(
@@ -152,6 +187,7 @@ export function createPbpWatcher(opts: PbpWatcherOptions) {
   let busy = false;
   let lastPbp: boolean | null = null;
   let lastWindowsOnline: boolean | null = null;
+  let autoMirrorCooldownUntil = 0;
   let syncEpoch = 0;
   let activeTransitions = 0;
 
@@ -171,10 +207,29 @@ export function createPbpWatcher(opts: PbpWatcherOptions) {
       const display = await opts.inspectDisplay();
       if (aborted() || display.asleep) return;
       if (display.ghostExtendedRisk && opts.autoMirror) {
-        await opts.autoMirror().catch(() => undefined);
-        opts.logger?.info("pbp-watcher", "display.auto_mirror", "Collapsed dual-cable ghost extended display");
-        opts.onStateChanged?.("display_auto_mirror");
-        if (aborted()) return;
+        const now = Date.now();
+        if (now >= autoMirrorCooldownUntil) {
+          let mirroredOk = false;
+          try {
+            const mirrorRes = await opts.autoMirror();
+            mirroredOk =
+              mirrorRes === undefined ||
+              mirrorRes === null ||
+              (typeof mirrorRes === "object" && (mirrorRes as { ok?: unknown }).ok !== false);
+          } catch {
+            mirroredOk = false;
+          }
+          autoMirrorCooldownUntil = Date.now() + 30_000;
+          if (mirroredOk) {
+            opts.logger?.info("pbp-watcher", "display.auto_mirror", "Collapsed dual-cable ghost extended display");
+            opts.onStateChanged?.("display_auto_mirror");
+          } else {
+            opts.logger?.warn("pbp-watcher", "display.auto_mirror_failed", "Auto-mirror attempt failed; backing off 30s");
+          }
+          if (aborted()) return;
+        }
+      } else if (!display.ghostExtendedRisk) {
+        autoMirrorCooldownUntil = 0;
       }
 
       const windowsOnline = await opts.kvm.probeWindows(split);
@@ -187,7 +242,7 @@ export function createPbpWatcher(opts: PbpWatcherOptions) {
           lastPbp = true;
           if (prevPbp === false) opts.onStateChanged?.("pbp_entered");
         }
-      } else if (display.pixelWidth === 5120) {
+      } else if (isFullscreenNativeDisplay(display, opts.getProfile?.())) {
         opts.kvm.noteWatcherState("fullscreen");
         const prevPbp = lastPbp;
         if (prevPbp === true) {

@@ -56,9 +56,15 @@ fn parse_descriptor_ascii(slice: &[u8]) -> Option<String> {
     }
 }
 
-/// Parses a standard 128+ byte VESA EDID block.
+/// Parses a standard 128+ byte VESA EDID block (with VESA base-block checksum verification).
 pub fn parse_edid(bytes: &[u8]) -> Option<EdidInfo> {
     if bytes.len() < 128 || bytes[0..8] != EDID_HEADER {
+        return None;
+    }
+    let checksum = bytes[..128]
+        .iter()
+        .fold(0u8, |acc, &b| acc.wrapping_add(b));
+    if checksum != 0 {
         return None;
     }
     let pnp_id = decode_pnp_id(bytes[8], bytes[9])?;
@@ -171,6 +177,8 @@ mod tests {
         edid[72..77].copy_from_slice(&[0x00, 0x00, 0x00, 0xFC, 0x00]);
         let label = b"DELL U4025QW\n";
         edid[77..77 + label.len()].copy_from_slice(label);
+        let sum = edid[..127].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        edid[127] = 0u8.wrapping_sub(sum);
 
         let parsed = parse_edid(&edid).expect("expected valid EDID");
         assert_eq!(parsed.pnp_id, "DEL");
@@ -180,5 +188,8 @@ mod tests {
         assert_eq!(parsed.name.as_deref(), Some("DELL U4025QW"));
         assert_eq!(derive_aspect_ratio(5120, 1440), "32:9");
         assert_eq!(derive_aspect_ratio(5120, 2160), "21:9");
+
+        edid[127] ^= 0x01;
+        assert!(parse_edid(&edid).is_none(), "must reject bad EDID checksum");
     }
 }

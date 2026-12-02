@@ -220,7 +220,7 @@ export function ModeDeckDiagnostics({
                     iconOnly
                     onClick={onDismissDiagnostic}
                     aria-label={t("diag.dismiss")}
-                    className="h-10 w-10 shrink-0 rounded-[6px] text-ink-3 hover:[--button-bg:var(--bay)] hover:text-ink lg:h-7 lg:w-7"
+                    className="h-10 w-10 shrink-0 rounded-[6px] text-ink-3 [--button-bg-hover:var(--bay)] [--button-bg-pressed:var(--bay)] hover:text-ink lg:h-7 lg:w-7"
                   >
                     <X className="h-3.5 w-3.5" />
                   </ActionButton>

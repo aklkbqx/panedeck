@@ -67,11 +67,14 @@ export function SecurityPanel({
     <SessionsSection
       config={config}
       sessions={sec.sessions}
+      remoteSessions={sec.remoteSessions}
       busy={sec.busy}
       savingAccess={sec.savingAccess}
       onToggleAccess={(f, v) => void sec.handleToggleAccess(f, v)}
       onRevokeSession={(sid, cur) => void sec.handleRevokeSession(sid, cur)}
       onRevokeAll={() => void sec.handleRevokeAll()}
+      onDisconnectRemote={(id) => void sec.handleDisconnectRemote(id)}
+      onKillAllRemote={() => void sec.handleKillAllRemote()}
     />
   );
 
@@ -99,9 +102,9 @@ export function SecurityPanel({
       )}
 
       {sec.loadingInitial ? (
-        <SecuritySkeleton />
+        <SecuritySkeleton layout={layout} />
       ) : layout === "grid" ? (
-        <div className="view-enter-up grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
           <div className="flex flex-col gap-5 rounded-[14px] bg-well/85 p-4">
             {passkeyNode}
             {pinNode}
@@ -112,13 +115,10 @@ export function SecurityPanel({
           </div>
         </div>
       ) : (
-        <div className="view-enter-up flex flex-col gap-4">
+        <div className="flex flex-col gap-5">
           {passkeyNode}
-          <div className="h-px w-full bg-line" />
           {pinNode}
-          <div className="h-px w-full bg-line" />
           {sessionsNode}
-          <div className="h-px w-full bg-line" />
           <AuditSection audit={sec.audit} />
         </div>
       )}

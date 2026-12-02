@@ -77,7 +77,7 @@ export function MonitorPortRail({
               aria-pressed={active}
               aria-busy={switching || undefined}
               onClick={() => onSwitchInput?.(inp)}
-              className={`h-8 min-h-[32px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] ${
+              className={`h-9 min-h-[36px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] lg:h-8 lg:min-h-[32px] ${
                 switching
                   ? "opacity-100"
                   : active
@@ -108,7 +108,7 @@ export function MonitorPortRail({
             <Usb className={`h-3 w-3 shrink-0 ${hubOnMac ? "text-signal" : "text-lock"}`} />
             <span>HUB → {usbTargetShort}</span>
             {peripheralCount > 0 && (
-              <span className="rounded bg-well px-1 text-[10px] text-ink-3">
+              <span className="rounded bg-well px-1 text-[11px] text-ink-3">
                 {peripheralCount}
               </span>
             )}
@@ -121,7 +121,7 @@ export function MonitorPortRail({
               variant={kvmLive ? "lock-soft" : kvmRunning ? "signal-soft" : "bay"}
               size="xs"
               onClick={() => setActiveView("bridges")}
-              className={`h-8 min-h-[32px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] ${
+              className={`h-9 min-h-[36px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] lg:h-8 lg:min-h-[32px] ${
                 kvmLive || kvmRunning
                   ? ""
                   : "font-normal text-ink-3 hover:text-ink"
@@ -148,7 +148,7 @@ export function MonitorPortRail({
               variant={audioLive ? "lock-soft" : audioActive ? "signal-soft" : "bay"}
               size="xs"
               onClick={() => setActiveView("bridges")}
-              className={`h-8 min-h-[32px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] ${
+              className={`h-9 min-h-[36px] gap-1.5 rounded-[7px] px-2.5 font-mono text-[11px] lg:h-8 lg:min-h-[32px] ${
                 audioLive || audioActive
                   ? ""
                   : "font-normal text-ink-3 hover:text-ink"

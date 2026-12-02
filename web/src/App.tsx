@@ -1,43 +1,60 @@
 import { MotionConfig } from "motion/react";
-import { Suspense, lazy } from "react";
-import { Toaster, toast } from "sonner";
-import { ConsoleWorkspace } from "./components/ConsoleWorkspace";
-import { ConsoleSkeleton } from "./components/ui/Skeleton";
-import { useI18n } from "./i18n";
-import { ConsoleProviders, useConsoleAuth, useConsoleNav, useConsoleTelemetry } from "./state";
+import { Suspense, lazy, useEffect } from "react";
+import { Toaster } from "sonner";
+import {
+  ConsoleSkeleton,
+  LockScreenSkeleton,
+  SessionBootScreen,
+} from "./components/ui/Skeleton";
+import { useAppRoute } from "./lib/routes";
+import { AppShellProviders, useConsoleAuth, useConsoleNav } from "./state";
 
 const LockScreen = lazy(() =>
   import("./components/LockScreen").then((m) => ({ default: m.LockScreen }))
 );
-const StepUpDialog = lazy(() =>
-  import("./components/StepUpDialog").then((m) => ({ default: m.StepUpDialog }))
-);
-const SetupWizardDialog = lazy(() =>
-  import("./components/SetupWizardDialog").then((m) => ({ default: m.SetupWizardDialog }))
+const AuthenticatedConsoleRoute = lazy(() =>
+  import("./components/AuthenticatedConsoleRoute").then((m) => ({
+    default: m.AuthenticatedConsoleRoute,
+  }))
 );
 
 export function App() {
   return (
     <MotionConfig reducedMotion="user">
-      <ConsoleProviders>
+      <AppShellProviders>
         <AppRoot />
-      </ConsoleProviders>
+      </AppShellProviders>
     </MotionConfig>
   );
 }
 
 function AppRoot() {
-  const { theme, setupOpen } = useConsoleNav();
-  const { authState, stepUpOpen } = useConsoleAuth();
+  const { theme } = useConsoleNav();
+  const { authState } = useConsoleAuth();
+  const { route, initialPairHash, syncRoute } = useAppRoute();
+
+  useEffect(() => {
+    if (authState === "locked") {
+      syncRoute("login");
+    } else if (authState === "unlocked") {
+      syncRoute("console");
+    }
+  }, [authState, route, syncRoute]);
 
   return (
     <>
-      {authState === "checking" && <ConsoleSkeleton showHeader />}
-      {authState === "locked" && <LockedOverlay />}
-      {authState === "unlocked" && <ConsoleWorkspace />}
-
-      {authState === "unlocked" && setupOpen && <SetupWizardOverlay />}
-      {stepUpOpen && <StepUpOverlay />}
+      {authState === "checking" &&
+        (route === "login" || initialPairHash ? (
+          <LockScreenSkeleton />
+        ) : (
+          <SessionBootScreen theme={theme} />
+        ))}
+      {authState === "locked" && <LockedRoute />}
+      {authState === "unlocked" && (
+        <Suspense fallback={<ConsoleSkeleton showHeader />}>
+          <AuthenticatedConsoleRoute />
+        </Suspense>
+      )}
 
       <Toaster
         theme={theme}
@@ -45,19 +62,24 @@ function AppRoot() {
         offset={{ top: "calc(env(safe-area-inset-top, 0px) + 18px)" }}
         mobileOffset={{ top: "calc(env(safe-area-inset-top, 0px) + 18px)", left: 16, right: 16 }}
         toastOptions={{
-          style: { background: "var(--bay)", border: "1px solid var(--line)", color: "var(--ink)" },
+          style: {
+            background: "var(--bay)",
+            border: "none",
+            color: "var(--ink)",
+            boxShadow: "var(--popover-shadow)",
+          },
         }}
       />
     </>
   );
 }
 
-function LockedOverlay() {
-  const { theme } = useConsoleNav();
+function LockedRoute() {
+  const { theme, toggleTheme } = useConsoleNav();
   const auth = useConsoleAuth();
 
   return (
-    <Suspense fallback={<ConsoleSkeleton showHeader />}>
+    <Suspense fallback={<LockScreenSkeleton />}>
       <LockScreen
         passkeysEnrolled={auth.passkeysEnrolled}
         tokenLoginAllowed={auth.tokenLoginAllowed}
@@ -67,51 +89,11 @@ function LockedOverlay() {
         publicHttpsUrl={auth.publicHttpsUrl}
         initialRetryAfterSec={auth.lockRetryAfterSec}
         theme={theme}
+        onToggleTheme={toggleTheme}
         onUnlocked={(opts) => {
           auth.setAuthState("unlocked");
           if (opts?.promptPasskeyEnroll) auth.setDismissPasskeyPrompt(false);
           void auth.refreshAuthMeta();
-        }}
-      />
-    </Suspense>
-  );
-}
-
-function SetupWizardOverlay() {
-  const { setupOpen, setSetupOpen, theme, setActiveView } = useConsoleNav();
-  const { state, handleConfigSaved } = useConsoleTelemetry();
-
-  return (
-    <Suspense fallback={null}>
-      <SetupWizardDialog
-        open={setupOpen}
-        onOpenChange={setSetupOpen}
-        config={state?.config ?? null}
-        theme={theme}
-        onSaved={handleConfigSaved}
-        onOpenInspector={() => {
-          setSetupOpen(false);
-          setActiveView("inspector");
-        }}
-      />
-    </Suspense>
-  );
-}
-
-function StepUpOverlay() {
-  const { t } = useI18n();
-  const { stepUpOpen, passkeysEnrolled, pinEnabled, resolveStepUp } = useConsoleAuth();
-
-  return (
-    <Suspense fallback={null}>
-      <StepUpDialog
-        open={stepUpOpen}
-        passkeysEnrolled={passkeysEnrolled}
-        pinEnabled={pinEnabled}
-        onCancel={() => resolveStepUp(false)}
-        onVerified={() => {
-          resolveStepUp(true);
-          toast.success(t("appToast.stepUpVerified"));
         }}
       />
     </Suspense>

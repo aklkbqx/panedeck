@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -144,6 +144,9 @@ export function defaultModulesConfig(): ModulesConfig {
     audio: true,
     audioProvider: "sonobus-aoo",
     peerRelay: false,
+    wol: true,
+    remote: true,
+    remoteProvider: "apollo-webrtc",
   };
 }
 
@@ -167,6 +170,9 @@ function inferModules(
         : baseModules.audio,
     audioProvider: baseModules.audioProvider,
     peerRelay: Boolean(peerRelay.enabled),
+    wol: baseModules.wol,
+    remote: baseModules.remote,
+    remoteProvider: baseModules.remoteProvider,
   };
   return sanitizeModules(raw.modules, inferred);
 }
@@ -189,16 +195,22 @@ export function migrateConfigV1ToV2(
       ? raw.profileId.trim()
       : base.profileId;
   const modes = {
-    mac: { ...base.modes.mac, ...(raw.modes?.mac ?? {}), id: "mac" as const },
-    windows: { ...base.modes.windows, ...(raw.modes?.windows ?? {}), id: "windows" as const },
+    mac: sanitizeMode(raw.modes?.mac, base.modes.mac),
+    windows: sanitizeMode(raw.modes?.windows, base.modes.windows),
   };
-  const split: SplitModeConfig = { ...base.split, ...(raw.split ?? {}) };
-  const audio: AudioShareConfig = { ...base.audio, ...(raw.audio ?? {}) };
-  const peerRelay: PeerRelayConfig = { ...base.peerRelay, ...(raw.peerRelay ?? {}) };
+  const split: SplitModeConfig = sanitizeSplit(raw.split, base.split);
+  const audio: AudioShareConfig = sanitizeAudio(raw.audio, base.audio);
+  const peerUrlRaw = typeof raw.peerRelay?.windowsUrl === "string" ? raw.peerRelay.windowsUrl.trim() : "";
+  const peerRelay: PeerRelayConfig = {
+    enabled: Boolean(raw.peerRelay?.enabled ?? base.peerRelay.enabled),
+    windowsUrl: peerUrlRaw ? (normalizeAllowedPeerUrl(peerUrlRaw) ?? base.peerRelay.windowsUrl) : base.peerRelay.windowsUrl,
+    token: typeof raw.peerRelay?.token === "string" ? raw.peerRelay.token.trim().slice(0, 128) : (base.peerRelay.token ?? ""),
+  };
+  const primaryUrlRaw = typeof raw.primaryRelay?.url === "string" ? raw.primaryRelay.url.trim() : "";
   const primaryRelay: PrimaryRelayConfig = {
     enabled: Boolean(raw.primaryRelay?.enabled ?? base.primaryRelay?.enabled ?? false),
-    url: raw.primaryRelay?.url ?? base.primaryRelay?.url ?? "",
-    token: raw.primaryRelay?.token ?? base.primaryRelay?.token ?? "",
+    url: primaryUrlRaw ? (normalizeAllowedPeerUrl(primaryUrlRaw) ?? base.primaryRelay?.url ?? "") : (base.primaryRelay?.url ?? ""),
+    token: typeof raw.primaryRelay?.token === "string" ? raw.primaryRelay.token.trim().slice(0, 128) : (base.primaryRelay?.token ?? ""),
   };
   const modules = inferModules(raw, split, audio, peerRelay, base.modules);
   const usbHubBinding = sanitizeUsbHubBinding(raw.usbHubBinding, base.usbHubBinding);
@@ -233,7 +245,10 @@ export function migrateConfigV1ToV2(
   };
 }
 
+let cachedDefaultConfig: MonitorConfig | null = null;
+
 export function readDefaultConfig(): MonitorConfig {
+  if (cachedDefaultConfig) return structuredClone(cachedDefaultConfig);
   const raw = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, "utf8")) as Partial<MonitorConfig>;
   const monitorName = raw.monitorName ?? "Universal Display";
   const profileId = raw.profileId ?? "generic-mccs";
@@ -243,7 +258,7 @@ export function readDefaultConfig(): MonitorConfig {
   const peerRelay = raw.peerRelay ?? { enabled: false, windowsUrl: "", token: "" };
   const primaryRelay: PrimaryRelayConfig = raw.primaryRelay ?? { enabled: false, url: "", token: "" };
   const usbHubBinding = sanitizeUsbHubBinding(raw.usbHubBinding, { vidPid: "" });
-  return {
+  cachedDefaultConfig = {
     schemaVersion: 2,
     monitorName,
     publicHost: raw.publicHost ?? "http://127.0.0.1:3190",
@@ -268,6 +283,7 @@ export function readDefaultConfig(): MonitorConfig {
     usbControls: sanitizeUsbControls(raw.usbControls, []),
     presets: sanitizePresets(raw.presets, []),
   };
+  return structuredClone(cachedDefaultConfig);
 }
 
 function writeAtomicJson0600(filePath: string, data: unknown): void {
@@ -282,6 +298,8 @@ function writeAtomicJson0600(filePath: string, data: unknown): void {
   renameSync(tmpPath, filePath);
 }
 
+import { syncHostsAndModes } from "./config-sync";
+
 function resolvePatchedPeerRelay(body: Partial<MonitorConfig>, cur: PeerRelayConfig): PeerRelayConfig {
   if (!body.peerRelay || typeof body.peerRelay !== "object") return cur;
   const candidateUrl =
@@ -292,9 +310,9 @@ function resolvePatchedPeerRelay(body: Partial<MonitorConfig>, cur: PeerRelayCon
   const incomingToken =
     typeof body.peerRelay.token === "string" ? body.peerRelay.token.trim().slice(0, 128) : undefined;
   return {
-    enabled: Boolean(body.peerRelay.enabled),
+    enabled: typeof body.peerRelay.enabled === "boolean" ? body.peerRelay.enabled : cur.enabled,
     windowsUrl: safeUrl,
-    token: incomingToken && incomingToken.length > 0 ? incomingToken : cur.token ?? "",
+    token: incomingToken !== undefined ? incomingToken : (cur.token ?? ""),
   };
 }
 
@@ -310,50 +328,10 @@ function resolvePatchedPrimaryRelay(
   const incomingToken =
     typeof body.primaryRelay.token === "string" ? body.primaryRelay.token.trim().slice(0, 128) : undefined;
   return {
-    enabled: Boolean(body.primaryRelay.enabled),
+    enabled: typeof body.primaryRelay.enabled === "boolean" ? body.primaryRelay.enabled : base.enabled,
     url: safeUrl,
-    token: incomingToken && incomingToken.length > 0 ? incomingToken : base.token ?? "",
+    token: incomingToken !== undefined ? incomingToken : (base.token ?? ""),
   };
-}
-
-function syncHostsAndModes(
-  body: Partial<MonitorConfig>,
-  cur: MonitorConfig,
-  nextPeer: PeerRelayConfig,
-  nextUsbBinding: UsbHubBinding
-): { nextModes: { mac: WorkspaceMode; windows: WorkspaceMode }; nextHosts: HostNode[] } {
-  let nextModes = {
-    mac: sanitizeMode(body.modes?.mac, cur.modes.mac),
-    windows: sanitizeMode(body.modes?.windows, cur.modes.windows),
-  };
-  let nextHosts = body.hosts !== undefined ? sanitizeHosts(body.hosts, cur.hosts) : cur.hosts;
-  if (body.hosts !== undefined && body.modes === undefined) {
-    const pHost = nextHosts.find((h) => h.id === "primary" || h.role === "primary");
-    const sHost = nextHosts.find((h) => h.id === "peer" || (h.role === "peer" && h !== pHost));
-    if (pHost) {
-      nextModes = {
-        ...nextModes,
-        mac: sanitizeMode({ ...nextModes.mac, label: pHost.label, inputVcp: pHost.inputVcp, usbBounceInputVcp: pHost.usbBounceInputVcp ?? null, usbVcp: pHost.usbVcp ?? "", usbValue: pHost.usbValue ?? null }, nextModes.mac),
-      };
-    }
-    if (sHost) {
-      nextModes = {
-        ...nextModes,
-        windows: sanitizeMode({ ...nextModes.windows, label: sHost.label, inputVcp: sHost.inputVcp, usbBounceInputVcp: sHost.usbBounceInputVcp ?? null, usbVcp: sHost.usbVcp ?? "", usbValue: sHost.usbValue ?? null }, nextModes.windows),
-      };
-    }
-  } else if (body.modes !== undefined || body.peerRelay !== undefined || body.usbHubBinding !== undefined) {
-    nextHosts = nextHosts.map((h) => {
-      if (h.id === "primary") {
-        return { ...h, label: nextModes.mac.label, inputVcp: nextModes.mac.inputVcp, usbBounceInputVcp: nextModes.mac.usbBounceInputVcp ?? null, usbVcp: nextModes.mac.usbVcp ?? "", usbValue: nextModes.mac.usbValue ?? null, ...(nextUsbBinding.vidPid ? { usbHubVidPid: nextUsbBinding.vidPid } : {}) };
-      }
-      if (h.id === "peer") {
-        return { ...h, label: nextModes.windows.label, inputVcp: nextModes.windows.inputVcp, usbBounceInputVcp: nextModes.windows.usbBounceInputVcp ?? null, usbVcp: nextModes.windows.usbVcp ?? "", usbValue: nextModes.windows.usbValue ?? null, ...(nextPeer.windowsUrl ? { peerUrl: nextPeer.windowsUrl } : {}) };
-      }
-      return h;
-    });
-  }
-  return { nextModes, nextHosts };
 }
 
 function patchMonitorConfig(cur: MonitorConfig, body: Partial<MonitorConfig>): MonitorConfig {
@@ -368,7 +346,7 @@ function patchMonitorConfig(cur: MonitorConfig, body: Partial<MonitorConfig>): M
   const nextUsbBinding = sanitizeUsbHubBinding(body.usbHubBinding, cur.usbHubBinding);
   const nextMonitorName = typeof body.monitorName === "string" && body.monitorName.trim() ? body.monitorName.trim().slice(0, 64) : cur.monitorName;
   const nextProfileId = typeof body.profileId === "string" && body.profileId.trim() ? body.profileId.trim().slice(0, 64) : cur.profileId;
-  const { nextModes, nextHosts } = syncHostsAndModes(body, cur, nextPeer, nextUsbBinding);
+  const { nextModes, nextHosts } = syncHostsAndModes(body, cur, nextPeer, nextPrimary, nextSplit, nextUsbBinding);
 
   const nextDisplays =
     body.displays !== undefined
@@ -409,12 +387,40 @@ function patchMonitorConfig(cur: MonitorConfig, body: Partial<MonitorConfig>): M
 }
 
 export function createConfigStore(configPath = USER_CONFIG_PATH) {
+  let cached: { mtimeMs: number; size: number; config: MonitorConfig } | null = null;
+
+  const updateCacheFromDiskStat = (config: MonitorConfig) => {
+    try {
+      const st = statSync(configPath);
+      cached = { mtimeMs: st.mtimeMs, size: st.size, config: structuredClone(config) };
+    } catch {
+      cached = null;
+    }
+  };
+
+  const recoverCorruptConfig = (): MonitorConfig => {
+    try {
+      renameSync(configPath, `${configPath}.corrupt-${Date.now()}`);
+    } catch {
+      // ignore backup rename error
+    }
+    const def = readDefaultConfig();
+    writeAtomicJson0600(configPath, def);
+    updateCacheFromDiskStat(def);
+    return def;
+  };
+
   const read = (): MonitorConfig => {
     if (!existsSync(configPath)) {
+      cached = null;
       if (configPath === USER_CONFIG_PATH && existsSync(LEGACY_USER_CONFIG_PATH)) {
         try {
-          const migrated = migrateConfigV1ToV2(JSON.parse(readFileSync(LEGACY_USER_CONFIG_PATH, "utf8")) as Partial<MonitorConfig>, readDefaultConfig());
+          const migrated = migrateConfigV1ToV2(
+            JSON.parse(readFileSync(LEGACY_USER_CONFIG_PATH, "utf8")) as Partial<MonitorConfig>,
+            readDefaultConfig()
+          );
           writeAtomicJson0600(configPath, migrated);
+          updateCacheFromDiskStat(migrated);
           return migrated;
         } catch {
           // Fall back to default config below
@@ -422,17 +428,35 @@ export function createConfigStore(configPath = USER_CONFIG_PATH) {
       }
       const def = readDefaultConfig();
       writeAtomicJson0600(configPath, def);
+      updateCacheFromDiskStat(def);
       return def;
     }
-    return migrateConfigV1ToV2(JSON.parse(readFileSync(configPath, "utf8")) as Partial<MonitorConfig>, readDefaultConfig());
+    try {
+      const st = statSync(configPath);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        return structuredClone(cached.config);
+      }
+      const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<MonitorConfig>;
+      const migrated = migrateConfigV1ToV2(parsed, readDefaultConfig());
+      cached = { mtimeMs: st.mtimeMs, size: st.size, config: structuredClone(migrated) };
+      return migrated;
+    } catch {
+      return recoverCorruptConfig();
+    }
   };
 
   const write = (next: MonitorConfig): MonitorConfig => {
     writeAtomicJson0600(configPath, next);
+    updateCacheFromDiskStat(next);
     return next;
   };
 
   const patch = (body: Partial<MonitorConfig>): MonitorConfig => write(patchMonitorConfig(read(), body));
 
-  return { read, write, patch };
+  const update = (updater: (cur: MonitorConfig) => Partial<MonitorConfig>): MonitorConfig => {
+    const cur = read();
+    return write(patchMonitorConfig(cur, updater(cur)));
+  };
+
+  return { read, write, patch, update };
 }

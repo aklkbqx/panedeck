@@ -1,3 +1,4 @@
+import { fetchAuthStatus } from "./api-auth";
 import { origin } from "./api-client";
 import { isBrowserDemoMode, subscribeDemoEvents } from "./demo-transport";
 
@@ -19,11 +20,14 @@ export interface SubscribeRealtimeOptions {
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const PONG_TIMEOUT_MS = 8_000;
 const MAX_WS_FAILURES_BEFORE_SSE = 3;
+const WS_RECOVERY_INTERVAL_MS = 30_000;
+const SSE_AUTH_CHECK_MIN_INTERVAL_MS = 5_000;
 export const WS_CLOSE_SESSION_REVOKED = 4401;
 
 const SSE_EVENT_TYPES = [
   "connected",
   "state_changed",
+  "state_snapshot",
   "vcp_confirmed",
   "kvm_changed",
   "audio_changed",
@@ -31,7 +35,18 @@ const SSE_EVENT_TYPES = [
   "sync_status",
   "mode_diagnostics",
   "log_entry",
+  "host_wake_progress",
+  "host_status_changed",
+  "remote_sessions_changed",
 ] as const;
+
+function buildSseUrl(httpOrigin: string, serviceIndex?: number | null): string {
+  const base = `${httpOrigin}/api/events`;
+  if (typeof serviceIndex === "number" && Number.isInteger(serviceIndex) && serviceIndex >= 0) {
+    return `${base}?service=${serviceIndex}`;
+  }
+  return base;
+}
 
 export function buildWsUrl(httpOrigin: string, serviceIndex?: number | null): string {
   const clean = httpOrigin.replace(/\/+$/, "");
@@ -52,16 +67,31 @@ export function nextBackoffMs(attempt: number): number {
 
 function openSseFallback(
   onEvent: (type: string, payload: Record<string, unknown>) => void,
-  onStatus?: (status: RealtimeStatus, transport: RealtimeTransport) => void
+  onStatus?: (status: RealtimeStatus, transport: RealtimeTransport) => void,
+  serviceIndex?: number | null
 ): () => void {
   if (typeof window === "undefined" || typeof EventSource === "undefined") {
     onStatus?.("offline", "sse");
     return () => {};
   }
+  let closed = false;
+  let lastAuthCheckMs = 0;
   onStatus?.("connecting", "sse");
-  const es = new EventSource(`${origin}/api/events`, { withCredentials: true });
+  const es = new EventSource(buildSseUrl(origin, serviceIndex), { withCredentials: true });
   es.onopen = () => onStatus?.("connected", "sse");
-  es.onerror = () => onStatus?.("reconnecting", "sse");
+  es.onerror = () => {
+    onStatus?.("reconnecting", "sse");
+    const now = Date.now();
+    if (now - lastAuthCheckMs < SSE_AUTH_CHECK_MIN_INTERVAL_MS) return;
+    lastAuthCheckMs = now;
+    void fetchAuthStatus().then((st) => {
+      if (closed || !st) return;
+      if (st.authRequired && !st.authenticated) {
+        onStatus?.("offline", "sse");
+        onEvent("session_revoked", { reason: "sse_unauthorized" });
+      }
+    });
+  };
 
   const listeners = SSE_EVENT_TYPES.map((type) => {
     const fn = (ev: MessageEvent) => {
@@ -76,6 +106,7 @@ function openSseFallback(
   });
 
   return () => {
+    closed = true;
     for (const { type, fn } of listeners) es.removeEventListener(type, fn as EventListener);
     es.close();
   };
@@ -119,125 +150,178 @@ function createWsHeartbeat(
   return { start, stop, clearPong };
 }
 
-function createWsSession(opts: SubscribeRealtimeOptions): RealtimeHandle {
-  let closed = false;
-  let currentServiceIndex: number | null = opts.serviceIndex ?? null;
-  let ws: WebSocket | null = null;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let attempt = 0;
-  let consecutiveFailures = 0;
-  let sseCleanup: (() => void) | null = null;
+class RealtimeWsSession implements RealtimeHandle {
+  private readonly opts: SubscribeRealtimeOptions;
+  private closed = false;
+  private currentServiceIndex: number | null;
+  private ws: WebSocket | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private wsRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private attempt = 0;
+  private consecutiveFailures = 0;
+  private sseCleanup: (() => void) | null = null;
+  private readonly heartbeat: ReturnType<typeof createWsHeartbeat>;
 
-  const sendJson = (msg: Record<string, unknown>) => {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
-  };
+  constructor(opts: SubscribeRealtimeOptions) {
+    this.opts = opts;
+    this.currentServiceIndex = opts.serviceIndex ?? null;
+    this.heartbeat = createWsHeartbeat(
+      () => this.ws,
+      (msg) => this.sendJson(msg)
+    );
+    document.addEventListener("visibilitychange", this.onVisibilityOrOnline);
+    window.addEventListener("online", this.onVisibilityOrOnline);
+    this.connect();
+  }
 
-  const heartbeat = createWsHeartbeat(() => ws, sendJson);
-
-  const clearTimers = () => {
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
+  private sendJson(msg: Record<string, unknown>): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
     }
-    heartbeat.stop();
-  };
+  }
 
-  const handleMessage = (raw: unknown) => {
+  private clearTimers(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.wsRecoveryTimer) {
+      clearTimeout(this.wsRecoveryTimer);
+      this.wsRecoveryTimer = null;
+    }
+    this.heartbeat.stop();
+  }
+
+  private stopSseFallback(): void {
+    if (!this.sseCleanup) return;
+    this.sseCleanup();
+    this.sseCleanup = null;
+  }
+
+  private scheduleWsRecoveryFromSse(): void {
+    if (this.closed || !this.sseCleanup || this.wsRecoveryTimer) return;
+    this.wsRecoveryTimer = setTimeout(() => {
+      this.wsRecoveryTimer = null;
+      if (!this.closed && this.sseCleanup && !this.ws) this.connect();
+    }, WS_RECOVERY_INTERVAL_MS);
+  }
+
+  private handleMessage(raw: unknown): void {
     try {
       const parsed = JSON.parse(String(raw)) as { type?: string; payload?: Record<string, unknown> };
       if (parsed.type === "pong") {
-        heartbeat.clearPong();
+        this.heartbeat.clearPong();
         return;
       }
-      if (parsed.type) opts.onEvent(parsed.type, parsed.payload ?? {});
+      if (parsed.type) this.opts.onEvent(parsed.type, parsed.payload ?? {});
     } catch {
       // ignore malformed frame
     }
-  };
+  }
 
-  const connect = () => {
-    if (closed || sseCleanup) return;
-    opts.onStatusChange?.(attempt === 0 ? "connecting" : "reconnecting", "ws");
-    const connectServiceIndex = currentServiceIndex;
+  private handleClose(socket: WebSocket, ev: CloseEvent): void {
+    this.clearTimers();
+    if (this.ws === socket) this.ws = null;
+    if (this.closed) return;
+    if (ev.code === WS_CLOSE_SESSION_REVOKED) {
+      this.closed = true;
+      this.stopSseFallback();
+      this.opts.onStatusChange?.("offline", "ws");
+      this.opts.onEvent("session_revoked", { reason: ev.reason || "session_revoked" });
+      return;
+    }
+    if (this.sseCleanup) {
+      this.scheduleWsRecoveryFromSse();
+      return;
+    }
+    this.consecutiveFailures++;
+    if (this.consecutiveFailures >= MAX_WS_FAILURES_BEFORE_SSE) {
+      this.sseCleanup = openSseFallback(
+        this.opts.onEvent,
+        this.opts.onStatusChange,
+        this.currentServiceIndex
+      );
+      this.scheduleWsRecoveryFromSse();
+      return;
+    }
+    this.opts.onStatusChange?.("reconnecting", "ws");
+    this.reconnectTimer = setTimeout(() => this.connect(), nextBackoffMs(this.attempt++));
+  }
+
+  private connect(): void {
+    if (this.closed || this.ws) return;
+    if (!this.sseCleanup) {
+      this.opts.onStatusChange?.(this.attempt === 0 ? "connecting" : "reconnecting", "ws");
+    }
+    const connectServiceIndex = this.currentServiceIndex;
     const socket = new WebSocket(buildWsUrl(origin, connectServiceIndex));
-    ws = socket;
+    this.ws = socket;
 
     socket.onopen = () => {
-      if (closed) {
+      if (this.closed) {
         socket.close();
         return;
       }
-      attempt = 0;
-      consecutiveFailures = 0;
-      opts.onStatusChange?.("connected", "ws");
-      // Only send subscribe if display selection changed while handshake was in-flight;
-      // initial non-null selection was already conveyed via ?service=<idx> on upgrade URL.
-      if (currentServiceIndex !== connectServiceIndex) {
-        sendJson({ type: "subscribe", serviceIndex: currentServiceIndex });
+      this.stopSseFallback();
+      this.clearTimers();
+      this.attempt = 0;
+      this.consecutiveFailures = 0;
+      this.opts.onStatusChange?.("connected", "ws");
+      if (this.currentServiceIndex !== connectServiceIndex) {
+        this.sendJson({ type: "subscribe", serviceIndex: this.currentServiceIndex });
       }
-      heartbeat.start();
+      this.heartbeat.start();
     };
+    socket.onmessage = (ev) => this.handleMessage(ev.data);
+    socket.onclose = (ev) => this.handleClose(socket, ev);
+  }
 
-    socket.onmessage = (ev) => handleMessage(ev.data);
-
-    socket.onclose = (ev) => {
-      clearTimers();
-      if (ws === socket) ws = null;
-      if (closed) return;
-      if (ev.code === WS_CLOSE_SESSION_REVOKED) {
-        closed = true;
-        opts.onStatusChange?.("offline", "ws");
-        opts.onEvent("session_revoked", { reason: ev.reason || "session_revoked" });
-        return;
-      }
-      consecutiveFailures++;
-      if (consecutiveFailures >= MAX_WS_FAILURES_BEFORE_SSE) {
-        sseCleanup = openSseFallback(opts.onEvent, opts.onStatusChange);
-        return;
-      }
-      opts.onStatusChange?.("reconnecting", "ws");
-      reconnectTimer = setTimeout(connect, nextBackoffMs(attempt++));
-    };
-  };
-
-  const onVisibilityOrOnline = () => {
-    if (closed || document.visibilityState === "hidden") return;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      sendJson({ type: "request_state", serviceIndex: currentServiceIndex });
-    } else if (!ws && !sseCleanup) {
-      clearTimers();
-      attempt = 0;
-      connect();
+  private readonly onVisibilityOrOnline = (): void => {
+    if (this.closed || document.visibilityState === "hidden") return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.sendJson({ type: "request_state", serviceIndex: this.currentServiceIndex });
+    } else if (!this.ws) {
+      this.clearTimers();
+      this.attempt = 0;
+      this.connect();
     }
   };
 
-  document.addEventListener("visibilitychange", onVisibilityOrOnline);
-  window.addEventListener("online", onVisibilityOrOnline);
-  connect();
+  sendSubscribe(serviceIndex: number | null): void {
+    this.currentServiceIndex = serviceIndex;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.sendJson({ type: "subscribe", serviceIndex });
+    } else if (this.sseCleanup) {
+      this.stopSseFallback();
+      this.sseCleanup = openSseFallback(
+        this.opts.onEvent,
+        this.opts.onStatusChange,
+        this.currentServiceIndex
+      );
+    }
+  }
 
-  return {
-    sendSubscribe(serviceIndex) {
-      currentServiceIndex = serviceIndex;
-      sendJson({ type: "subscribe", serviceIndex });
-    },
-    requestState(reqOpts) {
-      sendJson({
-        type: "request_state",
-        ...(reqOpts?.full ? { full: true } : {}),
-        serviceIndex: reqOpts?.serviceIndex ?? currentServiceIndex,
-      });
-    },
-    close() {
-      closed = true;
-      clearTimers();
-      document.removeEventListener("visibilitychange", onVisibilityOrOnline);
-      window.removeEventListener("online", onVisibilityOrOnline);
-      sseCleanup?.();
-      sseCleanup = null;
-      ws?.close(1000, "client_unmount");
-      ws = null;
-    },
-  };
+  requestState(reqOpts?: { full?: boolean; serviceIndex?: number | null }): void {
+    this.sendJson({
+      type: "request_state",
+      ...(reqOpts?.full ? { full: true } : {}),
+      serviceIndex: reqOpts?.serviceIndex ?? this.currentServiceIndex,
+    });
+  }
+
+  close(): void {
+    this.closed = true;
+    this.clearTimers();
+    document.removeEventListener("visibilitychange", this.onVisibilityOrOnline);
+    window.removeEventListener("online", this.onVisibilityOrOnline);
+    this.stopSseFallback();
+    this.ws?.close(1000, "client_unmount");
+    this.ws = null;
+  }
+}
+
+function createWsSession(opts: SubscribeRealtimeOptions): RealtimeHandle {
+  return new RealtimeWsSession(opts);
 }
 
 export function subscribeRealtime(opts: SubscribeRealtimeOptions): RealtimeHandle {
@@ -251,8 +335,17 @@ export function subscribeRealtime(opts: SubscribeRealtimeOptions): RealtimeHandl
     };
   }
   if (typeof window === "undefined" || typeof WebSocket === "undefined") {
-    const unsub = openSseFallback(opts.onEvent, opts.onStatusChange);
-    return { sendSubscribe: () => {}, requestState: () => {}, close: unsub };
+    let activeSvc = opts.serviceIndex ?? null;
+    let sseUnsub = openSseFallback(opts.onEvent, opts.onStatusChange, activeSvc);
+    return {
+      sendSubscribe: (serviceIndex) => {
+        activeSvc = serviceIndex;
+        sseUnsub();
+        sseUnsub = openSseFallback(opts.onEvent, opts.onStatusChange, activeSvc);
+      },
+      requestState: () => {},
+      close: () => sseUnsub(),
+    };
   }
   return createWsSession(opts);
 }

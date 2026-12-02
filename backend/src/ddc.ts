@@ -1,23 +1,22 @@
 import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { join } from "node:path";
 import {
-  BACKEND_ROOT,
   isPrivateLanHost,
   normalizeAllowedPeerUrl,
   type PeerRelayConfig,
   type UsbHubBinding,
 } from "./config";
 import { createPlatformAdapter, type UsbDeviceInfo } from "./platform";
-import type { MonitorProfile } from "./profiles";
+import {
+  createPersistentHwClient,
+  HW_WORKER_BIN,
+  resolveHwWorkerBin,
+  runWorkerOneshot,
+} from "./platform/hw-client";
+import { loadCommunityProfiles, matchMonitorProfile, type MonitorProfile } from "./profiles";
 
+export { HW_WORKER_BIN };
 export type { UsbDeviceInfo };
-
-export const HW_WORKER_BIN = join(
-  BACKEND_ROOT,
-  "native",
-  process.platform === "win32" ? "panedeck-hw-bin.exe" : "panedeck-hw-bin"
-);
 
 export interface ConnectedDisplay {
   id: string;
@@ -38,6 +37,7 @@ export interface ConnectedDisplay {
   asleep: boolean;
   mirrored: boolean;
   edidMissing?: boolean;
+  ddcProbed?: boolean;
   ddcSupported: boolean;
   transport: string;
 }
@@ -141,6 +141,8 @@ export interface DiscoveredPeer {
   port: number;
   url: string;
   os: string;
+  mac?: string;
+  broadcastIp?: string;
 }
 
 export interface DdcRunner {
@@ -148,185 +150,101 @@ export interface DdcRunner {
   close?: () => void;
 }
 
-interface PendingRpc {
-  resolve: (v: Record<string, unknown>) => void;
+const FAST_LANE_CMDS = new Set([
+  "info",
+  "display",
+  "gamma-get",
+  "gamma-set",
+  "input",
+  "wol",
+  "wake",
+  "mirror",
+  "audio-devices",
+  "audio-set-output",
+]);
+
+function isFastLaneArgs(args: string[]): boolean {
+  const cmd = args[0] ?? "";
+  if (FAST_LANE_CMDS.has(cmd)) return true;
+  return cmd === "displays" && (args.includes("--no-ddc-probe") || args.includes("--fast"));
 }
 
-/**
- * Persistent stdio JSON-RPC client for the Rust `panedeck-hw` daemon.
- * Eliminates per-command process spawn overhead and enforces the Rust IPC factory-reset blocklist.
- */
-function createPersistentHwClient(hwBin: string) {
-  let proc: ReturnType<typeof Bun.spawn> | null = null;
-  let nextId = 1;
-  const inflight = new Map<number, PendingRpc>();
-  let readerActive = false;
-
-  const failAll = (reason: string) => {
-    for (const [id, pending] of inflight.entries()) {
-      inflight.delete(id);
-      pending.resolve({ ok: false, error: reason });
-    }
-  };
-
-  const ensureSpawned = () => {
-    if (proc) return true;
-    try {
-      proc = Bun.spawn([hwBin, "stdio"], {
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      if (!readerActive && proc.stdout && typeof proc.stdout !== "number") {
-        readerActive = true;
-        const stream = proc.stdout;
-        void (async () => {
-          const decoder = new TextDecoder();
-          let buf = "";
-          try {
-            for await (const chunk of stream) {
-              buf += decoder.decode(chunk, { stream: true });
-              let nl = buf.indexOf("\n");
-              while (nl >= 0) {
-                const line = buf.slice(0, nl).trim();
-                buf = buf.slice(nl + 1);
-                if (line) {
-                  try {
-                    const parsed = JSON.parse(line) as {
-                      id?: number;
-                      result?: Record<string, unknown>;
-                    };
-                    if (typeof parsed.id === "number") {
-                      const entry = inflight.get(parsed.id);
-                      if (entry) {
-                        inflight.delete(parsed.id);
-                        entry.resolve(parsed.result ?? { ok: false, error: "empty_hw_result" });
-                      }
-                    }
-                  } catch {
-                    // ignore malformed line
-                  }
-                }
-                nl = buf.indexOf("\n");
-              }
-            }
-          } finally {
-            readerActive = false;
-            proc = null;
-            failAll("hw_worker_exited");
-          }
-        })();
-      }
-      return true;
-    } catch {
-      proc = null;
-      return false;
-    }
-  };
-
-  const call = (args: string[]): Promise<Record<string, unknown>> => {
-    if (!ensureSpawned() || !proc?.stdin || typeof proc.stdin === "number") {
-      return Promise.resolve({ ok: false, error: "hw_worker_unavailable" });
-    }
-    const id = nextId++;
-    const line = JSON.stringify({ id, args }) + "\n";
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        if (inflight.delete(id)) {
-          resolve({ ok: false, error: "hw_worker_timeout" });
-        }
-      }, 10_000);
-      inflight.set(id, {
-        resolve: (val) => {
-          clearTimeout(timer);
-          resolve(val);
-        },
-      });
-      try {
-        (proc!.stdin as { write: (s: string) => void; flush?: () => void }).write(line);
-        (proc!.stdin as { flush?: () => void }).flush?.();
-      } catch {
-        clearTimeout(timer);
-        inflight.delete(id);
-        resolve({ ok: false, error: "hw_worker_write_failed" });
-      }
-    });
-  };
-
-  const close = () => {
-    if (proc) {
-      try {
-        proc.kill();
-      } catch {
-        // ignore
-      }
-      proc = null;
-    }
-    failAll("hw_worker_closed");
-  };
-
-  return { call, close };
+function normalizeContinuousCode(raw: string | undefined): string | null {
+  const norm = raw?.trim().toLowerCase() ?? "";
+  if (norm === "0x10" || norm === "16") return "0x10";
+  if (norm === "0x12" || norm === "18") return "0x12";
+  if (norm === "0x62" || norm === "98") return "0x62";
+  return null;
 }
 
 export function createNativeDdcRunner(
   hwBinPath = process.env.PANEDECK_HW_BIN ?? HW_WORKER_BIN
 ): DdcRunner {
-  let chain: Promise<unknown> = Promise.resolve();
+  let ddcChain: Promise<unknown> = Promise.resolve();
+  let fastChain: Promise<unknown> = Promise.resolve();
   const pendingCoalesced = new Map<
     string,
-    { val: number; resolve: (v: Record<string, unknown>) => void }
+    { val: number; resolvers: Array<(v: Record<string, unknown>) => void> }
   >();
 
   const useRustWorker = existsSync(hwBinPath);
-  const hwClient = useRustWorker ? createPersistentHwClient(hwBinPath) : null;
+  const ddcClient = useRustWorker ? createPersistentHwClient(hwBinPath) : null;
+  const fastClient = useRustWorker ? createPersistentHwClient(hwBinPath) : null;
 
-  async function execBin(args: string[]): Promise<Record<string, unknown>> {
-    if (hwClient) {
-      return hwClient.call(args);
-    }
-    return { ok: false, error: "hw_worker_unavailable" };
+  async function execDdcBin(args: string[]): Promise<Record<string, unknown>> {
+    return ddcClient ? ddcClient.call(args) : { ok: false, error: "hw_worker_unavailable" };
+  }
+
+  async function execFastBin(args: string[]): Promise<Record<string, unknown>> {
+    return fastClient ? fastClient.call(args) : { ok: false, error: "hw_worker_unavailable" };
   }
 
   return {
     run(args: string[]): Promise<Record<string, unknown>> {
-      const isContinuousSet =
-        args[0] === "set" &&
-        (args[1] === "0x10" || args[1] === "0x12" || args[1] === "0x62");
+      if (isFastLaneArgs(args)) {
+        const task = fastChain.then(() => execFastBin(args));
+        fastChain = task.catch(() => undefined);
+        return task;
+      }
 
-      if (isContinuousSet) {
-        const key = `${args[1]}:${args.slice(3).join(",")}`;
+      const normCode = args[0] === "set" ? normalizeContinuousCode(args[1]) : null;
+      const parsedVal = normCode ? Number(args[2]) : Number.NaN;
+      if (normCode && Number.isFinite(parsedVal)) {
+        const key = `${normCode}:${args.slice(3).join(",")}`;
         const existing = pendingCoalesced.get(key);
         if (existing) {
-          existing.val = Number(args[2]);
+          existing.val = parsedVal;
           return new Promise((res) => {
-            const prevResolve = existing.resolve;
-            existing.resolve = (result) => {
-              prevResolve({ ...result, coalesced: true });
-              res(result);
-            };
+            existing.resolvers.push(res);
           });
         }
 
         return new Promise((resolveFn) => {
-          const entry = { val: Number(args[2]), resolve: resolveFn };
+          const entry = { val: parsedVal, resolvers: [resolveFn] };
           pendingCoalesced.set(key, entry);
-          chain = chain.then(async () => {
-            const latest = pendingCoalesced.get(key);
-            pendingCoalesced.delete(key);
-            if (!latest) return;
-            const finalArgs = [args[0], args[1], String(latest.val), ...args.slice(3)];
-            const result = await execBin(finalArgs);
-            latest.resolve(result);
-          });
+          ddcChain = ddcChain
+            .then(async () => {
+              const latest = pendingCoalesced.get(key);
+              pendingCoalesced.delete(key);
+              if (!latest) return;
+              const finalArgs = [args[0], normCode, String(latest.val), ...args.slice(3)];
+              const result = await execDdcBin(finalArgs);
+              const lastIdx = latest.resolvers.length - 1;
+              for (let i = 0; i < latest.resolvers.length; i++) {
+                latest.resolvers[i]!(i < lastIdx ? { ...result, coalesced: true } : result);
+              }
+            })
+            .catch(() => undefined);
         });
       }
 
-      const task = chain.then(() => execBin(args));
-      chain = task.catch(() => undefined);
+      const task = ddcChain.then(() => execDdcBin(args));
+      ddcChain = task.catch(() => undefined);
       return task;
     },
     close() {
-      hwClient?.close();
+      ddcClient?.close();
+      fastClient?.close();
     },
   };
 }
@@ -366,8 +284,15 @@ export function getLocalInterfaceIps(): string[] {
   for (const entries of Object.values(ifaces)) {
     if (!entries) continue;
     for (const info of entries) {
-      if (info.family !== "IPv4" || info.internal) continue;
-      if (isPrivateLanHost(info.address)) ips.push(info.address);
+      if (info.internal) continue;
+      if (info.family === "IPv4") {
+        if (isPrivateLanHost(info.address)) ips.push(info.address);
+      } else if (info.family === "IPv6") {
+        const bare = info.address.split("%")[0]?.toLowerCase() ?? "";
+        if (/^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/i.test(bare)) {
+          ips.push(bare);
+        }
+      }
     }
   }
   return Array.from(new Set(ips));
@@ -393,39 +318,39 @@ function deriveAspectRatio(w: number | null, h: number | null): string {
   return "16:10";
 }
 
-let cachedDisplayMeta: { name: string; edidPnp?: string; fetchedAt: number } | null = null;
+const cachedDisplayMetaByKey = new Map<string, { name: string; edidPnp?: string; fetchedAt: number }>();
+const lastKnownDdcSupport = new Map<string, { ddcSupported: boolean; transport: string }>();
 let displayMetaRefreshInFlight: Promise<void> | null = null;
+let cachedCommunityProfiles: { profiles: MonitorProfile[]; loadedAt: number } | null = null;
 
-function resolveDisplayToolBin(): string | null {
-  return existsSync(HW_WORKER_BIN) ? HW_WORKER_BIN : null;
+function getCachedCommunityProfiles(): MonitorProfile[] {
+  const now = Date.now();
+  if (cachedCommunityProfiles && now - cachedCommunityProfiles.loadedAt < 60_000) {
+    return cachedCommunityProfiles.profiles;
+  }
+  try {
+    const profiles = loadCommunityProfiles();
+    cachedCommunityProfiles = { profiles, loadedAt: now };
+    return profiles;
+  } catch {
+    return cachedCommunityProfiles?.profiles ?? [];
+  }
 }
 
-async function runWorkerOneshot(args: string[]): Promise<Record<string, unknown>> {
-  const bin = resolveDisplayToolBin();
-  if (!bin) return { ok: false, error: "hw_worker_missing" };
-  try {
-    const proc = Bun.spawn([bin, ...args], { stdout: "pipe", stderr: "pipe" });
-    const text = await new Response(proc.stdout).text();
-    await proc.exited;
-    if (!text.trim()) return { ok: false, error: "empty_hw_output" };
-    return JSON.parse(text.trim()) as Record<string, unknown>;
-  } catch {
-    return { ok: false, error: "hw_oneshot_failed" };
-  }
+function displayMetaKey(edidPnp?: string, modelHex?: string): string {
+  return `${(edidPnp ?? "").toUpperCase()}:${(modelHex ?? "").toUpperCase()}`;
+}
+
+function isGenericDisplayName(name: string | undefined): boolean {
+  if (!name) return true;
+  const t = name.trim();
+  return !t || /^External Display(?:\s+\d+)?$/i.test(t) || /^[A-Z]{3}\s+[0-9A-Fa-f]{4}$/.test(t);
 }
 
 function scheduleDisplayMetaHydration(): void {
   if (process.platform !== "darwin" || displayMetaRefreshInFlight) return;
   displayMetaRefreshInFlight = inspectDisplayViaSystemProfiler()
-    .then((sp) => {
-      if (sp && sp.name && sp.name !== "Display Standby") {
-        cachedDisplayMeta = {
-          name: sp.name,
-          edidPnp: sp.edidPnp,
-          fetchedAt: Date.now(),
-        };
-      }
-    })
+    .then(() => undefined)
     .catch(() => undefined)
     .finally(() => {
       displayMetaRefreshInFlight = null;
@@ -434,7 +359,8 @@ function scheduleDisplayMetaHydration(): void {
 
 function parseRawDisplaySummary(
   raw: Record<string, unknown>,
-  fallbackName = "External Display"
+  fallbackName = "External Display",
+  profile?: MonitorProfile
 ): DisplaySummary {
   const pw = typeof raw.pixelWidth === "number" && raw.pixelWidth > 0 ? raw.pixelWidth : null;
   const ph = typeof raw.pixelHeight === "number" && raw.pixelHeight > 0 ? raw.pixelHeight : null;
@@ -474,17 +400,30 @@ function parseRawDisplaySummary(
   }
   const asleep = Boolean(raw.asleep);
   const vendorHex = typeof raw.vendorHex === "string" ? raw.vendorHex : undefined;
-  const edidPnp =
-    (typeof raw.edidPnp === "string" && raw.edidPnp.trim() ? raw.edidPnp.trim().toUpperCase() : undefined) ??
-    decodeEdidPnpFromHex(vendorHex) ??
-    cachedDisplayMeta?.edidPnp;
   const edidProductCode =
     typeof raw.modelHex === "string" && raw.modelHex.trim() && raw.modelHex !== "0x0000"
       ? raw.modelHex.trim()
       : undefined;
+  const basePnp =
+    (typeof raw.edidPnp === "string" && raw.edidPnp.trim() ? raw.edidPnp.trim().toUpperCase() : undefined) ??
+    decodeEdidPnpFromHex(vendorHex);
+  const metaEntry = cachedDisplayMetaByKey.get(displayMetaKey(basePnp, edidProductCode));
+  const edidPnp = basePnp ?? metaEntry?.edidPnp;
   const rawName = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : undefined;
+  const resolvedName =
+    rawName && !isGenericDisplayName(rawName)
+      ? rawName
+      : metaEntry?.name ?? rawName ?? fallbackName;
+  const matchedProfile =
+    profile ??
+    matchMonitorProfile({
+      displayName: resolvedName,
+      edidPnp,
+      edidProductCode,
+      profiles: getCachedCommunityProfiles(),
+    }).profile;
   return {
-    name: rawName ?? cachedDisplayMeta?.name ?? fallbackName,
+    name: resolvedName,
     resolution: pw && ph ? `${pw} × ${ph}` : "External",
     refreshHz: hz,
     asleep,
@@ -497,25 +436,33 @@ function parseRawDisplaySummary(
     pbpDetected:
       typeof raw.pbpDetected === "boolean"
         ? raw.pbpDetected
-        : computePbpDetected({ asleep, pixelWidth: pw, pixelHeight: ph }),
+        : computePbpDetected({ asleep, pixelWidth: pw, pixelHeight: ph }, matchedProfile),
     edidPnp,
     edidProductCode,
     aspectRatio: deriveAspectRatio(pw, ph),
   };
 }
 
-async function inspectDisplayViaNative(runner?: DdcRunner): Promise<DisplaySummary | null> {
-  if (!runner && !resolveDisplayToolBin()) return null;
+async function inspectDisplayViaNative(
+  runner?: DdcRunner,
+  profile?: MonitorProfile
+): Promise<DisplaySummary | null> {
+  if (!runner && !resolveHwWorkerBin()) return null;
   try {
     const raw = runner ? await runner.run(["display"]) : await runWorkerOneshot(["display"]);
     if (!raw?.ok) return null;
+    const rawName = typeof raw.name === "string" ? raw.name : undefined;
+    const pnp = typeof raw.edidPnp === "string" ? raw.edidPnp : decodeEdidPnpFromHex(typeof raw.vendorHex === "string" ? raw.vendorHex : undefined);
+    const model = typeof raw.modelHex === "string" ? raw.modelHex : undefined;
+    const existingMeta = cachedDisplayMetaByKey.get(displayMetaKey(pnp, model));
     if (
       process.platform === "darwin" &&
-      (!cachedDisplayMeta || Date.now() - cachedDisplayMeta.fetchedAt > 60_000)
+      isGenericDisplayName(rawName) &&
+      (!existingMeta || Date.now() - existingMeta.fetchedAt > 60_000)
     ) {
       scheduleDisplayMetaHydration();
     }
-    return parseRawDisplaySummary(raw);
+    return parseRawDisplaySummary(raw, "External Display", profile);
   } catch {
     return null;
   }
@@ -525,17 +472,12 @@ export async function inspectConnectedDisplays(
   runner?: DdcRunner,
   opts?: { skipDdcProbe?: boolean }
 ): Promise<ConnectedDisplay[]> {
-  if (!runner && !resolveDisplayToolBin()) return [];
+  if (!runner && !resolveHwWorkerBin()) return [];
   try {
     const args = opts?.skipDdcProbe ? ["displays", "--no-ddc-probe"] : ["displays"];
     const raw = runner ? await runner.run(args) : await runWorkerOneshot(args);
     if (!raw?.ok || !Array.isArray(raw.displays)) return [];
-    if (
-      process.platform === "darwin" &&
-      (!cachedDisplayMeta || Date.now() - cachedDisplayMeta.fetchedAt > 60_000)
-    ) {
-      scheduleDisplayMetaHydration();
-    }
+    let needsHydration = false;
     const items: ConnectedDisplay[] = [];
     for (const item of raw.displays) {
       if (!item || typeof item !== "object") continue;
@@ -543,24 +485,40 @@ export async function inspectConnectedDisplays(
       const pw = typeof d.pixelWidth === "number" && d.pixelWidth > 0 ? d.pixelWidth : null;
       const ph = typeof d.pixelHeight === "number" && d.pixelHeight > 0 ? d.pixelHeight : null;
       const vendorHex = typeof d.vendorHex === "string" ? d.vendorHex : undefined;
+      const modelHex = typeof d.modelHex === "string" ? d.modelHex : undefined;
       const edidPnp =
         (typeof d.edidPnp === "string" && d.edidPnp.trim() ? d.edidPnp.trim().toUpperCase() : undefined) ??
         decodeEdidPnpFromHex(vendorHex);
       const rawName = typeof d.name === "string" && d.name.trim() ? d.name.trim() : "External Display";
-      const isGenericHexName = /^[A-Z]{3}\s+[0-9A-Fa-f]{4}$/.test(rawName);
+      const metaKey = displayMetaKey(edidPnp, modelHex);
+      const cachedMeta = cachedDisplayMetaByKey.get(metaKey);
+      if (!d.builtin && isGenericDisplayName(rawName) && (!cachedMeta || Date.now() - cachedMeta.fetchedAt > 60_000)) {
+        needsHydration = true;
+      }
       const hydratedName =
-        isGenericHexName && !d.builtin && cachedDisplayMeta?.name && cachedDisplayMeta.edidPnp === edidPnp
-          ? cachedDisplayMeta.name
-          : rawName;
+        isGenericDisplayName(rawName) && !d.builtin && cachedMeta?.name ? cachedMeta.name : rawName;
+      const id = typeof d.id === "string" ? d.id : `disp-${items.length}`;
+      const ddcProbed = typeof d.ddcProbed === "boolean" ? d.ddcProbed : d.ddcSupported !== null;
+      let ddcSupported: boolean;
+      let transport: string;
+      if (d.ddcSupported === null || d.ddcProbed === false) {
+        const prev = lastKnownDdcSupport.get(id);
+        ddcSupported = prev ? prev.ddcSupported : false;
+        transport = prev ? prev.transport : (typeof d.transport === "string" ? d.transport : "ddc-unprobed");
+      } else {
+        ddcSupported = Boolean(d.ddcSupported);
+        transport = typeof d.transport === "string" ? d.transport : "ddc-native";
+        lastKnownDdcSupport.set(id, { ddcSupported, transport });
+      }
       items.push({
-        id: typeof d.id === "string" ? d.id : `disp-${items.length}`,
+        id,
         fingerprint: typeof d.fingerprint === "string" ? d.fingerprint : undefined,
         index: typeof d.index === "number" ? d.index : items.length,
         serviceIndex: typeof d.serviceIndex === "number" ? d.serviceIndex : null,
         name: hydratedName,
         connector: typeof d.connector === "string" ? d.connector : undefined,
         vendorHex,
-        modelHex: typeof d.modelHex === "string" ? d.modelHex : undefined,
+        modelHex,
         edidPnp,
         pixelWidth: pw,
         pixelHeight: ph,
@@ -572,9 +530,13 @@ export async function inspectConnectedDisplays(
         asleep: Boolean(d.asleep),
         mirrored: Boolean(d.mirrored),
         edidMissing: Boolean(d.edidMissing),
-        ddcSupported: Boolean(d.ddcSupported),
-        transport: typeof d.transport === "string" ? d.transport : "ddc-native",
+        ddcProbed,
+        ddcSupported,
+        transport,
       });
+    }
+    if (process.platform === "darwin" && needsHydration) {
+      scheduleDisplayMetaHydration();
     }
     return items;
   } catch {
@@ -582,13 +544,26 @@ export async function inspectConnectedDisplays(
   }
 }
 
-async function inspectDisplayViaSystemProfiler(): Promise<DisplaySummary> {
+async function inspectDisplayViaSystemProfiler(
+  profile?: MonitorProfile,
+  timeoutMs = 5_000
+): Promise<DisplaySummary> {
   const proc = Bun.spawn(["system_profiler", "SPDisplaysDataType", "-json"], {
     stdout: "pipe",
-    stderr: "pipe",
+    stderr: "ignore",
   });
-  const text = await new Response(proc.stdout).text();
-  await proc.exited;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // already exited
+    }
+  }, timeoutMs);
+  const [text] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  clearTimeout(timer);
+  if (timedOut) throw new Error("system_profiler_timeout");
   const data = JSON.parse(text) as {
     SPDisplaysDataType?: Array<{ spdisplays_ndrvs?: Array<Record<string, string>> }>;
   };
@@ -597,6 +572,21 @@ async function inspectDisplayViaSystemProfiler(): Promise<DisplaySummary> {
     (d) => d.spdisplays_connection_type !== "spdisplays_internal"
   );
   const pool = externalPanels.length > 0 ? externalPanels : displays;
+
+  for (const panel of pool) {
+    const pName = panel._name?.trim();
+    if (!pName || /^spdisplays_/i.test(pName)) continue;
+    const pPnp = decodeEdidPnpFromHex(panel["_spdisplays_display-vendor-id"]);
+    const rawProd = panel["_spdisplays_display-product-id"]?.trim().replace(/^0x/i, "");
+    const pModel = rawProd && /^[0-9a-fA-F]{1,4}$/.test(rawProd) ? `0x${rawProd.padStart(4, "0").toUpperCase()}` : undefined;
+    if (pPnp) {
+      cachedDisplayMetaByKey.set(displayMetaKey(pPnp, pModel), {
+        name: pName,
+        edidPnp: pPnp,
+        fetchedAt: Date.now(),
+      });
+    }
+  }
 
   const primary =
     pool.find((d) => d.spdisplays_mirror_status === "spdisplays_master_mirror") ??
@@ -629,11 +619,20 @@ async function inspectDisplayViaSystemProfiler(): Promise<DisplaySummary> {
   const asleep = primary.spdisplays_asleep === "spdisplays_yes";
   const mirrored = sameModelPanels.some((d) => d.spdisplays_mirror === "spdisplays_on");
   const ghostExtendedRisk = !asleep && sameModelPanels.length >= 2 && !mirrored;
-  const pbpDetected = computePbpDetected({ asleep, pixelWidth, pixelHeight });
   const vendorHex = primary["_spdisplays_display-vendor-id"];
   const edidPnp = decodeEdidPnpFromHex(vendorHex);
-
-  cachedDisplayMeta = { name: displayName, edidPnp, fetchedAt: Date.now() };
+  const rawProd = primary["_spdisplays_display-product-id"]?.trim().replace(/^0x/i, "");
+  const edidProductCode =
+    rawProd && /^[0-9a-fA-F]{1,4}$/.test(rawProd) ? `0x${rawProd.padStart(4, "0").toUpperCase()}` : undefined;
+  const matchedProfile =
+    profile ??
+    matchMonitorProfile({
+      displayName,
+      edidPnp,
+      edidProductCode,
+      profiles: getCachedCommunityProfiles(),
+    }).profile;
+  const pbpDetected = computePbpDetected({ asleep, pixelWidth, pixelHeight }, matchedProfile);
 
   return {
     name: displayName,
@@ -647,16 +646,20 @@ async function inspectDisplayViaSystemProfiler(): Promise<DisplaySummary> {
     ghostExtendedRisk,
     pbpDetected,
     edidPnp,
+    edidProductCode,
     aspectRatio: deriveAspectRatio(pixelWidth, pixelHeight),
   };
 }
 
-export async function inspectDisplaySummary(runner?: DdcRunner): Promise<DisplaySummary> {
+export async function inspectDisplaySummary(
+  runner?: DdcRunner,
+  profile?: MonitorProfile
+): Promise<DisplaySummary> {
   try {
-    const native = await inspectDisplayViaNative(runner);
+    const native = await inspectDisplayViaNative(runner, profile);
     if (native) return native;
     if (process.platform === "darwin") {
-      return await inspectDisplayViaSystemProfiler();
+      return await inspectDisplayViaSystemProfiler(profile);
     }
   } catch {
     // fall through to neutral fallback
@@ -720,6 +723,7 @@ export async function callPeerRelayAction(
       method,
       headers,
       body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
     const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
@@ -806,6 +810,12 @@ export async function discoverLanPeers(timeoutMs = 800): Promise<DiscoveredPeer[
       port: typeof p.port === "number" ? p.port : 3850,
       url: typeof p.url === "string" ? p.url : "",
       os: typeof p.os === "string" ? p.os : "unknown",
+      ...(typeof p.mac === "string" && p.mac.trim() ? { mac: p.mac.trim().toUpperCase() } : {}),
+      ...(typeof p.broadcastIp === "string" && p.broadcastIp.trim()
+        ? { broadcastIp: p.broadcastIp.trim() }
+        : typeof p.bcast === "string" && p.bcast.trim()
+          ? { broadcastIp: p.bcast.trim() }
+          : {}),
     }))
     .filter((p) => Boolean(p.url && normalizeAllowedPeerUrl(p.url)));
 }

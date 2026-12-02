@@ -1,13 +1,15 @@
-import dgram from "node:dgram";
 import type { AudioController, AudioStatus, MacAudioDevices } from "./audio";
 import {
-  normalizeAllowedPeerUrl,
+  sanitizeBroadcastIp,
+  sanitizeMacAddress,
   type AudioShareConfig,
   type MonitorConfig,
   type PrimaryRelayConfig,
   type SplitModeConfig,
 } from "./config";
+import { normalizeAllowedHostRelayUrl } from "./config-sanitize-hosts";
 import type { ConnectedDisplay, DdcRunner, DisplaySummary, PeerHealth, UsbHubStatus } from "./ddc";
+import { sendStaggeredWolUdp } from "./hosts/network-probes";
 import { probeHostOnline, type KvmController, type KvmManualOverride, type KvmStatus } from "./kvm";
 import type { AppDeps } from "./server/context";
 
@@ -15,67 +17,15 @@ export interface PrimaryRelayResolver {
   (): PrimaryRelayConfig;
 }
 
-function buildMagicPacket(mac: string): Buffer | null {
-  const hex = mac.trim().replace(/[:-]/g, "");
-  if (!/^[0-9a-fA-F]{12}$/.test(hex)) return null;
-  const macBytes = Buffer.from(hex, "hex");
-  const packet = Buffer.alloc(6 + 16 * 6);
-  packet.fill(0xff, 0, 6);
-  for (let i = 0; i < 16; i++) {
-    macBytes.copy(packet, 6 + i * 6);
-  }
-  return packet;
-}
-
-/** Sends L2/directed-subnet Wake-on-LAN UDP magic packet (port 9) without requiring native binary. */
+/** Sends L2/directed-subnet Wake-on-LAN UDP magic packet burst (port 7|9) strictly to private LAN/broadcast targets. */
 export async function sendLanWolPacket(
   mac: string,
-  broadcastTargets: string[] = []
+  broadcastTargets: string[] = [],
+  opts?: { port?: 7 | 9; burst?: number }
 ): Promise<{ ok: boolean; error?: string; targets?: string[] }> {
-  const packet = buildMagicPacket(mac);
-  if (!packet) return { ok: false, error: "invalid_mac" };
-  const targets = Array.from(
-    new Set(
-      [
-        ...broadcastTargets.map((s) => s.trim()).filter(Boolean),
-        ...(process.env.PANEDECK_WOL_BROADCAST?.split(",").map((s) => s.trim()).filter(Boolean) ?? []),
-        "255.255.255.255",
-      ]
-    )
-  );
-  return new Promise((resolve) => {
-    const sock = dgram.createSocket("udp4");
-    let settled = false;
-    const finish = (res: { ok: boolean; error?: string; targets?: string[] }) => {
-      if (settled) return;
-      settled = true;
-      try {
-        sock.close();
-      } catch {
-        // ignore
-      }
-      resolve(res);
-    };
-    sock.on("error", (err) => finish({ ok: false, error: err.message || "wol_socket_error" }));
-    sock.bind(0, () => {
-      try {
-        sock.setBroadcast(true);
-      } catch {
-        // ignore if unsupported
-      }
-      let sent = 0;
-      let pending = targets.length;
-      for (const addr of targets) {
-        sock.send(packet, 0, packet.length, 9, addr, (err) => {
-          if (!err) sent++;
-          pending--;
-          if (pending === 0) {
-            finish(sent > 0 ? { ok: true, targets } : { ok: false, error: "wol_send_failed" });
-          }
-        });
-      }
-    });
-  });
+  const safeMac = sanitizeMacAddress(mac);
+  if (!safeMac) return { ok: false, error: "invalid_mac" };
+  return sendStaggeredWolUdp(safeMac, broadcastTargets, opts?.port ?? 9, opts?.burst ?? 3);
 }
 
 export function resolveEffectivePrimaryRelay(config: MonitorConfig): PrimaryRelayConfig {
@@ -100,7 +50,7 @@ async function callPrimaryAgent<T = Record<string, unknown>>(
   path: string,
   opts: { method?: "GET" | "POST"; body?: unknown; timeoutMs?: number; fetchImpl?: typeof fetch } = {}
 ): Promise<{ ok: boolean; status: number; durationMs: number; data?: T; error?: string }> {
-  const origin = normalizeAllowedPeerUrl(relay.url);
+  const origin = normalizeAllowedHostRelayUrl(relay.url);
   if (!relay.enabled || !origin) {
     return { ok: false, status: 0, durationMs: 0, error: "primary_relay_not_configured" };
   }
@@ -115,6 +65,7 @@ async function callPrimaryAgent<T = Record<string, unknown>>(
       method: opts.method ?? "GET",
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      redirect: "error",
       signal: ctrl.signal,
     });
     const text = await res.text();
@@ -150,7 +101,7 @@ export async function probePrimaryRelayHealth(
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 600
 ): Promise<PeerHealth> {
-  const origin = normalizeAllowedPeerUrl(relay.url);
+  const origin = normalizeAllowedHostRelayUrl(relay.url);
   if (!relay.enabled || !origin) return { configured: false, reachable: false };
   const res = await callPrimaryAgent<Record<string, unknown>>(relay, "/health", {
     method: "GET",
@@ -249,10 +200,12 @@ function parseFlag(args: string[], flag: string): string | undefined {
 export function createRemotePrimaryDeps(opts: {
   getConfig: () => MonitorConfig;
   fetchImpl?: typeof fetch;
-}): Pick<
-  AppDeps,
-  "ddc" | "kvm" | "audio" | "displayInspector" | "displaysInspector" | "usbInspector" | "holdDisplayWake" | "runtimeMode" | "primaryHealthInspector"
-> {
+}): Pick<AppDeps, "displayInspector" | "usbInspector" | "holdDisplayWake" | "runtimeMode" | "primaryHealthInspector"> & {
+  ddc: DdcRunner;
+  kvm: KvmController;
+  audio: AudioController;
+  displaysInspector: (probeOpts?: { skipDdcProbe?: boolean }) => Promise<ConnectedDisplay[]>;
+} {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const getRelay = () => resolveEffectivePrimaryRelay(opts.getConfig());
   let kvmOverride: KvmManualOverride = null;
@@ -265,6 +218,25 @@ export function createRemotePrimaryDeps(opts: {
       const svc = parseFlag(args, "--service");
       const svcQuery = svc ? `service=${encodeURIComponent(svc)}` : "";
 
+      if (cmd === "list") {
+        const res = await callPrimaryAgent<{ displays?: ConnectedDisplay[] }>(
+          relay,
+          "/displays?skipDdcProbe=1",
+          { timeoutMs: 2000, fetchImpl }
+        );
+        if (!res.ok) {
+          return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+        }
+        const displays = Array.isArray(res.data?.displays) ? res.data.displays : [];
+        const endpoints = displays.map((d, idx) => ({
+          index: typeof d.serviceIndex === "number" ? d.serviceIndex : idx,
+          name: d.name,
+          id: d.id,
+          builtin: d.builtin,
+          ddcSupported: d.ddcSupported,
+        }));
+        return { ok: true, count: endpoints.length, endpoints };
+      }
       if (cmd === "status") {
         const fast = args.includes("--fast");
         const q = [!fast ? "full=1" : "", svcQuery].filter(Boolean).join("&");
@@ -330,14 +302,24 @@ export function createRemotePrimaryDeps(opts: {
         return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
       }
       if (cmd === "wol" && args[1]) {
+        const safeMac = sanitizeMacAddress(args[1]);
+        if (!safeMac) return { ok: false, error: "invalid_mac" };
+        const safeBcast = args[2] ? sanitizeBroadcastIp(args[2]) || undefined : undefined;
+        const parsedPort = args[3] ? Number.parseInt(args[3], 10) : 9;
+        const safePort: 7 | 9 = parsedPort === 7 ? 7 : 9;
         const viaAgent = await callPrimaryAgent(relay, "/wol", {
           method: "POST",
-          body: { mac: args[1] },
+          body: {
+            mac: safeMac,
+            ...(safeBcast ? { broadcast: safeBcast } : {}),
+            port: safePort,
+            burst: 3,
+          },
           timeoutMs: 1500,
           fetchImpl,
         });
         if (viaAgent.ok) return viaAgent.data ?? { ok: true, via: "primary-relay" };
-        const lan = await sendLanWolPacket(args[1]);
+        const lan = await sendLanWolPacket(safeMac, safeBcast ? [safeBcast] : [], { port: safePort, burst: 3 });
         return { ok: lan.ok, via: "hub-udp", ...(lan.error ? { error: lan.error } : {}) };
       }
       return { ok: false, error: `unsupported_remote_ddc_cmd:${cmd}` };
@@ -349,11 +331,16 @@ export function createRemotePrimaryDeps(opts: {
     return res.ok && res.data ? res.data : offlineDisplaySummary();
   };
 
-  const displaysInspector = async (): Promise<ConnectedDisplay[]> => {
-    const res = await callPrimaryAgent<{ displays?: ConnectedDisplay[] }>(getRelay(), "/displays?skipDdcProbe=1", {
-      timeoutMs: 1500,
-      fetchImpl,
-    });
+  const displaysInspector = async (probeOpts?: { skipDdcProbe?: boolean }): Promise<ConnectedDisplay[]> => {
+    const skip = probeOpts?.skipDdcProbe === false ? "0" : "1";
+    const res = await callPrimaryAgent<{ displays?: ConnectedDisplay[] }>(
+      getRelay(),
+      `/displays?skipDdcProbe=${skip}`,
+      {
+        timeoutMs: skip === "0" ? 4000 : 1500,
+        fetchImpl,
+      }
+    );
     return res.ok && Array.isArray(res.data?.displays) ? res.data.displays : [];
   };
 
@@ -383,23 +370,23 @@ export function createRemotePrimaryDeps(opts: {
       return res.data ?? { ok: false, settingsFile: "", layoutFile: "" };
     },
     async start(split, startOpts) {
-      if (startOpts?.manual) kvmOverride = "on";
       const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["start"]>>>(getRelay(), "/kvm/start", {
         method: "POST",
         body: { split, opts: startOpts },
         timeoutMs: 5000,
         fetchImpl,
       });
+      if (res.ok && startOpts?.manual) kvmOverride = "on";
       return res.data ?? { ok: false, running: false, error: res.error ?? "primary_relay_unreachable" };
     },
     async stop(split, stopOpts) {
-      if (stopOpts?.manual) kvmOverride = "off";
       const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["stop"]>>>(getRelay(), "/kvm/stop", {
         method: "POST",
         body: { split, opts: stopOpts },
         timeoutMs: 5000,
         fetchImpl,
       });
+      if (res.ok && stopOpts?.manual) kvmOverride = "off";
       return res.data ?? { ok: false, running: false, error: res.error ?? "primary_relay_unreachable" };
     },
     async restart(split, restartOpts) {
@@ -419,16 +406,17 @@ export function createRemotePrimaryDeps(opts: {
       return probeHostOnline(split.windowsHost);
     },
     async wakeWindows(wakeOpts) {
-      const mac = wakeOpts?.mac?.trim();
+      const mac = sanitizeMacAddress(wakeOpts?.mac);
       if (!mac) return { ok: false, via: "none", error: "wol_mac_not_configured" };
+      const broadcast = wakeOpts?.broadcast ? sanitizeBroadcastIp(wakeOpts.broadcast) || undefined : undefined;
       const viaAgent = await callPrimaryAgent(getRelay(), "/wol", {
         method: "POST",
-        body: { mac },
-        timeoutMs: 1200,
+        body: { mac, ...(broadcast ? { broadcast } : {}), port: 9, burst: 3 },
+        timeoutMs: 1500,
         fetchImpl,
       });
       if (viaAgent.ok) return { ok: true, via: "panedeck-hw" };
-      const lan = await sendLanWolPacket(mac, wakeOpts?.broadcast ? [wakeOpts.broadcast] : []);
+      const lan = await sendLanWolPacket(mac, broadcast ? [broadcast] : [], { port: 9, burst: 3 });
       return { ok: lan.ok, via: lan.ok ? "hub-udp" : "none", error: lan.error };
     },
     getManualOverride: () => kvmOverride,
@@ -449,23 +437,23 @@ export function createRemotePrimaryDeps(opts: {
       return res.ok && res.data ? res.data : offlineAudioStatus(cfg, audioOverride);
     },
     async start(cfg, startOpts) {
-      if (startOpts?.manual) audioOverride = "on";
       const res = await callPrimaryAgent<Awaited<ReturnType<AudioController["start"]>>>(getRelay(), "/audio/start", {
         method: "POST",
         body: { cfg, opts: startOpts },
         timeoutMs: 5000,
         fetchImpl,
       });
+      if (res.ok && startOpts?.manual) audioOverride = "on";
       return res.data ?? { ok: false, active: false, state: "stopped", error: res.error ?? "primary_relay_unreachable" };
     },
     async stop(cfg, stopOpts) {
-      if (stopOpts?.manual) audioOverride = "off";
       const res = await callPrimaryAgent<Awaited<ReturnType<AudioController["stop"]>>>(getRelay(), "/audio/stop", {
         method: "POST",
         body: { cfg, opts: stopOpts },
         timeoutMs: 5000,
         fetchImpl,
       });
+      if (res.ok && stopOpts?.manual) audioOverride = "off";
       return res.data ?? { ok: false, active: false, state: "stopped", error: res.error ?? "primary_relay_unreachable" };
     },
     async syncWindowsOnly() {

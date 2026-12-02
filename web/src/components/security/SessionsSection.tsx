@@ -1,37 +1,323 @@
-import { Laptop, Smartphone } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Laptop, MonitorPlay, PowerOff, Smartphone } from "lucide-react";
+import { toast } from "sonner";
 import { useI18n } from "../../i18n";
-import type { PublicMonitorConfig, PublicSessionView } from "../../lib/api";
+import type { PublicMonitorConfig, PublicSessionView, RemoteSessionView } from "../../lib/api";
+import {
+  deleteRemoteSession,
+  fetchRemoteSessions,
+  postKillAllRemoteSessions,
+} from "../../lib/api-remote";
+import { subscribeRemoteRealtimeEvent } from "../../state/remote-telemetry-store";
 import { ActionButton } from "../ui/Button";
+import { StatusChip } from "../ui/StatusChip";
 import { SettingToggleRow } from "../ui/ToggleSwitch";
 
 interface SessionsSectionProps {
   config: PublicMonitorConfig | null;
   sessions: PublicSessionView[];
+  remoteSessions?: RemoteSessionView[];
   busy: string | null;
   savingAccess: "localhost" | "lan" | null;
   onToggleAccess: (field: "localhost" | "lan", nextVal: boolean) => void;
   onRevokeSession: (sid: string, isCurrent: boolean) => void;
   onRevokeAll: () => void;
+  onDisconnectRemote?: (sessionId: string) => void;
+  onKillAllRemote?: () => void;
+}
+
+function BrowserSessionsList({
+  sessions,
+  busy,
+  onRevokeSession,
+  onRevokeAll,
+}: {
+  sessions: PublicSessionView[];
+  busy: string | null;
+  onRevokeSession: (sid: string, isCurrent: boolean) => void;
+  onRevokeAll: () => void;
+}) {
+  const { t } = useI18n();
+  const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
+  const [confirmRevokeSid, setConfirmRevokeSid] = useState<string | null>(null);
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[13px] font-medium text-ink-2">
+          {t("security.activeSessions", { count: sessions.length })}
+        </span>
+        {sessions.length > 1 &&
+          (confirmRevokeAll ? (
+            <div className="flex items-center gap-1.5">
+              <ActionButton
+                variant="fault"
+                size="xs"
+                disabled={busy !== null}
+                loading={busy === "sess:all"}
+                onClick={() => {
+                  setConfirmRevokeAll(false);
+                  onRevokeAll();
+                }}
+                className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
+              >
+                <span>{t("security.confirmRevokeAll")}</span>
+              </ActionButton>
+              <ActionButton
+                variant="well"
+                size="xs"
+                disabled={busy !== null}
+                onClick={() => setConfirmRevokeAll(false)}
+                className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
+              >
+                <span>{t("security.cancel")}</span>
+              </ActionButton>
+            </div>
+          ) : (
+            <ActionButton
+              variant="fault-ghost"
+              size="xs"
+              disabled={busy !== null}
+              loading={busy === "sess:all"}
+              onClick={() => setConfirmRevokeAll(true)}
+              className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
+            >
+              <span>{t("security.revokeAll")}</span>
+            </ActionButton>
+          ))}
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        {sessions.map((s) => {
+          const revoking = busy === `sess:${s.sid}`;
+          const confirming = confirmRevokeSid === s.sid;
+          return (
+            <div
+              key={s.sid}
+              className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/55 px-3.5 py-2.5"
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                {/iPhone|iPad|Android/i.test(s.deviceLabel) ? (
+                  <Smartphone className="h-4 w-4 shrink-0 text-ink-2" />
+                ) : (
+                  <Laptop className="h-4 w-4 shrink-0 text-ink-2" />
+                )}
+                <div className="min-w-0">
+                  <div className="truncate text-[13px] font-medium text-ink">
+                    {s.deviceLabel}
+                    {s.current ? t("security.thisDeviceSuffix") : ""}
+                  </div>
+                  <div className="truncate font-mono text-[11.5px] text-ink-3 tabular-nums">
+                    {s.authMethod} · {s.lastIp}
+                  </div>
+                </div>
+              </div>
+              {s.current ? (
+                <span className="shrink-0 text-[12px] font-medium text-ink-3">
+                  {t("security.currentSession")}
+                </span>
+              ) : confirming ? (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <ActionButton
+                    variant="fault"
+                    size="xs"
+                    disabled={busy !== null}
+                    loading={revoking}
+                    onClick={() => {
+                      setConfirmRevokeSid(null);
+                      onRevokeSession(s.sid, false);
+                    }}
+                    className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
+                  >
+                    <span>{t("security.confirmRevoke")}</span>
+                  </ActionButton>
+                  <ActionButton
+                    variant="well"
+                    size="xs"
+                    disabled={busy !== null}
+                    onClick={() => setConfirmRevokeSid(null)}
+                    className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
+                  >
+                    <span>{t("security.cancel")}</span>
+                  </ActionButton>
+                </div>
+              ) : (
+                <ActionButton
+                  variant="fault-ghost"
+                  size="xs"
+                  disabled={busy !== null}
+                  loading={revoking}
+                  onClick={() => setConfirmRevokeSid(s.sid)}
+                  className="min-h-[44px] shrink-0 px-3 text-[12.5px] lg:min-h-[28px]"
+                >
+                  <span>{t("security.revoke")}</span>
+                </ActionButton>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function RemoteSessionsList({
+  remoteSessions,
+  activeBusy,
+  onDisconnect,
+  onKillAll,
+}: {
+  remoteSessions: RemoteSessionView[];
+  activeBusy: string | null;
+  onDisconnect: (sessionId: string) => void;
+  onKillAll: () => void;
+}) {
+  const { t } = useI18n();
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[13px] font-medium text-ink-2">
+          {t("security.remoteSessionsTitle", { count: remoteSessions.length })}
+        </span>
+        {remoteSessions.length > 0 && (
+          <ActionButton
+            variant="fault-soft"
+            size="xs"
+            disabled={activeBusy !== null}
+            loading={activeBusy === "rem:all"}
+            onClick={onKillAll}
+            className="min-h-[44px] px-3 text-[12px] lg:min-h-[28px]"
+          >
+            {activeBusy !== "rem:all" && <PowerOff className="h-3.5 w-3.5" />}
+            <span>{t("security.killAllRemote")}</span>
+          </ActionButton>
+        )}
+      </div>
+
+      {remoteSessions.length === 0 ? (
+        <p className="rounded-[10px] bg-chassis/40 px-3.5 py-2.5 text-[12px] text-ink-3">
+          {t("security.noRemoteSessions")}
+        </p>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          {remoteSessions.map((rs) => {
+            const killing = activeBusy === `rem:${rs.id}`;
+            return (
+              <div
+                key={rs.id}
+                className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/55 px-3.5 py-2.5"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <MonitorPlay className="h-4 w-4 shrink-0 text-signal" />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-[13px] font-medium text-ink">
+                        {rs.hostLabel}
+                      </span>
+                      <StatusChip tone={rs.state === "active" ? "lock" : "signal"} size="xs">
+                        {rs.transport}
+                      </StatusChip>
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-ink-3 tabular-nums">
+                      {rs.provider}
+                      {rs.clientIp ? ` · ${rs.clientIp}` : ""}
+                    </div>
+                  </div>
+                </div>
+
+                <ActionButton
+                  variant="fault-ghost"
+                  size="xs"
+                  disabled={activeBusy !== null}
+                  loading={killing}
+                  onClick={() => onDisconnect(rs.id)}
+                  className="min-h-[44px] shrink-0 px-3 text-[12px] lg:min-h-[28px]"
+                >
+                  <span>{t("security.disconnectRemote")}</span>
+                </ActionButton>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function SessionsSection({
   config,
   sessions,
+  remoteSessions: remoteSessionsProp,
   busy,
   savingAccess,
   onToggleAccess,
   onRevokeSession,
   onRevokeAll,
+  onDisconnectRemote,
+  onKillAllRemote,
 }: SessionsSectionProps) {
   const { t } = useI18n();
+  const [localRemoteSessions, setLocalRemoteSessions] = useState<RemoteSessionView[]>([]);
+  const [remoteBusy, setRemoteBusy] = useState<string | null>(null);
   const authAccess = config?.authAccess ?? {
     autoUnlockLocalhost: false,
     autoUnlockLan: false,
   };
 
+  const usesPropRemote = remoteSessionsProp !== undefined;
+  const remoteSessions = usesPropRemote ? remoteSessionsProp : localRemoteSessions;
+
+  useEffect(() => {
+    if (usesPropRemote) return;
+    let active = true;
+    const refresh = () => {
+      void fetchRemoteSessions().then((res) => {
+        if (active && res.ok && Array.isArray(res.sessions)) {
+          setLocalRemoteSessions(res.sessions);
+        }
+      });
+    };
+    refresh();
+    const unsub = subscribeRemoteRealtimeEvent((eventType) => {
+      if (eventType === "remote_sessions_changed") refresh();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [usesPropRemote]);
+
+  const handleDisconnect = async (sessionId: string) => {
+    if (onDisconnectRemote) {
+      onDisconnectRemote(sessionId);
+      return;
+    }
+    setRemoteBusy(`rem:${sessionId}`);
+    const res = await deleteRemoteSession(sessionId);
+    setRemoteBusy(null);
+    if (res.ok) {
+      setLocalRemoteSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      toast.info(t("security.remoteDisconnected"));
+    }
+  };
+
+  const handleKillAll = async () => {
+    if (onKillAllRemote) {
+      onKillAllRemote();
+      return;
+    }
+    setRemoteBusy("rem:all");
+    const res = await postKillAllRemoteSessions();
+    setRemoteBusy(null);
+    if (res.ok) {
+      setLocalRemoteSessions([]);
+      toast.info(t("security.remoteKilledAll"));
+    }
+  };
+
   return (
-    <div className="flex flex-col gap-4">
-      {/* Trusted Network Auto-Unlock */}
+    <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
         <span className="text-[13px] font-medium text-ink-2">{t("security.trustedNetTitle")}</span>
         {config?.securityTier === "tunnel" && (
@@ -55,75 +341,19 @@ export function SessionsSection({
         />
       </div>
 
-      <div className="h-px w-full bg-line" />
+      <BrowserSessionsList
+        sessions={sessions}
+        busy={busy}
+        onRevokeSession={onRevokeSession}
+        onRevokeAll={onRevokeAll}
+      />
 
-      {/* Active Sessions */}
-      <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between">
-          <span className="text-[13px] font-medium text-ink-2">
-            {t("security.activeSessions", { count: sessions.length })}
-          </span>
-          {sessions.length > 1 && (
-            <ActionButton
-              variant="ghost"
-              size="xs"
-              disabled={busy !== null}
-              loading={busy === "sess:all"}
-              onClick={onRevokeAll}
-              className="-mr-2 min-h-[40px] px-2 text-[12px] text-fault hover:[--button-bg:transparent] hover:underline lg:mr-0 lg:min-h-0 lg:px-0"
-            >
-              <span>{t("security.revokeAll")}</span>
-            </ActionButton>
-          )}
-        </div>
-
-        <div className="flex flex-col">
-          {sessions.map((s, i) => {
-            const revoking = busy === `sess:${s.sid}`;
-            return (
-              <div
-                key={s.sid}
-                className={`flex items-center justify-between gap-3 py-3 ${
-                  i < sessions.length - 1 ? "border-b border-line" : ""
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  {/iPhone|iPad|Android/i.test(s.deviceLabel) ? (
-                    <Smartphone className="h-4 w-4 shrink-0 text-ink-2" />
-                  ) : (
-                    <Laptop className="h-4 w-4 shrink-0 text-ink-2" />
-                  )}
-                  <div className="min-w-0">
-                    <div className="truncate text-[13px] font-medium text-ink">
-                      {s.deviceLabel}
-                      {s.current ? t("security.thisDeviceSuffix") : ""}
-                    </div>
-                    <div className="truncate font-mono text-[11.5px] text-ink-3 tabular-nums">
-                      {s.authMethod} · {s.lastIp}
-                    </div>
-                  </div>
-                </div>
-                {s.current ? (
-                  <span className="shrink-0 text-[12px] font-medium text-ink-3">
-                    {t("security.currentSession")}
-                  </span>
-                ) : (
-                  <ActionButton
-                    variant="ghost"
-                    size="xs"
-                    disabled={busy !== null}
-                    loading={revoking}
-                    onClick={() => onRevokeSession(s.sid, false)}
-                    className="-mr-2 min-h-[40px] shrink-0 px-2 text-[13px] text-fault hover:[--button-bg:transparent] hover:underline lg:mr-0 lg:min-h-0 lg:px-0"
-                  >
-                    <span>{t("security.revoke")}</span>
-                  </ActionButton>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      <RemoteSessionsList
+        remoteSessions={remoteSessions}
+        activeBusy={busy ?? remoteBusy}
+        onDisconnect={(id) => void handleDisconnect(id)}
+        onKillAll={() => void handleKillAll()}
+      />
     </div>
   );
 }

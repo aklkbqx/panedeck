@@ -34,7 +34,7 @@ export function SettingSection({
   return (
     <section className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2 px-1">
-        <h3 className={`text-[12px] font-semibold tracking-[0.01em] ${titleColor}`}>{title}</h3>
+        <h3 className={`text-[13px] font-medium ${titleColor}`}>{title}</h3>
         {action}
       </div>
       <div className="flex flex-col rounded-[14px] bg-well/80 px-3.5 py-2.5">
@@ -48,6 +48,7 @@ interface FieldInputProps
   extends Omit<InputHTMLAttributes<HTMLInputElement>, "className" | "size"> {
   label?: string;
   mono?: boolean;
+  size?: "md" | "lg";
   leadingIcon?: ReactNode;
   trailing?: ReactNode;
   inputClassName?: string;
@@ -55,11 +56,12 @@ interface FieldInputProps
 
 /**
  * Borderless recessed text/password/numeric input backed by HeroUI v3 TextField + Input/InputGroup.
- * Uses tonal surface contrast (`bg-bay`) and subtle signal focus ring instead of resting borders.
+ * Uses tonal surface contrast (`bg-bay`) and HeroUI focus ring instead of resting borders.
  */
 export function FieldInput({
   label,
   mono = false,
+  size = "md",
   leadingIcon,
   trailing,
   disabled,
@@ -68,6 +70,7 @@ export function FieldInput({
   ...rest
 }: FieldInputProps) {
   const hasDecorators = Boolean(leadingIcon || trailing);
+  const heightClass = size === "lg" ? "h-11" : "h-10";
 
   return (
     <TextField
@@ -77,9 +80,11 @@ export function FieldInput({
     >
       {label && <Label className="text-[12px] font-medium text-ink-3">{label}</Label>}
       {hasDecorators ? (
-        <InputGroup className="flex h-10 w-full items-center rounded-[10px] bg-bay text-ink shadow-none transition-colors duration-150 hover:bg-keycap-hover focus-within:bg-bay focus-within:ring-1 focus-within:ring-signal/70 data-[disabled=true]:opacity-45">
+        <InputGroup
+          className={`flex ${heightClass} w-full items-center rounded-[10px] bg-bay text-ink shadow-none transition-colors duration-150 hover:bg-keycap-hover focus-within:bg-bay data-[disabled=true]:opacity-45`}
+        >
           {leadingIcon && (
-            <InputGroup.Prefix className="pointer-events-none pl-3 pr-1.5 text-ink-3">
+            <InputGroup.Prefix className="pointer-events-none ps-3 pe-1.5 text-ink-3">
               {leadingIcon}
             </InputGroup.Prefix>
           )}
@@ -88,17 +93,17 @@ export function FieldInput({
             disabled={disabled}
             aria-label={!label ? ariaLabel : undefined}
             className={`h-full min-w-0 flex-1 bg-transparent text-[13px] text-ink placeholder:text-ink-4 outline-none ${
-              leadingIcon ? "pl-1" : "pl-3"
-            } ${trailing ? "pr-1.5" : "pr-3"} ${mono ? "font-mono tabular-nums" : ""} ${inputClassName}`}
+              leadingIcon ? "ps-1" : "ps-3"
+            } ${trailing ? "pe-1.5" : "pe-3"} ${mono ? "font-mono tabular-nums" : ""} ${inputClassName}`}
           />
-          {trailing && <InputGroup.Suffix className="pr-1.5">{trailing}</InputGroup.Suffix>}
+          {trailing && <InputGroup.Suffix className="pe-1.5">{trailing}</InputGroup.Suffix>}
         </InputGroup>
       ) : (
         <Input
           {...rest}
           disabled={disabled}
           aria-label={!label ? ariaLabel : undefined}
-          className={`h-10 w-full rounded-[10px] bg-bay px-3 text-[13px] text-ink placeholder:text-ink-4 shadow-none outline-none transition-colors duration-150 hover:bg-keycap-hover focus:bg-bay focus:ring-1 focus:ring-signal/70 disabled:opacity-45 ${
+          className={`${heightClass} w-full rounded-[10px] bg-bay px-3 text-[13px] text-ink placeholder:text-ink-4 shadow-none outline-none transition-colors duration-150 hover:bg-keycap-hover focus:bg-bay disabled:opacity-45 ${
             mono ? "font-mono tabular-nums" : ""
           } ${inputClassName}`}
         />
@@ -134,7 +139,7 @@ export function CollapsibleRow({
     <Disclosure isExpanded={open} onExpandedChange={setOpen} className="flex flex-col pt-1">
       <Disclosure.Heading className="m-0">
         <Disclosure.Trigger
-          className={`tactile flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] px-3 py-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 ${surfaceClass}`}
+          className={`tactile flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] px-3 py-2.5 text-left focus:outline-none ${surfaceClass}`}
         >
           <div className="flex min-w-0 items-center gap-2.5">
             {leading}
@@ -145,17 +150,13 @@ export function CollapsibleRow({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {trailing}
-            <Disclosure.Indicator className="text-ink-3">
-              <ChevronDown
-                className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ease-out ${
-                  open ? "rotate-180 text-signal" : ""
-                }`}
-              />
+            <Disclosure.Indicator className="size-3.5 shrink-0 text-ink-3 data-[expanded=true]:text-signal">
+              <ChevronDown />
             </Disclosure.Indicator>
           </div>
         </Disclosure.Trigger>
       </Disclosure.Heading>
-      <Disclosure.Content>
+      <Disclosure.Content className="[&_[data-slot=disclosure-body]]:p-0">
         <Disclosure.Body className="p-0 pt-3">{children}</Disclosure.Body>
       </Disclosure.Content>
     </Disclosure>
@@ -217,14 +218,14 @@ export function SegmentedTabsList({
         <Tabs.Tab
           key={item.value}
           id={item.value}
-          className="tactile relative z-10 inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[9px] bg-transparent px-1.5 text-[11.5px] font-medium text-ink-3 outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-signal/60 data-[selected=true]:text-ink sm:h-9 sm:px-2.5 sm:text-[12.5px]"
+          className="relative z-10 inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[9px] bg-transparent px-1.5 text-[12px] font-medium text-ink-3 outline-none transition-colors hover:text-ink hover:opacity-100 data-[hovered=true]:text-ink data-[hovered=true]:opacity-100 data-[selected=true]:text-ink sm:h-9 sm:px-2.5 sm:text-[12.5px]"
         >
           <Tabs.Indicator className="rounded-[9px] bg-bay shadow-xs" />
           <span className="relative z-10 inline-flex min-w-0 items-center justify-center gap-1.5">
             {item.icon}
             <span className="truncate">{item.label}</span>
             {item.badge && (
-              <span className="rounded-full bg-signal-dim px-1.5 py-0.5 font-mono text-[10px] font-semibold text-signal">
+              <span className="rounded-full bg-signal-dim px-1.5 py-0.5 font-mono text-[11px] font-semibold text-signal">
                 {item.badge}
               </span>
             )}
@@ -237,7 +238,7 @@ export function SegmentedTabsList({
 
 export function SegmentedTabPanel({
   value,
-  className = "outline-none p-0",
+  className = "mt-0 p-0 outline-none",
   children,
 }: {
   value: string;

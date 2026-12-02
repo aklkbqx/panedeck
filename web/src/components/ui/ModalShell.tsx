@@ -36,7 +36,7 @@ export function ModalShell({
           className="items-center justify-center p-3 sm:p-6"
         >
           <Modal.Dialog
-            className={`safe-modal-panel flex max-w-none flex-col overflow-hidden rounded-[20px] border border-transparent bg-chassis p-0 text-ink shadow-(--modal-shadow) focus:outline-none ${maxWidthClass}`}
+            className={`safe-modal-panel flex max-w-none flex-col overflow-hidden rounded-[20px] border-0 bg-chassis p-0 text-ink shadow-(--modal-shadow) focus:outline-none ${maxWidthClass}`}
           >
             {children}
           </Modal.Dialog>
@@ -83,7 +83,7 @@ export function ModalHeader({
         <Modal.CloseTrigger
           onPress={onClose}
           aria-label={resolvedCloseLabel}
-          className="tactile static inline-flex h-10 w-10 items-center justify-center rounded-[10px] bg-well/70 text-ink-3 hover:bg-keycap-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-signal/60 lg:h-8 lg:w-8"
+          className="tactile static inline-flex h-10 w-10 items-center justify-center rounded-[10px] bg-well/70 text-ink-3 hover:bg-keycap-hover hover:text-ink focus:outline-none [&_svg]:m-0 lg:h-8 lg:w-8"
         >
           <X className="h-4 w-4" />
         </Modal.CloseTrigger>
@@ -101,7 +101,7 @@ export function ModalBody({
 }) {
   return (
     <Modal.Body
-      className={`panedeck-scroll min-h-0 flex-1 overflow-y-auto py-4 pr-4 pl-5 ${className}`}
+      className={`panedeck-scroll m-0 min-h-0 flex-1 overflow-y-auto py-4 pr-4 pl-5 ${className}`}
     >
       {children}
     </Modal.Body>

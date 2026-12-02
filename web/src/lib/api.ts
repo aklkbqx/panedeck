@@ -1,167 +1,26 @@
-import type {
-  ActiveMode,
-  LogCategory,
-  LogEntry,
-  LogLevel,
-  LogStats,
-  ModeDiagnosticHint,
-  ModeInputDiagnostics,
-  ModeSyncState,
-} from "../../../backend/src/app";
-import type { AudioDirection, AudioState, AudioStatus } from "../../../backend/src/audio";
-import type {
-  AuthAuditEntry,
-  AuthMethod,
-  PublicPasskeyView,
-  PublicSessionView,
-} from "../../../backend/src/auth";
-import type {
-  AudioProvider,
-  AudioShareConfig,
-  AuthAccessConfig,
-  DisplayConfig,
-  HostNode,
-  HostOs,
-  InputEntry,
-  KvmProvider,
-  ModulesConfig,
-  MonitorConfig,
-  PresetAction,
-  PresetEntry,
-  PublicMonitorConfig,
-  SecurityTier,
-  SplitLayout,
-  SplitModeConfig,
-  UsbHubBinding,
-  WorkspaceMode,
-  WorkspaceScene,
-} from "../../../backend/src/config";
-import type {
-  ConnectedDisplay,
-  DdcStatusResponse,
-  DiscoveredPeer,
-  DisplaySummary,
-  PeerHealth,
-  UsbDeviceInfo,
-  UsbHubStatus,
-} from "../../../backend/src/ddc";
-import type { KvmStatus } from "../../../backend/src/kvm";
-import type { AudioDeviceInventory } from "../../../backend/src/platform";
-import type {
-  MonitorProfile,
-  ProfileMatchResult,
-  VcpDiffEntry,
-} from "../../../backend/src/profiles";
 import { client, deckFetch, origin } from "./api-client";
-
-export * from "./api-client";
-export * from "./api-auth";
-export * from "./api-system";
-
-export type {
-  ActiveMode,
-  AudioDeviceInventory,
+import type {
   AudioDirection,
-  AudioProvider,
-  AudioShareConfig,
   AudioState,
   AudioStatus,
-  AuthAccessConfig,
-  AuthAuditEntry,
-  AuthMethod,
-  ConnectedDisplay,
-  DdcStatusResponse,
-  DiscoveredPeer,
-  DisplayConfig,
   DisplaySummary,
-  HostNode,
-  HostOs,
-  InputEntry,
-  KvmProvider,
   KvmStatus,
   LogCategory,
   LogEntry,
   LogLevel,
   LogStats,
-  ModeDiagnosticHint,
   ModeInputDiagnostics,
-  ModeSyncState,
-  ModulesConfig,
-  MonitorConfig,
-  MonitorProfile,
-  PeerHealth,
+  MonitorStatePayload,
   PresetAction,
-  PresetEntry,
-  ProfileMatchResult,
   PublicMonitorConfig,
-  PublicPasskeyView,
-  UsbDeviceInfo,
-  UsbHubBinding,
-  WorkspaceScene,
-  PublicSessionView,
-  SecurityTier,
   SplitLayout,
-  SplitModeConfig,
   UsbHubStatus,
-  VcpDiffEntry,
-  WorkspaceMode,
-};
+} from "./api-types";
 
-export interface MonitorStatePayload {
-  ok: true;
-  timestamp: string;
-  host: string;
-  runtimeMode?: "local" | "hub";
-  urls: {
-    publicHost: string;
-    lan: string[];
-    zerotier: string[];
-  };
-  activeMode: ActiveMode;
-  syncState?: ModeSyncState;
-  matchedProfile?: ProfileMatchResult;
-  peerHealth: PeerHealth;
-  primaryHealth?: PeerHealth;
-  display: DisplaySummary;
-  displays?: ConnectedDisplay[];
-  selectedServiceIndex?: number | null;
-  usbHub: UsbHubStatus;
-  kvm: KvmStatus;
-  audio: AudioStatus;
-  ddc: DdcStatusResponse;
-  timings?: {
-    totalMs: number;
-    ddcMs: number;
-    displayMs: number;
-    usbMs: number;
-    kvmMs: number;
-    audioMs: number;
-    peerMs: number;
-  };
-  config: PublicMonitorConfig;
-}
-
-export const SMART_IMAGE_MODES = [
-  { value: 0x00, label: "Standard" },
-  { value: 0x0b, label: "Off / Custom" },
-  { value: 0x01, label: "EasyRead" },
-  { value: 0x02, label: "Office" },
-  { value: 0x03, label: "Photo" },
-  { value: 0x05, label: "Movie" },
-  { value: 0x08, label: "Game" },
-  { value: 0x0e, label: "LowBlue" },
-] as const;
-
-export const COLOR_TEMP_MODES = [
-  { value: 0x01, label: "sRGB" },
-  { value: 0x04, label: "5000K" },
-  { value: 0x05, label: "6500K" },
-  { value: 0x06, label: "7500K" },
-  { value: 0x08, label: "9300K" },
-  { value: 0x0b, label: "User" },
-] as const;
-
-export const VENDOR_CODES = ["0xE0", "0xE6", "0xE9", "0xEB", "0xF0"] as const;
+export * from "./api-client";
+export * from "./api-auth";
+export * from "./api-system";
+export * from "./api-types";
 
 export async function fetchState(opts?: {
   full?: boolean;

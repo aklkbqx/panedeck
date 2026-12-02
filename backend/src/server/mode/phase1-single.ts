@@ -11,6 +11,7 @@ export interface SinglePhase1Input {
   config: MonitorConfig;
   modeId: SingleModeId;
   targetInput: number;
+  serviceIndex?: number;
   startedAt: number;
   myGen: number;
   isStale: () => boolean;
@@ -29,6 +30,7 @@ export interface SinglePhase1Ok {
   usbVcpConfigured: boolean;
   usbVcpSent: boolean;
   usbCodeNum: number | null;
+  deferredPicturePresets: boolean;
   phase1DisplayMs: number;
 }
 
@@ -55,13 +57,19 @@ async function exitPbpIfActive(
   if (!shouldExitPbp) {
     const pbpCheck = await ctx.readBestVcp(config, config.split.pbpOffVcp, {
       timeoutMs: 900,
+      ...(typeof input.serviceIndex === "number" ? { serviceIndex: input.serviceIndex } : {}),
       ...(primaryAsleepOrMissing && ctx.isPeerRelayConfigured(config) ? { preferPeer: true } : {}),
     });
     if (input.isStale()) return { pbpExited, localDdcSilent };
     if (!pbpCheck.ok) localDdcSilent = true;
     else {
       if (pbpCheck.via === "windows-relay") localDdcSilent = true;
-      if (typeof pbpCheck.current === "number" && pbpCheck.current > 0) shouldExitPbp = true;
+      if (typeof pbpCheck.current === "number") {
+        const isPhilipsA5 = config.split.pbpOffVcp.trim().toUpperCase() === "0XA5";
+        shouldExitPbp = isPhilipsA5
+          ? pbpCheck.current > 0
+          : pbpCheck.current !== config.split.pbpOffValue;
+      }
     }
   }
   if (!shouldExitPbp || input.isStale()) return { pbpExited, localDdcSilent };
@@ -89,12 +97,17 @@ async function resolvePreferPeer(
   config: MonitorConfig,
   modeId: SingleModeId,
   localDdcSilent: boolean,
-  primaryAsleepOrMissing: boolean
+  primaryAsleepOrMissing: boolean,
+  serviceIndex?: number
 ): Promise<boolean> {
+  if (typeof serviceIndex === "number" && serviceIndex > 0) return false;
   if (!ctx.isPeerRelayConfigured(config)) return false;
   if (localDdcSilent || primaryAsleepOrMissing || ctx.isLocalDdcSilentFast(config)) return true;
   if (modeId !== "mac") return false;
-  const probe = await ctx.readBestVcp(config, "0x60", { timeoutMs: 900 });
+  const probe = await ctx.readBestVcp(config, "0x60", {
+    timeoutMs: 900,
+    ...(typeof serviceIndex === "number" ? { serviceIndex } : {}),
+  });
   const localCur = typeof probe.current === "number" ? probe.current : null;
   return !probe.ok || probe.via === "windows-relay" || localCur === config.modes.windows.inputVcp;
 }
@@ -138,23 +151,47 @@ async function runUsbBounceIfConfigured(input: SinglePhase1Input, preferPeer: bo
   return true;
 }
 
-async function applyPicturePresets(input: SinglePhase1Input, usbBounced: boolean): Promise<void> {
-  const mode = input.config.modes[input.modeId];
+export function collectModePictureSteps(config: MonitorConfig, modeId: SingleModeId): Array<[string, number]> {
+  const mode = config.modes[modeId];
   const pictureSteps: Array<[string, number]> = [];
   if (typeof mode.brightness === "number") pictureSteps.push(["0x10", mode.brightness]);
   if (typeof mode.contrast === "number") pictureSteps.push(["0x12", mode.contrast]);
   if (typeof mode.smartImage === "number") pictureSteps.push(["0xDC", mode.smartImage]);
   if (typeof mode.colorTemp === "number") pictureSteps.push(["0x14", mode.colorTemp]);
-  if (pictureSteps.length === 0) return;
+  return pictureSteps;
+}
 
-  const preferPeerForPicture = input.modeId === "windows" && input.config.peerRelay.enabled;
+async function applyPicturePresets(input: SinglePhase1Input, usbBounced: boolean): Promise<boolean> {
+  const pictureSteps = collectModePictureSteps(input.config, input.modeId);
+  if (pictureSteps.length === 0) return false;
+
+  const peerConfigured = input.ctx.isPeerRelayConfigured(input.config);
+  const localQuiet = input.ctx.isLocalDdcQuiet();
+  const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
+  if (localQuiet && (isSecondary || !peerConfigured)) {
+    // Defer picture presets until Phase 2 confirms healthy EDID and clears the DP AUX quiet window.
+    return true;
+  }
+
+  const preferPeerForPicture =
+    !isSecondary &&
+    peerConfigured &&
+    (input.modeId === "windows" || localQuiet || input.ctx.isLocalDdcSilentFast(input.config) || input.dispatcher.usedRelay());
   if (input.dispatcher.usedRelay() || preferPeerForPicture || usbBounced) {
-    if (!(await input.dispatcher.waitFor(350))) return;
+    if (!(await input.dispatcher.waitFor(350))) return false;
   }
+  let deferred = false;
   for (const [vcpHex, val] of pictureSteps) {
-    if (input.isStale()) return;
-    await input.dispatcher.runStep(vcpHex, val, preferPeerForPicture);
+    if (input.isStale()) return false;
+    const res = await input.dispatcher.runStep(vcpHex, val, preferPeerForPicture, {
+      respectQuietWindow: true,
+    });
+    if (!res.ok && res.error === "local_ddc_quiet_window") {
+      deferred = true;
+      break;
+    }
   }
+  return deferred;
 }
 
 async function verifyAsleepLocalFallback(
@@ -215,8 +252,6 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
   });
 
   ctx.emitProgress(`mode:${modeId}`, "checking_display", startedAt);
-  ctx.kvm.clearManualOverride();
-  ctx.audio.clearManualOverride();
 
   const tPbpExit = Date.now();
   const displayBefore = await ctx.checkDisplay();
@@ -240,7 +275,8 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
     config,
     modeId,
     localDdcSilent,
-    displayBefore.asleep || displayBefore.physicalCount === 0 || Boolean(displayBefore.edidMissing)
+    displayBefore.asleep || displayBefore.physicalCount === 0 || Boolean(displayBefore.edidMissing),
+    input.serviceIndex
   );
   if (isStale()) return aborted();
 
@@ -271,10 +307,13 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
   const switchVerifiedOk = verified.ok;
   const failureError = verified.error;
 
+  let deferredPicturePresets = false;
   if (switchVerifiedOk) {
+    ctx.kvm.clearManualOverride();
+    ctx.audio.clearManualOverride();
     ctx.runtime.lastConfirmedMode = modeId;
     notifyTransition();
-    await applyPicturePresets(input, usbBounced);
+    deferredPicturePresets = await applyPicturePresets(input, usbBounced);
     if (isStale()) return aborted();
   }
 
@@ -312,5 +351,15 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
       }),
     };
   }
-  return { status: "ok", targetInput, pbpExited, usbBounced, usbVcpConfigured, usbVcpSent, usbCodeNum, phase1DisplayMs };
+  return {
+    status: "ok",
+    targetInput,
+    pbpExited,
+    usbBounced,
+    usbVcpConfigured,
+    usbVcpSent,
+    usbCodeNum,
+    deferredPicturePresets,
+    phase1DisplayMs,
+  };
 }

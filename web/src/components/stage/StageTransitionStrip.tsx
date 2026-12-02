@@ -103,7 +103,7 @@ export function StageTransitionStrip({
                 <span className="truncate">{phase2Label}</span>
               </span>
               {phase2TargetsText && (
-                <span className="shrink-0 font-mono text-[10.5px] text-ink-3">
+                <span className="shrink-0 font-mono text-[11px] text-ink-3">
                   {phase2TargetsText}
                 </span>
               )}
@@ -171,7 +171,7 @@ export function StageTransitionStrip({
                 <span className="truncate">{t("hero.fixMirror")}</span>
               </span>
               <span className="shrink-0 font-mono text-[11px]">
-                {fixingMirror ? t("stage.fixingMirror") : "Mirror"}
+                {fixingMirror ? t("stage.fixingMirror") : t("stage.mirrorAction")}
               </span>
             </button>
           </motion.div>

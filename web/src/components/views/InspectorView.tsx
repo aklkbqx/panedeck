@@ -12,7 +12,7 @@ export function InspectorView() {
   const edidPnp = state?.display?.edidPnp ?? state?.matchedProfile?.profile.edidPnp ?? null;
 
   return (
-    <div className="view-enter-up flex min-h-0 flex-1 flex-col gap-5">
+    <div className="flex min-h-0 flex-1 flex-col gap-5">
       <ViewHeader
         title={t("inspector.title")}
         description={t("inspector.subtitle")}

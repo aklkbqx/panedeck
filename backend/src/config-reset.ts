@@ -43,14 +43,11 @@ export function buildSafePictureResetSteps(): PictureResetStep[] {
 
 function pickPrimaryInput(profile: MonitorProfile | null | undefined, fallback: number): number {
   if (!profile?.inputs.length) return fallback;
-  if (
-    typeof profile.usbBounceInputVcp === "number" &&
-    profile.inputs.some((i) => i.value === profile.usbBounceInputVcp)
-  ) {
-    return profile.usbBounceInputVcp;
-  }
+  const bounceVcp = typeof profile.usbBounceInputVcp === "number" ? profile.usbBounceInputVcp : null;
   const preferred =
+    profile.inputs.find((i) => i.id === "dp" && i.value !== bounceVcp) ??
     profile.inputs.find((i) => i.id === "dp") ??
+    profile.inputs.find((i) => (i.id === "usbc" || i.id === "tb4" || i.id === "tb") && i.value !== bounceVcp) ??
     profile.inputs.find((i) => i.id === "usbc" || i.id === "tb4" || i.id === "tb") ??
     profile.inputs[0];
   return preferred ? preferred.value : fallback;

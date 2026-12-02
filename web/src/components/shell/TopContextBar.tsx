@@ -27,7 +27,7 @@ export function TopContextBar({
   onLogout,
 }: TopContextBarProps) {
   const { t } = useI18n();
-  const { activeView, tab, isTabletOrUp, setMobileDrawerOpen } = useConsoleNav();
+  const { activeView, tab, isTabletOrUp, mobileDrawerOpen, setMobileDrawerOpen } = useConsoleNav();
 
   const viewTitle = t(resolveViewTitleKey(activeView, !isTabletOrUp, tab));
   const selectedDisplayValue = String(
@@ -45,18 +45,21 @@ export function TopContextBar({
             iconOnly
             onClick={() => setMobileDrawerOpen(true)}
             aria-label={t("nav.openMenu")}
+            aria-expanded={mobileDrawerOpen}
             className="h-9 w-9 shrink-0 text-ink-2 hover:text-ink lg:hidden"
           >
             <Menu className="h-[18px] w-[18px]" />
           </ActionButton>
 
-          <h1 className="min-w-0 truncate text-[14px] font-semibold tracking-[-0.015em] text-ink sm:text-[15px]">
+          <span className="min-w-0 truncate text-[14px] font-semibold tracking-[-0.015em] text-ink sm:text-[15px]">
             {viewTitle}
-          </h1>
+          </span>
 
           {/* Tablet / Medium (<1024px, >=640px): Monitor badge or multi-monitor switcher */}
           <div className="hidden min-w-0 items-center gap-2 sm:flex lg:hidden">
-            <span className="h-4 w-px shrink-0 bg-line" aria-hidden="true" />
+            <span className="text-ink-4" aria-hidden="true">
+              ·
+            </span>
             {meta.displays.length > 1 ? (
               <SelectField
                 variant="inline"
@@ -75,7 +78,9 @@ export function TopContextBar({
 
           {/* Desktop (>=1024px): Quiet hardware model context tag */}
           <div className="hidden min-w-0 items-center gap-2 lg:flex">
-            <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+            <span className="text-ink-4" aria-hidden="true">
+              ·
+            </span>
             <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11.5px] text-ink-3">
               <span className="truncate">{meta.shortMonitor}</span>
               <span className="shrink-0 tabular-nums text-ink-4">· {meta.aspectBadge}</span>
@@ -90,17 +95,19 @@ export function TopContextBar({
             content={`${meta.ddcLabel} · ${meta.realtimeTitle}`}
             placement="bottom"
             wrapTrigger
+            triggerClassName="lg:hidden"
+            ariaLabel={`${meta.ddcLabel} · ${meta.realtimeTitle}`}
           >
             <StatusChip
               tone={meta.ddcOnline && realtimeConnected ? "neutral" : "signal"}
               size="xs"
-              className="rounded-[6px] bg-well/75 lg:hidden"
+              className={`rounded-[6px] ${meta.ddcOnline && realtimeConnected ? "bg-well/75" : ""}`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   meta.ddcOnline && realtimeConnected
                     ? "status-pulse bg-lock"
-                    : "animate-pulse bg-signal"
+                    : "status-pulse bg-signal"
                 }`}
               />
               <span className="tracking-wider">{meta.realtimeBadge}</span>

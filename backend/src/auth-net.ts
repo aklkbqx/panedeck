@@ -192,9 +192,14 @@ export function resolveRpContext(
   } catch {
     pubUrl = null;
   }
-  if (pubUrl && (secure || reqHost === pubUrl.hostname.toLowerCase())) {
+  const pubHost = pubUrl?.hostname.toLowerCase() ?? "";
+  const pubIsLocalOrPrivate = !pubHost || isLoopbackIp(pubHost) || isPrivateLanIp(pubHost);
+  if (
+    pubUrl &&
+    (reqHost === pubHost || (secure && pubUrl.protocol === "https:" && !pubIsLocalOrPrivate))
+  ) {
     return {
-      rpID: pubUrl.hostname.toLowerCase(),
+      rpID: pubHost,
       expectedOrigins: [pubUrl.origin],
     };
   }
@@ -202,8 +207,10 @@ export function resolveRpContext(
   const effectiveHost = reqHost || reqUrl.hostname.toLowerCase();
   const scheme = secure ? "https" : "http";
   const origin = `${scheme}://${hostHdr || reqUrl.host}`;
+  const includePubOrigin =
+    Boolean(pubUrl) && pubUrl!.origin !== origin && (!secure || pubUrl!.protocol === "https:");
   return {
     rpID: effectiveHost,
-    expectedOrigins: pubUrl ? [origin, pubUrl.origin] : [origin],
+    expectedOrigins: includePubOrigin ? [origin, pubUrl!.origin] : [origin],
   };
 }

@@ -4,8 +4,16 @@
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+mod windows_ddc;
+#[cfg(target_os = "windows")]
+mod windows_input;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_i2c;
+#[cfg(target_os = "linux")]
+mod linux_input;
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub const SAFE_SNAPSHOT_VCP: &[u8] = &[

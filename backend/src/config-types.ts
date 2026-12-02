@@ -50,6 +50,69 @@ export type SecurityTier = "localhost" | "lan" | "tunnel";
 export type KvmProvider = "deskflow" | "input-leap" | "hardware-usb" | "none";
 export type AudioProvider = "native-os" | "sonobus-aoo" | "none";
 export type HostOs = "macos" | "windows" | "linux" | "console" | "unknown";
+export type HostPowerAction = "lock" | "sleep" | "reboot" | "shutdown";
+export type HostPowerCapability =
+  | "wol"
+  | "sleep"
+  | "lock"
+  | "reboot"
+  | "shutdown"
+  | "touchpad"
+  | "remote";
+export type RemoteProvider =
+  | "apollo-webrtc"
+  | "sunshine-webrtc"
+  | "guacd-rdp-vnc"
+  | "ironrdp-sidecar"
+  | "touchpad-only"
+  | "ipkvm"
+  | "none";
+export type RemotePreferredCodec = "auto" | "h264" | "hevc" | "av1";
+export type RemoteMaxFps = 30 | 60 | 90 | 120;
+export type HostPowerState = "online" | "offline" | "waking" | "sleeping" | "unknown";
+export type WakeStage =
+  | "idle"
+  | "sending_magic"
+  | "probing_network"
+  | "agent_ready"
+  | "remote_ready"
+  | "failed";
+
+/** Ports disallowed from passive wake probing & host remote targets (admin/DB/Docker/CDP). */
+export const BLOCKED_WAKE_PROBE_PORTS = new Set([2375, 2376, 3190, 5432, 6379, 9222, 9223]);
+
+export interface HostRemoteConfig {
+  enabled: boolean;
+  provider: RemoteProvider;
+  port?: number;
+  certFingerprintSha256?: string;
+  virtualDisplay?: boolean;
+  dimPhysicalMonitor?: boolean;
+  preferredCodec?: RemotePreferredCodec;
+  maxBitrateKbps?: number;
+  maxFps?: RemoteMaxFps;
+  audioEnabled?: boolean;
+}
+
+export interface HostRuntimeStatus {
+  hostId: string;
+  powerState: HostPowerState;
+  wakeStage: WakeStage;
+  wakeId?: string;
+  wakeAttempt?: number;
+  wakeElapsedMs?: number;
+  wakeError?: string;
+  wakeRecoveryHint?: string;
+  networkReachable: boolean;
+  agentReachable: boolean;
+  remoteReady: boolean;
+  remoteProvider: RemoteProvider;
+  lockScreenActive?: boolean | null;
+  capabilities: HostPowerCapability[];
+  detectedDisplay?: { width: number; height: number; aspectRatio: string };
+  latencyMs?: number;
+  checkedAt: string;
+}
 
 export interface ModulesConfig {
   pbp: boolean;
@@ -58,6 +121,9 @@ export interface ModulesConfig {
   audio: boolean;
   audioProvider: AudioProvider;
   peerRelay: boolean;
+  wol: boolean;
+  remote: boolean;
+  remoteProvider: RemoteProvider;
 }
 
 export interface UsbHubBinding {
@@ -84,7 +150,15 @@ export interface HostNode {
   usbVcp?: string;
   usbValue?: number | null;
   peerUrl?: string;
+  ip?: string;
   wolMac?: string;
+  broadcastIp?: string;
+  wolPort?: 7 | 9;
+  wolRelayHostId?: string;
+  wakeProbePorts?: number[];
+  wakeTimeoutMs?: number;
+  powerCapabilities?: HostPowerCapability[];
+  remote?: HostRemoteConfig;
   usbHubVidPid?: string;
 }
 

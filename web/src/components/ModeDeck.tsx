@@ -34,7 +34,6 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
   const layout = state?.config.split?.layout ?? "mac-left";
   const hubOnMac = state?.usbHub?.hubAttachedToMac ?? true;
   const kvmRunning = Boolean(state?.kvm?.serverRunning);
-  const anyBridgeRunning = kvmRunning || Boolean(state?.audio?.active);
 
   const peerConfigured = Boolean(
     state?.config.split?.windowsHost || state?.config.audio?.windowsHost
@@ -61,7 +60,7 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
   const hzText = state?.display?.refreshHz
     ? `${Math.round(state.display.refreshHz)} Hz`
     : null;
-  const resText = state?.display?.resolution ?? "Standby";
+  const resText = state?.display?.resolution ?? t("deck.standby");
   const usbSummary = hubOnMac ? t("hero.usbOnPrimary") : t("hero.usbOnPeer");
 
   return (
@@ -70,7 +69,7 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
       <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
         <div className="min-w-0">
           <AnimatePresence mode="popLayout" initial={false}>
-            <motion.h2
+            <motion.h1
               key={heroTitle}
               initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
@@ -79,11 +78,8 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
               className="truncate text-[24px] font-medium leading-[1.2] tracking-tight text-ink tabular-nums sm:text-[28px] xl:text-[32px]"
             >
               {heroTitle}
-            </motion.h2>
+            </motion.h1>
           </AnimatePresence>
-          <p className="mt-0.5 truncate text-[12.5px] leading-[1.45] text-ink-3">
-            {anyBridgeRunning ? t("hero.splitActive") : t("hero.fullCanvas")}
-          </p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-baseline gap-x-2 font-mono tabular-nums sm:flex-col sm:items-end sm:text-right">

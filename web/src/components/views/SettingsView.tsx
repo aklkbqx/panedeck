@@ -6,6 +6,7 @@ import { ActionButton } from "../ui/Button";
 import { SettingsModalSkeleton } from "../ui/Skeleton";
 import { StatusChip } from "../ui/StatusChip";
 import { ViewHeader } from "./ViewHeader";
+import { HostsRemoteSettingsCard } from "./settings/HostsRemoteSettingsCard";
 import { ModesSettingsCard } from "./settings/ModesSettingsCard";
 import { PeerAndProfileCard } from "./settings/PeerAndProfileCard";
 import { useSettingsForm } from "./settings/useSettingsForm";
@@ -24,7 +25,7 @@ export function SettingsView() {
   });
 
   return (
-    <div className="view-enter-up flex min-h-0 flex-1 flex-col gap-5">
+    <div className="flex min-h-0 flex-1 flex-col gap-5">
       <ViewHeader
         title={t("settingsDlg.title")}
         description={t("settingsDlg.subtitle")}
@@ -71,6 +72,7 @@ export function SettingsView() {
             </div>
 
             <div className="flex min-w-0 flex-col gap-5">
+              <HostsRemoteSettingsCard form={form} />
               <ModesSettingsCard form={form} />
               <PeerAndProfileCard form={form} config={config} />
             </div>

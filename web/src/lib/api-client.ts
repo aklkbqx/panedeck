@@ -12,6 +12,9 @@ const HARDWARE_PATH_PREFIXES = [
   "/api/audio/",
   "/api/workflow/",
   "/api/windows/wake",
+  "/api/primary/wake",
+  "/api/hosts/",
+  "/api/remote/",
   "/api/display/",
   "/api/macro",
   "/api/scan",
@@ -19,11 +22,28 @@ const HARDWARE_PATH_PREFIXES = [
   "/api/vcp",
 ] as const;
 
-let cachedCsrfToken = "";
-let stepUpRequester: (() => Promise<boolean>) | null = null;
+export interface StepUpRequestMeta {
+  reason?: string;
+  targetLabel?: string;
+}
 
-export function setStepUpRequester(fn: (() => Promise<boolean>) | null) {
+let cachedCsrfToken = "";
+let stepUpRequester: ((meta?: StepUpRequestMeta) => Promise<boolean>) | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setStepUpRequester(fn: ((meta?: StepUpRequestMeta) => Promise<boolean>) | null) {
   stepUpRequester = fn;
+}
+
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn;
+}
+
+function shouldNotifyUnauthorized(path: string, skipHandler?: boolean): boolean {
+  if (skipHandler) return false;
+  return !/^\/api\/auth\/(?:status|login|local-unlock|pin\/login|passkey\/login|pair\/exchange|step-up\/)/.test(
+    path
+  );
 }
 
 export function resolveDefaultTimeoutMs(path: string, method: string): number {
@@ -173,6 +193,7 @@ export interface DeckFetchInit {
   method?: string;
   body?: unknown;
   skipStepUpRetry?: boolean;
+  skipUnauthorizedHandler?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -240,14 +261,22 @@ export async function deckFetch<T>(
   const first = await doCall();
   if (first.aborted) return first;
 
-  const maybeErr = first.data as { code?: string; error?: string } | null;
+  const maybeErr = first.data as {
+    code?: string;
+    error?: string;
+    reason?: string;
+    targetLabel?: string;
+  } | null;
   if (
     first.status === 403 &&
     maybeErr?.code === "STEP_UP_REQUIRED" &&
     !init.skipStepUpRetry &&
     stepUpRequester
   ) {
-    const verified = await stepUpRequester();
+    const verified = await stepUpRequester({
+      reason: typeof maybeErr?.reason === "string" ? maybeErr.reason : undefined,
+      targetLabel: typeof maybeErr?.targetLabel === "string" ? maybeErr.targetLabel : undefined,
+    });
     if (init.signal?.aborted) {
       return { status: 0, data: { ok: false, error: "aborted" } as T, aborted: true };
     }
@@ -256,8 +285,15 @@ export async function deckFetch<T>(
       if (csrf && !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) {
         headers["X-PaneDeck-CSRF"] = csrf;
       }
-      return doCall();
+      const retryRes = await doCall();
+      if (retryRes.status === 401 && shouldNotifyUnauthorized(path, init.skipUnauthorizedHandler)) {
+        unauthorizedHandler?.();
+      }
+      return retryRes;
     }
+  }
+  if (first.status === 401 && shouldNotifyUnauthorized(path, init.skipUnauthorizedHandler)) {
+    unauthorizedHandler?.();
   }
   return first;
 }

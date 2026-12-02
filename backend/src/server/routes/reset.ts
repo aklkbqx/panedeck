@@ -3,37 +3,26 @@ import { redactConfig } from "../../config";
 import { buildDisplayConfigResetPatch, buildSafePictureResetSteps, SAFE_PICTURE_DEFAULTS } from "../../config-reset";
 import { loadCommunityProfiles, matchMonitorProfile } from "../../profiles";
 import type { AppContext } from "../context";
+import { monitorKeyFor, withPhase1Lock } from "../mode/concurrency";
+import { invalidateStateProbeCaches, readConnectedDisplays } from "../state-probe-cache";
 
 async function executePictureReset(
   ctx: AppContext,
   body: { serviceIndex?: number; displayId?: string; syncAllDisplays?: boolean } | undefined,
   set: { status?: number | string }
 ) {
-  const { ddc, store, logger, checkDisplays, emitEvent, invalidateDdcCache, writeBestVcp } = ctx;
-  const startedAt = Date.now();
-  invalidateDdcCache();
-  const cfg = store.read();
-  const steps = buildSafePictureResetSteps();
-  const requiredSteps = steps.filter((s) => s.required);
-  const optionalSteps = steps.filter((s) => !s.required);
-  const results: Array<{ code: string; value: number; ok: boolean; via?: string; error?: string }> = [];
+  return withPhase1Lock(ctx.runtime, monitorKeyFor(body?.serviceIndex), async () => {
+    const { ddc, store, logger, emitEvent, invalidateDdcCache, writeBestVcp } = ctx;
+    const startedAt = Date.now();
+    invalidateDdcCache();
+    invalidateStateProbeCaches(ctx.runtime);
+    const cfg = store.read();
+    const steps = buildSafePictureResetSteps();
+    const requiredSteps = steps.filter((s) => s.required);
+    const optionalSteps = steps.filter((s) => !s.required);
+    const results: Array<{ code: string; value: number; ok: boolean; via?: string; error?: string }> = [];
 
-  for (const step of requiredSteps) {
-    const wr = await writeBestVcp(cfg, step.code, step.value, { serviceIndex: body?.serviceIndex });
-    results.push({
-      code: step.code,
-      value: step.value,
-      ok: wr.ok,
-      via: wr.via,
-      ...(wr.error ? { error: wr.error } : {}),
-    });
-  }
-
-  const primaryOk = results.some((r) => r.ok);
-  let transport: "ddc" | "software-gamma" = "ddc";
-
-  if (primaryOk) {
-    for (const step of optionalSteps) {
+    for (const step of requiredSteps) {
       const wr = await writeBestVcp(cfg, step.code, step.value, { serviceIndex: body?.serviceIndex });
       results.push({
         code: step.code,
@@ -43,49 +32,66 @@ async function executePictureReset(
         ...(wr.error ? { error: wr.error } : {}),
       });
     }
-  } else {
-    const gammaArgs = body?.displayId
-      ? ["gamma-set", String(SAFE_PICTURE_DEFAULTS.brightness), "--display", body.displayId]
-      : ["gamma-set", String(SAFE_PICTURE_DEFAULTS.brightness)];
-    const gRes = await ddc.run(gammaArgs);
-    if (gRes.ok !== false) {
-      transport = "software-gamma";
-    } else {
-      const durationMs = Date.now() - startedAt;
-      logger.error("ddc", "picture.reset", "Picture reset failed on DDC and software gamma", { durationMs });
-      set.status = 502;
-      return { ok: false as const, error: "picture_reset_failed", results, durationMs };
-    }
-  }
 
-  if (body?.syncAllDisplays === true) {
-    const allDisplays = await checkDisplays();
-    for (const disp of allDisplays) {
-      if (disp.asleep || disp.mirrored) continue;
-      if (typeof body.serviceIndex === "number" && disp.serviceIndex === body.serviceIndex) continue;
-      if (body.displayId && disp.id === body.displayId) continue;
-      if (disp.ddcSupported && disp.serviceIndex !== null) {
-        await ddc.run(["set", "0x10", String(SAFE_PICTURE_DEFAULTS.brightness), "--service", String(disp.serviceIndex)]);
+    const primaryOk = results.some((r) => r.ok);
+    let transport: "ddc" | "software-gamma" = "ddc";
+
+    if (primaryOk) {
+      for (const step of optionalSteps) {
+        const wr = await writeBestVcp(cfg, step.code, step.value, { serviceIndex: body?.serviceIndex });
+        results.push({
+          code: step.code,
+          value: step.value,
+          ok: wr.ok,
+          via: wr.via,
+          ...(wr.error ? { error: wr.error } : {}),
+        });
+      }
+    } else {
+      const gammaArgs = body?.displayId
+        ? ["gamma-set", String(SAFE_PICTURE_DEFAULTS.brightness), "--display", body.displayId]
+        : ["gamma-set", String(SAFE_PICTURE_DEFAULTS.brightness)];
+      const gRes = await ddc.run(gammaArgs);
+      if (gRes.ok !== false) {
+        transport = "software-gamma";
       } else {
-        await ddc.run(["gamma-set", String(SAFE_PICTURE_DEFAULTS.brightness), "--display", disp.id]);
+        const durationMs = Date.now() - startedAt;
+        logger.error("ddc", "picture.reset", "Picture reset failed on DDC and software gamma", { durationMs });
+        set.status = 502;
+        return { ok: false as const, error: "picture_reset_failed", results, durationMs };
       }
     }
-  }
 
-  invalidateDdcCache();
-  const durationMs = Date.now() - startedAt;
-  logger.info("ddc", "picture.reset", `Reset picture settings to defaults (${transport})`, {
-    durationMs,
-    meta: { transport, stepsOk: results.filter((r) => r.ok).length },
+    if (body?.syncAllDisplays === true) {
+      const allDisplays = await readConnectedDisplays(ctx, { full: false, bypass: false, skipProbe: true });
+      for (const disp of allDisplays) {
+        if (disp.asleep || disp.mirrored) continue;
+        if (typeof body.serviceIndex === "number" && disp.serviceIndex === body.serviceIndex) continue;
+        if (body.displayId && disp.id === body.displayId) continue;
+        if (disp.ddcSupported && disp.serviceIndex !== null) {
+          await ddc.run(["set", "0x10", String(SAFE_PICTURE_DEFAULTS.brightness), "--service", String(disp.serviceIndex)]);
+        } else {
+          await ddc.run(["gamma-set", String(SAFE_PICTURE_DEFAULTS.brightness), "--display", disp.id]);
+        }
+      }
+    }
+
+    invalidateDdcCache();
+    invalidateStateProbeCaches(ctx.runtime);
+    const durationMs = Date.now() - startedAt;
+    logger.info("ddc", "picture.reset", `Reset picture settings to defaults (${transport})`, {
+      durationMs,
+      meta: { transport, stepsOk: results.filter((r) => r.ok).length },
+    });
+    emitEvent("state_changed", { reason: "picture_reset", transport });
+    return {
+      ok: true as const,
+      transport,
+      values: { ...SAFE_PICTURE_DEFAULTS },
+      results,
+      durationMs,
+    };
   });
-  emitEvent("state_changed", { reason: "picture_reset", transport });
-  return {
-    ok: true as const,
-    transport,
-    values: { ...SAFE_PICTURE_DEFAULTS },
-    results,
-    durationMs,
-  };
 }
 
 async function executeConfigReset(
@@ -121,8 +127,8 @@ async function executeConfigReset(
   }
 
   const scope = body?.scope === "all" ? "all" : "display";
-  const patch = buildDisplayConfigResetPatch(cur, targetProfile, { scope });
-  const next = store.patch(patch);
+  const next = store.update((latest) => buildDisplayConfigResetPatch(latest, targetProfile, { scope }));
+  invalidateStateProbeCaches(ctx.runtime);
 
   if (cur.split.layout !== next.split.layout) {
     await kvm.writeConfigs(next.split, next.modules.kvmProvider);

@@ -16,7 +16,7 @@ export function AuditSection({ audit, defaultOpen = false }: AuditSectionProps) 
       defaultOpen={defaultOpen}
       surfaceClass="bg-bay/75 hover:bg-keycap-hover"
     >
-      <div className="panedeck-scroll flex max-h-48 flex-col gap-1.5 overflow-y-auto rounded-[10px] border border-line bg-chassis py-3 pr-4 pl-3 font-mono text-[11px] tabular-nums">
+      <div className="panedeck-scroll flex max-h-48 flex-col gap-1.5 overflow-y-auto rounded-[10px] bg-chassis/70 py-3 pr-4 pl-3 font-mono text-[11px] tabular-nums">
         {audit.length === 0 ? (
           <div className="text-ink-3">{t("security.emptyAudit")}</div>
         ) : (

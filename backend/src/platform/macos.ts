@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { KvmProvider, SplitModeConfig, UsbHubBinding } from "../config";
+import { createPersistentHwClient } from "./hw-client";
 import {
   execPlatformQuiet,
   firstExistingPath,
@@ -13,6 +14,9 @@ import {
   type UsbDeviceInfo,
   type UsbHubInspection,
 } from "./types";
+
+const APPLE_INTERNAL_USB_RE =
+  /^Apple\s*(USB|T\d|Internal|Embedded|Bus|Root|Virtual|Mobile|Sensor|Keystore|Bluetooth|MagSafe)/i;
 
 const MAC_IGNORE_USB_NAMES = new Set([
   "Root",
@@ -49,7 +53,7 @@ export function parseMacIoregUsb(output: string): UsbDeviceInfo[] {
 
   const flush = () => {
     if (!current || !current.name) return;
-    if (current.name.startsWith("Apple")) return;
+    if (APPLE_INTERNAL_USB_RE.test(current.name)) return;
     if (current.vendorId && current.productId) {
       const vidPid = `${current.vendorId}:${current.productId}`;
       const existing = seen.get(`${vidPid}:${current.name}`);
@@ -104,160 +108,102 @@ export function parseMacIoregUsb(output: string): UsbDeviceInfo[] {
 }
 
 function defaultMacHwBin(exists: (p: string) => boolean): string | null {
+  const envBin = process.env.PANEDECK_HW_BIN?.trim();
   const nativeDir = join(import.meta.dir, "../../native");
-  return firstExistingPath([join(nativeDir, "panedeck-hw-bin")], exists);
+  return firstExistingPath(
+    [...(envBin ? [envBin] : []), join(nativeDir, "panedeck-hw-bin")],
+    exists
+  );
 }
 
-/** macOS PlatformAdapter supporting launchctl, IOUSB VID:PID inspection, CoreAudio, and caffeinate. */
-export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): PlatformAdapter {
-  const exec = opts?.exec ?? execPlatformQuiet;
-  const exists = opts?.exists ?? existsSync;
-  const resolveHwBin = () =>
-    opts?.hwBin !== undefined ? opts.hwBin : defaultMacHwBin(exists);
-
-  const inspectUsbDevices = async (): Promise<UsbDeviceInfo[]> => {
-    const res = await exec(["ioreg", "-p", "IOUSB", "-l", "-w", "0"], 3000);
-    if (!res.stdout) return [];
-    return parseMacIoregUsb(res.stdout);
-  };
-
-  const inspectUsbHub = async (binding?: UsbHubBinding): Promise<UsbHubInspection> => {
-    const res = await exec(["ioreg", "-p", "IOUSB", "-l", "-w", "0"], 3000);
-    if (!res.stdout) {
-      return {
-        hubAttachedToMac: false,
-        webcamDetected: false,
-        monitorLanDetected: false,
-        peripherals: [],
-      };
-    }
-
-    const lines = res.stdout.split("\n");
-    const devices = parseMacIoregUsb(res.stdout);
-    const webcamDetected = lines.some((l) => l.includes("UVC WebCam"));
-    const monitorLanDetected = lines.some(
-      (l) => l.includes("USB 10/100/1000 LAN") || l.includes("USB 10_100_1000 LAN")
+function detectMacKvmBinary(provider: KvmProvider, exists: (p: string) => boolean): string | null {
+  if (provider === "deskflow") {
+    return firstExistingPath(["/Applications/Deskflow.app/Contents/MacOS/deskflow-core"], exists);
+  }
+  if (provider === "input-leap") {
+    return firstExistingPath(
+      [
+        "/Applications/InputLeap.app/Contents/MacOS/input-leaps",
+        "/opt/homebrew/bin/input-leaps",
+        "/usr/local/bin/input-leaps",
+      ],
+      exists
     );
+  }
+  return null;
+}
 
-    const targetVidPid = binding?.vidPid?.trim().toLowerCase() ?? "";
-    const matchedDev = targetVidPid
-      ? devices.find((d) => d.vidPid.toLowerCase() === targetVidPid)
-      : undefined;
-
-    const hubAttachedToMac = targetVidPid
-      ? Boolean(matchedDev)
-      : webcamDetected ||
-        monitorLanDetected ||
-        lines.some((l) => l.includes("4-Port USB 3.0 Hub"));
-
-    const peripherals: string[] = [];
-    for (const line of lines) {
-      const m = line.match(/\+-o\s+([^@<]+)@[0-9a-fA-F]+/);
-      if (!m) continue;
-      const name = m[1]!.trim();
-      if (!name || name.startsWith("Apple") || MAC_IGNORE_USB_NAMES.has(name)) continue;
-      if (!peripherals.includes(name)) peripherals.push(name);
+function holdMacDisplayWake(seconds = 14): () => void {
+  const clamped = Math.max(2, Math.min(30, Math.round(seconds)));
+  let released = false;
+  let proc: ReturnType<typeof Bun.spawn> | null = null;
+  try {
+    proc = Bun.spawn(["/usr/bin/caffeinate", "-u", "-d", "-t", String(clamped)], {
+      stdout: "ignore",
+      stderr: "ignore",
+      stdin: "ignore",
+    });
+  } catch {
+    return () => {};
+  }
+  return () => {
+    if (released) return;
+    released = true;
+    try {
+      proc?.kill("SIGTERM");
+    } catch {
+      // already exited
     }
+    proc = null;
+  };
+}
 
+function parseMacUsbHubOutput(stdout: string, binding?: UsbHubBinding): UsbHubInspection {
+  if (!stdout) {
     return {
-      hubAttachedToMac,
-      webcamDetected,
-      monitorLanDetected,
-      peripherals,
-      ...(matchedDev ? { matchedVidPid: matchedDev.vidPid } : {}),
-      devices,
+      hubAttachedToMac: false,
+      webcamDetected: false,
+      monitorLanDetected: false,
+      peripherals: [],
     };
-  };
+  }
+  const lines = stdout.split("\n");
+  const devices = parseMacIoregUsb(stdout);
+  const webcamDetected = lines.some((l) => l.includes("UVC WebCam"));
+  const monitorLanDetected = lines.some(
+    (l) => l.includes("USB 10/100/1000 LAN") || l.includes("USB 10_100_1000 LAN")
+  );
+  const targetVidPid = binding?.vidPid?.trim().toLowerCase() ?? "";
+  const matchedDev = targetVidPid
+    ? devices.find((d) => d.vidPid.toLowerCase() === targetVidPid)
+    : undefined;
+  const hubAttachedToMac = targetVidPid
+    ? Boolean(matchedDev)
+    : webcamDetected || monitorLanDetected || lines.some((l) => l.includes("4-Port USB 3.0 Hub"));
 
-  const holdDisplayWake = (seconds = 14): (() => void) => {
-    const clamped = Math.max(2, Math.min(30, Math.round(seconds)));
-    let released = false;
-    let proc: ReturnType<typeof Bun.spawn> | null = null;
-    try {
-      proc = Bun.spawn(["/usr/bin/caffeinate", "-u", "-d", "-t", String(clamped)], {
-        stdout: "ignore",
-        stderr: "ignore",
-        stdin: "ignore",
-      });
-    } catch {
-      return () => {};
-    }
-    return () => {
-      if (released) return;
-      released = true;
-      try {
-        proc?.kill("SIGTERM");
-      } catch {
-        // already exited
-      }
-      proc = null;
-    };
+  const peripherals: string[] = [];
+  for (const line of lines) {
+    const m = line.match(/\+-o\s+([^@<]+)@[0-9a-fA-F]+/);
+    if (!m) continue;
+    const name = m[1]!.trim();
+    if (!name || APPLE_INTERNAL_USB_RE.test(name) || MAC_IGNORE_USB_NAMES.has(name)) continue;
+    if (!peripherals.includes(name)) peripherals.push(name);
+  }
+  return {
+    hubAttachedToMac,
+    webcamDetected,
+    monitorLanDetected,
+    peripherals,
+    ...(matchedDev ? { matchedVidPid: matchedDev.vidPid } : {}),
+    devices,
   };
+}
 
-  const inspectAudioDevices = async (): Promise<AudioDeviceInventory | null> => {
-    const bin = resolveHwBin();
-    if (!bin) return null;
-    const res = await exec([bin, "audio-devices"], 2000);
-    if (res.code !== 0 || !res.stdout) return null;
-    try {
-      const parsed = JSON.parse(res.stdout) as {
-        ok?: boolean;
-        defaultOutput?: string;
-        outputs?: string[];
-        inputs?: string[];
-      };
-      if (!parsed.ok || !Array.isArray(parsed.outputs) || !Array.isArray(parsed.inputs)) {
-        return null;
-      }
-      return {
-        defaultOutput: typeof parsed.defaultOutput === "string" ? parsed.defaultOutput : "",
-        outputs: parsed.outputs,
-        inputs: parsed.inputs,
-      };
-    } catch {
-      return null;
-    }
-  };
-
-  const setDefaultAudioOutput = async (
-    deviceName: string
-  ): Promise<{ ok: boolean; previous?: string; selected?: string; error?: string }> => {
-    const bin = resolveHwBin();
-    if (!bin) return { ok: false, error: "coreaudio_unavailable" };
-    const res = await exec([bin, "audio-set-output", deviceName], 2500);
-    if (!res.stdout) return { ok: false, error: res.stderr || "coreaudio_set_failed" };
-    try {
-      return JSON.parse(res.stdout) as {
-        ok: boolean;
-        previous?: string;
-        selected?: string;
-        error?: string;
-      };
-    } catch {
-      return { ok: false, error: "invalid_coreaudio_json" };
-    }
-  };
-
-  const detectKvmBinary = (provider: KvmProvider): string | null => {
-    if (provider === "deskflow") {
-      return firstExistingPath(
-        ["/Applications/Deskflow.app/Contents/MacOS/deskflow-core"],
-        exists
-      );
-    }
-    if (provider === "input-leap") {
-      return firstExistingPath(
-        [
-          "/Applications/InputLeap.app/Contents/MacOS/input-leaps",
-          "/opt/homebrew/bin/input-leaps",
-          "/usr/local/bin/input-leaps",
-        ],
-        exists
-      );
-    }
-    return null;
-  };
-
+function createMacKvmMethods(
+  exec: PlatformAdapterOptions["exec"],
+  exists: (p: string) => boolean
+) {
+  const run = exec ?? execPlatformQuiet;
   const uid = typeof process.getuid === "function" ? process.getuid() : 501;
 
   const getKvmServiceStatus = async (
@@ -268,8 +214,8 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
       return { installed: false, running: false, manager: "none" };
     }
     const cleanLabel = sanitizeTaskOrUnitName(label, "org.deskflow.server");
-    const installed = detectKvmBinary(provider) !== null;
-    const res = await exec(["launchctl", "print", `gui/${uid}/${cleanLabel}`], 2500);
+    const installed = detectMacKvmBinary(provider, exists) !== null;
+    const res = await run(["launchctl", "print", `gui/${uid}/${cleanLabel}`], 2500);
     const running = res.code === 0 && /state\s*=\s*running/i.test(res.stdout);
     return { installed, running, manager: "launchd" };
   };
@@ -279,20 +225,18 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
     provider: KvmProvider,
     _split?: SplitModeConfig
   ): Promise<{ ok: boolean; error?: string }> => {
-    if (provider === "hardware-usb" || provider === "none") {
-      return { ok: true };
-    }
+    if (provider === "hardware-usb" || provider === "none") return { ok: true };
     const cleanLabel = sanitizeTaskOrUnitName(label, "org.deskflow.server");
     const target = `gui/${uid}/${cleanLabel}`;
-    const check = await exec(["launchctl", "print", target], 2500);
+    const check = await run(["launchctl", "print", target], 2500);
     if (check.code !== 0) {
       const plistPath = join(homedir(), "Library", "LaunchAgents", `${cleanLabel}.plist`);
-      const boot = await exec(["launchctl", "bootstrap", `gui/${uid}`, plistPath], 3000);
+      const boot = await run(["launchctl", "bootstrap", `gui/${uid}`, plistPath], 3000);
       if (boot.code !== 0 && !/already|exists/i.test(boot.stderr)) {
         return { ok: false, error: boot.stderr || "launchctl_bootstrap_failed" };
       }
     }
-    const kick = await exec(["launchctl", "kickstart", "-k", target], 3000);
+    const kick = await run(["launchctl", "kickstart", "-k", target], 3000);
     return kick.code === 0
       ? { ok: true }
       : { ok: false, error: kick.stderr || "launchctl_kickstart_failed" };
@@ -302,29 +246,108 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
     label: string,
     provider: KvmProvider
   ): Promise<{ ok: boolean; error?: string }> => {
-    if (provider === "hardware-usb" || provider === "none") {
-      return { ok: true };
-    }
+    if (provider === "hardware-usb" || provider === "none") return { ok: true };
     const cleanLabel = sanitizeTaskOrUnitName(label, "org.deskflow.server");
     const target = `gui/${uid}/${cleanLabel}`;
-    const res = await exec(["launchctl", "kill", "SIGTERM", target], 2500);
+    const res = await run(["launchctl", "kill", "SIGTERM", target], 2500);
     if (res.code !== 0) {
-      await exec(["launchctl", "bootout", target], 2500);
+      const bootout = await run(["launchctl", "bootout", target], 2500);
+      if (
+        bootout.code !== 0 &&
+        !/Could not find service|No such process|not loaded|No such file/i.test(bootout.stderr)
+      ) {
+        return { ok: false, error: bootout.stderr || res.stderr || "launchctl_stop_failed" };
+      }
     }
     return { ok: true };
   };
+
+  return {
+    detectKvmBinary: (provider: KvmProvider) => detectMacKvmBinary(provider, exists),
+    getKvmServiceStatus,
+    startKvmService,
+    stopKvmService,
+  };
+}
+
+/** macOS PlatformAdapter supporting launchctl, IOUSB VID:PID inspection, CoreAudio, and caffeinate. */
+export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): PlatformAdapter {
+  const exec = opts?.exec ?? execPlatformQuiet;
+  const hasCustomExec = Boolean(opts?.exec);
+  const exists = opts?.exists ?? existsSync;
+  const resolveHwBin = () =>
+    opts?.hwBin !== undefined ? opts.hwBin : defaultMacHwBin(exists);
+  let audioClient: ReturnType<typeof createPersistentHwClient> | null = null;
+  let audioClientBin = "";
+
+  const callHwAudio = async (args: string[], timeoutMs: number): Promise<Record<string, unknown> | null> => {
+    const bin = resolveHwBin();
+    if (!bin) return null;
+    if (hasCustomExec) {
+      const res = await exec([bin, ...args], timeoutMs);
+      if (!res.stdout) return null;
+      try {
+        return JSON.parse(res.stdout) as Record<string, unknown>;
+      } catch {
+        // Malformed CoreAudio JSON from worker; report unavailable cleanly.
+        return null;
+      }
+    }
+    if (!audioClient || audioClientBin !== bin) {
+      audioClient?.close();
+      audioClient = createPersistentHwClient(bin);
+      audioClientBin = bin;
+    }
+    return audioClient.call(args);
+  };
+
+  const inspectUsbDevices = async (): Promise<UsbDeviceInfo[]> => {
+    const res = await exec(["ioreg", "-p", "IOUSB", "-l", "-w", "0"], 3000);
+    return res.stdout ? parseMacIoregUsb(res.stdout) : [];
+  };
+
+  const inspectUsbHub = async (binding?: UsbHubBinding): Promise<UsbHubInspection> => {
+    const res = await exec(["ioreg", "-p", "IOUSB", "-l", "-w", "0"], 3000);
+    return parseMacUsbHubOutput(res.stdout, binding);
+  };
+
+  const inspectAudioDevices = async (): Promise<AudioDeviceInventory | null> => {
+    const parsed = (await callHwAudio(["audio-devices"], 2000)) as {
+      ok?: boolean;
+      defaultOutput?: string;
+      outputs?: string[];
+      inputs?: string[];
+    } | null;
+    if (!parsed?.ok || !Array.isArray(parsed.outputs) || !Array.isArray(parsed.inputs)) {
+      return null;
+    }
+    return {
+      defaultOutput: typeof parsed.defaultOutput === "string" ? parsed.defaultOutput : "",
+      outputs: parsed.outputs,
+      inputs: parsed.inputs,
+    };
+  };
+
+  const setDefaultAudioOutput = async (
+    deviceName: string
+  ): Promise<{ ok: boolean; previous?: string; selected?: string; error?: string }> => {
+    const bin = resolveHwBin();
+    if (!bin) return { ok: false, error: "coreaudio_unavailable" };
+    const parsed = await callHwAudio(["audio-set-output", deviceName], 2500);
+    if (!parsed) return { ok: false, error: "coreaudio_set_failed" };
+    return parsed as { ok: boolean; previous?: string; selected?: string; error?: string };
+  };
+
+  const kvm = createMacKvmMethods(opts?.exec, exists);
 
   return {
     platform: "darwin",
     displayName: "macOS",
     inspectUsbDevices,
     inspectUsbHub,
-    holdDisplayWake,
+    holdDisplayWake: holdMacDisplayWake,
     inspectAudioDevices,
     setDefaultAudioOutput,
-    detectKvmBinary,
-    getKvmServiceStatus,
-    startKvmService,
-    stopKvmService,
+    ...kvm,
   };
 }

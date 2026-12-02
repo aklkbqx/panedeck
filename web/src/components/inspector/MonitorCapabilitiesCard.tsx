@@ -31,8 +31,8 @@ export function MonitorCapabilitiesCard({
   const { t } = useI18n();
 
   return (
-    <div className="flex flex-col divide-y divide-line/35 rounded-[14px] bg-well/85 px-4 py-1">
-      <div className="flex items-center justify-between gap-3 py-2.5">
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/55 px-3.5 py-2.5">
         <div className="min-w-0 font-mono">
           <div className="text-[13px] font-medium text-signal">
             {t("inspectorUi.luminanceTitle")}
@@ -52,7 +52,7 @@ export function MonitorCapabilitiesCard({
         </span>
       </div>
 
-      <div className="flex items-center justify-between gap-3 py-2.5">
+      <div className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/55 px-3.5 py-2.5">
         <div className="min-w-0 font-mono">
           <div className="text-[13px] font-medium text-signal">{t("inspectorUi.inputTitle")}</div>
           <div className="truncate text-[12px] text-ink-3">{configuredInputsSummary}</div>
@@ -66,7 +66,7 @@ export function MonitorCapabilitiesCard({
         </span>
       </div>
 
-      <div className="flex items-center justify-between gap-3 py-2.5">
+      <div className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/55 px-3.5 py-2.5">
         <div className="min-w-0 font-mono">
           <div className="text-[13px] font-medium text-lock">
             {t("inspectorUi.pbpModeTitle", { code: pbpVcpCode })}
@@ -87,7 +87,7 @@ export function MonitorCapabilitiesCard({
         </span>
       </div>
 
-      <div className="flex items-center justify-between gap-3 py-2.5">
+      <div className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/55 px-3.5 py-2.5">
         <div className="min-w-0 font-mono">
           <div className="text-[13px] font-medium text-ink">
             {t("inspectorUi.pbpSwapTitle", { code: pbpSwapCode })}

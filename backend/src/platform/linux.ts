@@ -105,8 +105,52 @@ export function parseWpctlSinks(stdout: string): WpctlSinkEntry[] {
   return sinks;
 }
 
-/** Parses PulseAudio `pactl info` + `pactl list short sinks` output. */
-export function parsePactlSinks(infoStdout: string, sinksStdout: string): AudioDeviceInventory | null {
+/** Parses `wpctl status` (PipeWire) Audio → Sources list cleanly. */
+export function parseWpctlSources(stdout: string): WpctlSinkEntry[] {
+  const sources: WpctlSinkEntry[] = [];
+  let inAudio = false;
+  let inSources = false;
+
+  for (const rawLine of stdout.split("\n")) {
+    const clean = rawLine.replace(/[│├└─]/g, " ");
+    const trimmed = clean.trim();
+    if (/^Audio\b/i.test(trimmed)) {
+      inAudio = true;
+      inSources = false;
+      continue;
+    }
+    if (inAudio && /^(Video|Settings)\b/i.test(trimmed)) {
+      break;
+    }
+    if (!inAudio) continue;
+    if (/^Sources:/i.test(trimmed)) {
+      inSources = true;
+      continue;
+    }
+    if (inSources && /^(Sinks:|Sink endpoints:|Source endpoints:|Streams:|Filters:)/i.test(trimmed)) {
+      inSources = false;
+      continue;
+    }
+    if (!inSources) continue;
+
+    const m = trimmed.match(/^(\*?)\s*(\d+)\.\s+(.+?)(?:\s+\[vol:[^\]]*\])?$/);
+    if (m) {
+      sources.push({
+        isDefault: m[1] === "*",
+        id: m[2]!,
+        name: m[3]!.trim(),
+      });
+    }
+  }
+  return sources;
+}
+
+/** Parses PulseAudio `pactl info` + `pactl list short sinks` (+ optional `sources`) output. */
+export function parsePactlSinks(
+  infoStdout: string,
+  sinksStdout: string,
+  sourcesStdout = ""
+): AudioDeviceInventory | null {
   const defaultMatch = infoStdout.match(/Default Sink:\s*(.+)/i);
   const defaultOutput = defaultMatch ? defaultMatch[1]!.trim() : "";
   const outputs: string[] = [];
@@ -116,11 +160,18 @@ export function parsePactlSinks(infoStdout: string, sinksStdout: string): AudioD
       outputs.push(cols[1].trim());
     }
   }
+  const inputs: string[] = [];
+  for (const line of sourcesStdout.split("\n")) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length >= 2 && cols[1] && !cols[1].endsWith(".monitor")) {
+      inputs.push(cols[1].trim());
+    }
+  }
   if (outputs.length === 0 && !defaultOutput) return null;
   return {
     defaultOutput: defaultOutput || outputs[0] || "",
     outputs,
-    inputs: [],
+    inputs,
   };
 }
 
@@ -191,22 +242,24 @@ export function createLinuxPlatformAdapter(opts?: PlatformAdapterOptions): Platf
     const wp = await exec(["wpctl", "status"], 2500);
     if (wp.code === 0 && wp.stdout) {
       const sinks = parseWpctlSinks(wp.stdout);
+      const sources = parseWpctlSources(wp.stdout);
       if (sinks.length > 0) {
         const def = sinks.find((s) => s.isDefault) ?? sinks[0]!;
         return {
           defaultOutput: def.name,
           outputs: sinks.map((s) => s.name),
-          inputs: [],
+          inputs: sources.map((s) => s.name),
         };
       }
     }
 
-    const [info, sinksRes] = await Promise.all([
+    const [info, sinksRes, sourcesRes] = await Promise.all([
       exec(["pactl", "info"], 2500),
       exec(["pactl", "list", "short", "sinks"], 2500),
+      exec(["pactl", "list", "short", "sources"], 2500),
     ]);
     if (sinksRes.code === 0 && sinksRes.stdout) {
-      return parsePactlSinks(info.stdout, sinksRes.stdout);
+      return parsePactlSinks(info.stdout, sinksRes.stdout, sourcesRes.code === 0 ? sourcesRes.stdout : "");
     }
     return null;
   };

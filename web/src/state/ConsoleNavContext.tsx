@@ -10,13 +10,69 @@ import {
   type SetStateAction,
 } from "react";
 
-export type ConsoleView = "console" | "bridges" | "inspector" | "logs" | "security" | "settings";
-export type MobileTab = "remote" | "picture" | "inspector" | "system";
+export type ConsoleView =
+  | "console"
+  | "remote"
+  | "bridges"
+  | "inspector"
+  | "logs"
+  | "security"
+  | "settings";
+export type MobileTab = "deck" | "picture" | "inspector" | "system";
 export type DesktopView = "console" | "inspector";
 export type SettingsTab = "workflow" | "modes" | "security" | "logs";
 export type ConsoleTheme = "dark" | "light";
 
 const SIDEBAR_STORAGE_KEY = "panedeck-sidebar-collapsed";
+
+const ALLOWED_VIEWS: ReadonlySet<ConsoleView> = new Set([
+  "console",
+  "remote",
+  "bridges",
+  "inspector",
+  "logs",
+  "security",
+  "settings",
+]);
+
+function readInitialViewFromUrl(): { view: ConsoleView; action: "touchpad" | null; dirty: boolean } {
+  if (typeof window === "undefined") return { view: "console", action: null, dirty: false };
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawView = params.get("view");
+    const rawAction = params.get("action");
+    const view: ConsoleView =
+      rawView && ALLOWED_VIEWS.has(rawView as ConsoleView) ? (rawView as ConsoleView) : "console";
+    const action = view === "remote" && rawAction === "touchpad" ? "touchpad" : null;
+    const expectedKeys =
+      (view !== "console" ? 1 : 0) + (action ? 1 : 0);
+    const actualKeys = Array.from(params.keys()).length;
+    const dirty = actualKeys !== expectedKeys || (rawView !== null && view === "console");
+    return { view, action, dirty };
+  } catch {
+    return { view: "console", action: null, dirty: false };
+  }
+}
+
+function replaceNavUrl(view: ConsoleView, action?: "touchpad" | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    const url = new URL(window.location.href);
+    const nextParams = new URLSearchParams();
+    if (view !== "console") nextParams.set("view", view);
+    if (view === "remote" && action === "touchpad") nextParams.set("action", "touchpad");
+    const demoParam = url.searchParams.get("demo");
+    if (demoParam === "1") nextParams.set("demo", "1");
+    const search = nextParams.toString();
+    const target = `${url.pathname}${search ? `?${search}` : ""}${url.hash}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (target !== current) {
+      window.history.replaceState(null, "", target);
+    }
+  } catch {
+    // ignore history errors in restricted frames
+  }
+}
 
 function readStoredSidebarCollapsed(): boolean {
   if (typeof window === "undefined") return false;
@@ -93,6 +149,8 @@ function useConsoleThemeState() {
 export interface ConsoleNavContextValue {
   activeView: ConsoleView;
   setActiveView: (view: ConsoleView) => void;
+  pendingRemoteAction: "touchpad" | null;
+  consumePendingRemoteAction: () => void;
   sidebarCollapsed: boolean;
   setSidebarCollapsed: Dispatch<SetStateAction<boolean>>;
   toggleSidebarCollapsed: () => void;
@@ -128,16 +186,28 @@ export function ConsoleNavProvider({ children }: { children: ReactNode }) {
   const isWideDesktop = useMediaMatches("(min-width: 1280px)", true);
   const { theme, setTheme, toggleTheme } = useConsoleThemeState();
 
-  const [activeView, setActiveViewState] = useState<ConsoleView>("console");
+  const [initialUrl] = useState(readInitialViewFromUrl);
+  const [activeView, setActiveViewState] = useState<ConsoleView>(initialUrl.view);
+  const [pendingRemoteAction, setPendingRemoteAction] = useState<"touchpad" | null>(
+    initialUrl.action
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readStoredSidebarCollapsed);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
 
   // Wave 1 legacy navigation state
-  const [tab, setTab] = useState<MobileTab>("remote");
-  const [desktopView, setDesktopViewState] = useState<DesktopView>("console");
+  const [tab, setTab] = useState<MobileTab>(initialUrl.view === "inspector" ? "inspector" : "deck");
+  const [desktopView, setDesktopViewState] = useState<DesktopView>(
+    initialUrl.view === "inspector" ? "inspector" : "console"
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("workflow");
+
+  useEffect(() => {
+    if (initialUrl.dirty) {
+      replaceNavUrl(initialUrl.view, initialUrl.action);
+    }
+  }, [initialUrl]);
 
   useEffect(() => {
     try {
@@ -147,15 +217,22 @@ export function ConsoleNavProvider({ children }: { children: ReactNode }) {
     }
   }, [sidebarCollapsed]);
 
+  const consumePendingRemoteAction = useCallback(() => {
+    setPendingRemoteAction(null);
+    replaceNavUrl("remote", null);
+  }, []);
+
   const setActiveView = useCallback((view: ConsoleView) => {
     setActiveViewState(view);
     setMobileDrawerOpen(false);
+    if (view !== "remote") setPendingRemoteAction(null);
+    replaceNavUrl(view, null);
     if (view === "inspector") {
       setDesktopViewState("inspector");
       setTab("inspector");
     } else if (view === "console") {
       setDesktopViewState("console");
-      setTab("remote");
+      setTab("deck");
     } else {
       setDesktopViewState("console");
     }
@@ -163,7 +240,9 @@ export function ConsoleNavProvider({ children }: { children: ReactNode }) {
 
   const setDesktopView = useCallback((view: DesktopView) => {
     setDesktopViewState(view);
-    setActiveViewState(view === "inspector" ? "inspector" : "console");
+    const mapped: ConsoleView = view === "inspector" ? "inspector" : "console";
+    setActiveViewState(mapped);
+    replaceNavUrl(mapped, null);
   }, []);
 
   const toggleSidebarCollapsed = useCallback(() => {
@@ -179,6 +258,8 @@ export function ConsoleNavProvider({ children }: { children: ReactNode }) {
     () => ({
       activeView,
       setActiveView,
+      pendingRemoteAction,
+      consumePendingRemoteAction,
       sidebarCollapsed,
       setSidebarCollapsed,
       toggleSidebarCollapsed,
@@ -205,6 +286,8 @@ export function ConsoleNavProvider({ children }: { children: ReactNode }) {
     [
       activeView,
       setActiveView,
+      pendingRemoteAction,
+      consumePendingRemoteAction,
       sidebarCollapsed,
       toggleSidebarCollapsed,
       mobileDrawerOpen,

@@ -2,14 +2,32 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub fn has_explicit_url(cli_url: Option<&str>) -> bool {
+    if cli_url.map(str::trim).is_some_and(|s| !s.is_empty()) {
+        return true;
+    }
+    for var in ["PANEDECK_LOCAL_URL", "PANEDECK_URL"] {
+        if env::var(var)
+            .ok()
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn resolve_base_url(cli_url: Option<&str>) -> String {
     if let Some(u) = cli_url.map(str::trim).filter(|s| !s.is_empty()) {
         return u.trim_end_matches('/').to_string();
     }
-    if let Ok(u) = env::var("PANEDECK_LOCAL_URL") {
-        let trimmed = u.trim();
-        if !trimmed.is_empty() {
-            return trimmed.trim_end_matches('/').to_string();
+    for var in ["PANEDECK_LOCAL_URL", "PANEDECK_URL"] {
+        if let Ok(u) = env::var(var) {
+            let trimmed = u.trim();
+            if !trimmed.is_empty() {
+                return trimmed.trim_end_matches('/').to_string();
+            }
         }
     }
     let port = env::var("PORT")
@@ -18,6 +36,41 @@ pub fn resolve_base_url(cli_url: Option<&str>) -> String {
         .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         .unwrap_or_else(|| "3190".to_string());
     format!("http://127.0.0.1:{port}")
+}
+
+pub fn candidate_auto_urls(primary_url: &str) -> Vec<String> {
+    let configured = read_configured_daemon_url();
+    candidate_auto_urls_with_configured(primary_url, configured.as_deref())
+}
+
+pub fn candidate_auto_urls_with_configured(
+    primary_url: &str,
+    configured_fallback: Option<&str>,
+) -> Vec<String> {
+    let mut out = vec![primary_url.trim_end_matches('/').to_string()];
+    let has_explicit_port = env::var("PORT")
+        .ok()
+        .map(|s| !s.trim().is_empty() && s.trim().bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(false);
+    if !has_explicit_port {
+        for fallback in ["http://127.0.0.1:3190", "http://127.0.0.1:3191"] {
+            if !out.iter().any(|u| u == fallback) {
+                out.push(fallback.to_string());
+            }
+        }
+    }
+    if let Some(cfg_url) = configured_fallback
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| {
+            let low = s.to_ascii_lowercase();
+            low.starts_with("https://") || low.starts_with("http://")
+        })
+    {
+        if !out.iter().any(|u| u.eq_ignore_ascii_case(cfg_url)) {
+            out.push(cfg_url.to_string());
+        }
+    }
+    out
 }
 
 pub fn resolve_home_dir() -> PathBuf {
@@ -38,6 +91,12 @@ pub fn resolve_home_dir() -> PathBuf {
 }
 
 pub fn resolve_config_dir() -> PathBuf {
+    if let Ok(override_dir) = env::var("PANEDECK_CONFIG_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         if let Ok(app_data) = env::var("APPDATA") {
@@ -73,9 +132,13 @@ pub fn resolve_config_path() -> PathBuf {
     resolve_config_dir().join("config.json")
 }
 
-/// Backend writes `web.token` to `$HOME/.config/panedeck/web.token`; check that first,
-/// then fall back to the OS config directory.
+/// Checks `resolve_config_dir()/web.token` first (honoring `PANEDECK_CONFIG_DIR` / `XDG_CONFIG_HOME`),
+/// then falls back to legacy `$HOME/.config/panedeck/web.token` if present.
 pub fn resolve_token_path() -> PathBuf {
+    let cfg_token = resolve_config_dir().join("web.token");
+    if cfg_token.exists() {
+        return cfg_token;
+    }
     let home_token = resolve_home_dir()
         .join(".config")
         .join("panedeck")
@@ -83,21 +146,19 @@ pub fn resolve_token_path() -> PathBuf {
     if home_token.exists() {
         return home_token;
     }
-    let cfg_token = resolve_config_dir().join("web.token");
-    if cfg_token.exists() {
-        return cfg_token;
-    }
-    home_token
+    cfg_token
 }
 
 pub fn load_token(cli_token: Option<&str>) -> Option<String> {
     if let Some(t) = cli_token.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(t.to_string());
     }
-    if let Ok(t) = env::var("PANEDECK_WEB_TOKEN") {
-        let trimmed = t.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+    for var in ["PANEDECK_WEB_TOKEN", "PANEDECK_TOKEN", "DISPLAY_CONTROL_TOKEN"] {
+        if let Ok(t) = env::var(var) {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
         }
     }
     let path = resolve_token_path();
@@ -105,6 +166,25 @@ pub fn load_token(cli_token: Option<&str>) -> Option<String> {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// Returns `Some("0644")` if a Unix token file is group/world-readable (`mode & 0o077 != 0`).
+pub fn token_file_permissions_warning(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::metadata(path).ok()?;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Some(format!("0{mode:o} (expected 0600)"));
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 pub fn read_configured_public_host() -> Option<String> {
@@ -116,7 +196,28 @@ pub fn read_configured_public_host() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn resolve_public_url(base_url: &str) -> String {
+/// Reads optional `daemonUrl` or `publicHost` from local `config.json` as an auto-discovery fallback
+/// after local `127.0.0.1:3190` / `:3191` probes.
+pub fn read_configured_daemon_url() -> Option<String> {
+    let raw = fs::read_to_string(resolve_config_path()).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    for key in ["daemonUrl", "publicHost"] {
+        if let Some(url) = val
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().trim_end_matches('/'))
+            .filter(|s| {
+                let low = s.to_ascii_lowercase();
+                low.starts_with("https://") || low.starts_with("http://")
+            })
+        {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+pub fn resolve_public_url_for(base_url: &str, explicit_url: bool) -> String {
     if let Ok(u) = env::var("PANEDECK_PUBLIC_URL") {
         let trimmed = u.trim().trim_end_matches('/');
         if !trimmed.is_empty() {
@@ -129,22 +230,43 @@ pub fn resolve_public_url(base_url: &str) -> String {
             return trimmed.to_string();
         }
     }
-    if let Some(host) = read_configured_public_host() {
-        return host;
+    if !explicit_url {
+        if let Some(host) = read_configured_public_host() {
+            return host;
+        }
     }
     base_url.trim_end_matches('/').to_string()
+}
+
+pub fn find_standalone_server_bin(dir: &Path) -> Option<PathBuf> {
+    let name = if cfg!(target_os = "windows") {
+        "panedeck-server.exe"
+    } else {
+        "panedeck-server"
+    };
+    let candidate = dir.join(name);
+    if candidate.is_file() {
+        return Some(candidate);
+    }
+    let nested = dir.join("libexec").join("panedeck").join(name);
+    if nested.is_file() {
+        return Some(nested);
+    }
+    None
 }
 
 pub fn is_valid_workspace_root(dir: &Path) -> bool {
     dir.join("backend").join("src").join("index.ts").exists()
         || (dir.join("profiles").is_dir() && dir.join("backend").is_dir())
+        || find_standalone_server_bin(dir).is_some()
+        || (dir.join("profiles").is_dir() && dir.join("config.default.json").is_file())
 }
 
 pub fn find_workspace_root() -> Option<PathBuf> {
     if let Ok(root) = env::var("PANEDECK_ROOT") {
         let p = PathBuf::from(root.trim());
         if p.is_dir() {
-            return Some(p);
+            return Some(fs::canonicalize(&p).unwrap_or(p));
         }
     }
     if let Ok(exe) = env::current_exe() {
@@ -157,7 +279,7 @@ pub fn find_workspace_root() -> Option<PathBuf> {
                 bin_dir.to_path_buf(),
             ] {
                 if is_valid_workspace_root(&candidate) {
-                    return Some(candidate);
+                    return Some(fs::canonicalize(&candidate).unwrap_or(candidate));
                 }
             }
         }
@@ -166,12 +288,44 @@ pub fn find_workspace_root() -> Option<PathBuf> {
         let mut cur: Option<&Path> = Some(cwd.as_path());
         while let Some(dir) = cur {
             if is_valid_workspace_root(dir) {
-                return Some(dir.to_path_buf());
+                let found = dir.to_path_buf();
+                return Some(fs::canonicalize(&found).unwrap_or(found));
             }
             cur = dir.parent();
         }
     }
     None
+}
+
+/// Resolves an absolute path to `bun` so launchd/systemd/schtasks services do not rely on a minimal PATH.
+pub fn find_bun_binary() -> String {
+    if let Ok(custom) = env::var("PANEDECK_BUN_BIN") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+            return trimmed.to_string();
+        }
+    }
+    let exe_name = if cfg!(target_os = "windows") { "bun.exe" } else { "bun" };
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            let cand = dir.join(exe_name);
+            if cand.is_file() {
+                return cand.display().to_string();
+            }
+        }
+    }
+    let home = resolve_home_dir();
+    let fallbacks = [
+        home.join(".bun").join("bin").join(exe_name),
+        PathBuf::from("/opt/homebrew/bin").join(exe_name),
+        PathBuf::from("/usr/local/bin").join(exe_name),
+    ];
+    for cand in fallbacks {
+        if cand.is_file() {
+            return cand.display().to_string();
+        }
+    }
+    exe_name.to_string()
 }
 
 #[cfg(test)]
@@ -184,10 +338,38 @@ mod tests {
             resolve_base_url(Some("http://127.0.0.1:4100/")),
             "http://127.0.0.1:4100"
         );
+        assert!(has_explicit_url(Some("http://127.0.0.1:4100")));
     }
 
     #[test]
     fn cli_token_takes_precedence() {
         assert_eq!(load_token(Some("  abc123  ")).as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn candidate_urls_include_dev_and_configured_public_host_fallback() {
+        let urls = candidate_auto_urls_with_configured(
+            "http://127.0.0.1:3190/",
+            Some("https://rig.example.com/"),
+        );
+        assert_eq!(urls[0], "http://127.0.0.1:3190");
+        if env::var("PORT").is_err() {
+            assert!(urls.contains(&"http://127.0.0.1:3191".to_string()));
+        }
+        assert!(urls.contains(&"https://rig.example.com".to_string()));
+
+        // Invalid schemes must not be added
+        let bad = candidate_auto_urls_with_configured("http://127.0.0.1:3190", Some("ftp://bad"));
+        assert!(!bad.iter().any(|u| u.starts_with("ftp://")));
+    }
+
+    #[test]
+    fn explicit_url_is_not_overridden_by_local_public_host() {
+        if env::var("PANEDECK_PUBLIC_URL").is_err() && env::var("PANEDECK_PUBLIC_ORIGIN").is_err() {
+            assert_eq!(
+                resolve_public_url_for("http://192.168.1.99:3190/", true),
+                "http://192.168.1.99:3190"
+            );
+        }
     }
 }

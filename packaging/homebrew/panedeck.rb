@@ -5,11 +5,19 @@ class Panedeck < Formula
   license "MIT"
 
   on_macos do
-    url "https://github.com/aklkbqx/panedeck/releases/download/v#{version}/panedeck-v#{version}-darwin-arm64.tar.gz"
+    if Hardware::CPU.arm?
+      url "https://github.com/aklkbqx/panedeck/releases/download/v#{version}/panedeck-v#{version}-darwin-arm64.tar.gz"
+    else
+      url "https://github.com/aklkbqx/panedeck/releases/download/v#{version}/panedeck-v#{version}-darwin-x86_64.tar.gz"
+    end
   end
 
   on_linux do
-    url "https://github.com/aklkbqx/panedeck/releases/download/v#{version}/panedeck-v#{version}-linux-x86_64.tar.gz"
+    if Hardware::CPU.arm?
+      url "https://github.com/aklkbqx/panedeck/releases/download/v#{version}/panedeck-v#{version}-linux-aarch64.tar.gz"
+    else
+      url "https://github.com/aklkbqx/panedeck/releases/download/v#{version}/panedeck-v#{version}-linux-x86_64.tar.gz"
+    end
   end
 
   def install

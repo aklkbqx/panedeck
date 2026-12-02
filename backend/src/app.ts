@@ -5,9 +5,9 @@ import { join, resolve, sep } from "node:path";
 import { MAX_AUTH_BODY_BYTES } from "./auth";
 import { APP_VERSION } from "./config";
 import {
-  CSP_POLICY,
   LINK_PREVIEW_CRAWLERS,
   PUBLIC_API_PATHS,
+  buildBaseSecurityHeaders,
   contentTypeFor,
   createAppContext,
   normalizeHostname,
@@ -25,6 +25,8 @@ import {
 import { createAuthRoutes } from "./server/routes/auth";
 import { createBridgeRoutes } from "./server/routes/bridges";
 import { createControlRoutes } from "./server/routes/control";
+import { createHostRoutes } from "./server/routes/hosts";
+import { createRemoteRoutes } from "./server/routes/remote";
 import { createResetRoutes } from "./server/routes/reset";
 import { createSystemRoutes } from "./server/routes/system";
 import { createTelemetryRoutes } from "./server/routes/telemetry";
@@ -144,20 +146,6 @@ async function parseBoundedApiBody(request: Request, contentType: string): Promi
   return text;
 }
 
-function buildBaseSecurityHeaders(secure: boolean): Record<string, string> {
-  return {
-    "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet",
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
-    "Cross-Origin-Opener-Policy": "same-origin",
-    "Cross-Origin-Resource-Policy": "same-origin",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-    "Content-Security-Policy": CSP_POLICY,
-    ...(secure ? { "Strict-Transport-Security": "max-age=31536000; includeSubDomains" } : {}),
-  };
-}
-
 function applySecurityHeaders(
   headers: Record<string, string | number | string[] | undefined>,
   secure: boolean
@@ -180,9 +168,9 @@ function guardApiRequest(
   set.headers["Cache-Control"] = "no-store";
 
   const isMutating = !["GET", "HEAD", "OPTIONS"].includes(request.method);
-  const isWsPath = pathname === "/api/ws";
+  const isWsPath = pathname === "/api/ws" || pathname === "/api/remote/signal";
 
-  if (isWsPath && reqUrl.searchParams.has("token")) {
+  if (isWsPath && (reqUrl.searchParams.has("token") || reqUrl.searchParams.has("ticket"))) {
     set.status = 410;
     return { ok: false, error: "query_token_removed" };
   }
@@ -361,12 +349,16 @@ export function createApp(deps: AppDeps = {}) {
     isBusy: () => ctx.runtime.activeSyncState.active,
   });
   ctx.setStateChangedHook(() => stateBroadcaster.schedulePush(200));
-  const shutdownRealtime = () => {
+  const shutdownRealtime = async () => {
     stateBroadcaster.stop();
     ctx.realtimeHub.closeAll();
+    ctx.powerManager.shutdown();
+    ctx.auth.close();
+    await Promise.resolve(ctx.remoteController.close());
   };
   deps.onAppReady?.({
     emitStateChanged: (reason) => ctx.emitEvent("state_changed", { reason }),
+    emitEvent: (eventType, payload) => ctx.emitEvent(eventType, payload),
     shutdownRealtime,
   });
   const { auth, isAllowedOrigin, isDraining, isHostAllowed, resolvePeerIp } = ctx;
@@ -438,6 +430,8 @@ export function createApp(deps: AppDeps = {}) {
     .use(createResetRoutes(ctx))
     .use(createTelemetryRoutes(ctx))
     .use(createBridgeRoutes(ctx))
+    .use(createHostRoutes(ctx))
+    .use(createRemoteRoutes(ctx))
     .use(createControlRoutes(ctx))
     .get("/*", ({ request, set, server }) => handleStaticFallback(ctx, request, server, set));
 }

@@ -1,231 +1,54 @@
-import { normalizeAllowedPeerUrl, redactConfig, type MonitorConfig, type PeerRelayConfig } from "../config";
+import { redactConfig, type MonitorConfig } from "../config";
 import {
-  callPeerRelayAction,
   computePbpDetected,
   getNetworkUrls,
-  inspectConnectedDisplays,
   type ConnectedDisplay,
   type DdcStatusResponse,
   type DisplaySummary,
   type PeerHealth,
-  type PeerRelayActionResult,
   type UsbHubStatus,
   type VcpValueEntry,
 } from "../ddc";
 import { matchMonitorProfile } from "../profiles";
 import { hostLabel, isPbpVcpActive, type ActiveMode, type AppContext } from "./context";
+import {
+  BRIDGE_CACHE_TTL_MS,
+  DISPLAYS_CACHE_TTL_MS,
+  FAILED_DDC_CACHE_TTL_MS,
+  FAST_DDC_CACHE_TTL_MS,
+  PEER_HEALTH_CACHE_TTL_MS,
+  PEER_HEALTH_TIMEOUT_MS,
+  PROBE_CACHE_TTL_MS,
+  SLOW_STATE_WARN_MS,
+  getProbeCache,
+  invalidateBridgeProbeCaches,
+  invalidateStateProbeCaches,
+  readCachedAudio,
+  readCachedDisplay,
+  readCachedKvm,
+  readCachedPeerHealth,
+  readCachedPrimaryHealth,
+  readCachedUsb,
+  readConnectedDisplays,
+  readFastDdcStatus,
+  syncExternalInvalidations,
+  type SnapshotProbeCache,
+} from "./state-probe-cache";
 
-/** Tiered cache TTLs tuned to exceed the 2,500ms StateBroadcaster cadence while honoring invalidations. */
-export const FAST_DDC_CACHE_TTL_MS = 2_800;
-export const PEER_HEALTH_CACHE_TTL_MS = 5_000;
-export const PEER_HEALTH_TIMEOUT_MS = 600;
-export const PROBE_CACHE_TTL_MS = 2_000;
-export const DISPLAYS_CACHE_TTL_MS = 15_000;
-export const SLOW_STATE_WARN_MS = 800;
+export {
+  BRIDGE_CACHE_TTL_MS,
+  DISPLAYS_CACHE_TTL_MS,
+  FAILED_DDC_CACHE_TTL_MS,
+  FAST_DDC_CACHE_TTL_MS,
+  PEER_HEALTH_CACHE_TTL_MS,
+  PEER_HEALTH_TIMEOUT_MS,
+  PROBE_CACHE_TTL_MS,
+  SLOW_STATE_WARN_MS,
+  invalidateBridgeProbeCaches,
+  invalidateStateProbeCaches,
+};
 
 const BASE_PEER_VCP_CODES = ["0x60", "0x10", "0x12", "0x62", "0x14", "0xDC", "0x8D"];
-
-interface SnapshotProbeCache {
-  lastDisplaysRef: AppContext["runtime"]["cachedDisplays"];
-  lastFastDdcRef: AppContext["runtime"]["cachedFastDdc"];
-  lastTransitionGen: number;
-  usb: { key: string; value: UsbHubStatus; at: number } | null;
-  display: { value: DisplaySummary; at: number } | null;
-  peerHealth: { key: string; value: PeerHealth; at: number } | null;
-  primaryHealth: { value: PeerHealth; at: number } | null;
-  inflightUsb: { key: string; promise: Promise<UsbHubStatus> } | null;
-  inflightDisplay: Promise<DisplaySummary> | null;
-  inflightPeerHealth: { key: string; promise: Promise<PeerHealth> } | null;
-  inflightPrimaryHealth: Promise<PeerHealth> | null;
-}
-
-const probeCaches = new WeakMap<AppContext["runtime"], SnapshotProbeCache>();
-
-function getProbeCache(runtime: AppContext["runtime"]): SnapshotProbeCache {
-  let cache = probeCaches.get(runtime);
-  if (!cache) {
-    cache = {
-      lastDisplaysRef: null, lastFastDdcRef: null, lastTransitionGen: runtime.transitionGen,
-      usb: null, display: null, peerHealth: null, primaryHealth: null,
-      inflightUsb: null, inflightDisplay: null, inflightPeerHealth: null, inflightPrimaryHealth: null,
-    };
-    probeCaches.set(runtime, cache);
-  }
-  return cache;
-}
-
-/** Explicitly invalidates short-lived USB, display, and peer-health snapshot caches. */
-export function invalidateStateProbeCaches(runtime: AppContext["runtime"]): void {
-  const cache = probeCaches.get(runtime);
-  if (!cache) return;
-  cache.usb = null;
-  cache.display = null;
-  cache.peerHealth = null;
-  cache.primaryHealth = null;
-  cache.lastDisplaysRef = null;
-  cache.lastFastDdcRef = null;
-  cache.lastTransitionGen = runtime.transitionGen;
-}
-
-function syncExternalInvalidations(ctx: AppContext, cache: SnapshotProbeCache): void {
-  const { runtime } = ctx;
-  const ddcInvalidated =
-    (cache.lastDisplaysRef !== null && runtime.cachedDisplays === null) ||
-    (cache.lastFastDdcRef !== null && runtime.cachedFastDdc === null);
-  if (ddcInvalidated || cache.lastTransitionGen !== runtime.transitionGen) {
-    cache.usb = null;
-    cache.display = null;
-    if (ddcInvalidated) cache.peerHealth = null;
-    cache.lastDisplaysRef = null;
-    cache.lastFastDdcRef = null;
-    cache.lastTransitionGen = runtime.transitionGen;
-  }
-}
-
-async function probePeerHealthFast(relay: PeerRelayConfig, fetchImpl: typeof fetch): Promise<PeerHealth> {
-  const origin = normalizeAllowedPeerUrl(relay.windowsUrl);
-  if (!relay.enabled || !origin) return { configured: false, reachable: false };
-
-  const startedAt = Date.now();
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), PEER_HEALTH_TIMEOUT_MS);
-  });
-  const actionPromise: Promise<PeerRelayActionResult> = callPeerRelayAction(relay, "/health", {
-    method: "GET", timeoutMs: PEER_HEALTH_TIMEOUT_MS, fetchImpl,
-  }).catch((): PeerRelayActionResult => ({
-    ok: false, status: 0, durationMs: Date.now() - startedAt, error: "peer_unreachable",
-  }));
-
-  let res: Awaited<typeof actionPromise> | null;
-  try {
-    res = await Promise.race([actionPromise, timeoutPromise]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  if (!res) {
-    void actionPromise.catch(() => undefined);
-    return { configured: true, reachable: false, url: origin, latencyMs: Date.now() - startedAt, error: "peer_health_timeout" };
-  }
-  if (!res.ok) {
-    return { configured: true, reachable: false, url: origin, latencyMs: res.durationMs, error: res.error ?? "unreachable" };
-  }
-  const caps = Array.isArray(res.data?.capabilities)
-    ? res.data.capabilities.filter((c): c is string => typeof c === "string")
-    : undefined;
-  return {
-    configured: true, reachable: true, url: origin,
-    version: typeof res.data?.version === "string" ? res.data.version : undefined,
-    capabilities: caps, latencyMs: res.durationMs,
-  };
-}
-
-async function readCachedUsb(ctx: AppContext, config: MonitorConfig, cache: SnapshotProbeCache, bypass: boolean) {
-  const key = config.usbHubBinding.vidPid ?? "";
-  if (!bypass && cache.usb?.key === key && Date.now() - cache.usb.at < PROBE_CACHE_TTL_MS) return cache.usb.value;
-  if (!bypass && cache.inflightUsb?.key === key) return cache.inflightUsb.promise;
-  const promise = ctx.checkUsb();
-  cache.inflightUsb = { key, promise };
-  try {
-    const value = await promise;
-    cache.usb = { key, value, at: Date.now() };
-    return value;
-  } finally {
-    if (cache.inflightUsb?.promise === promise) cache.inflightUsb = null;
-  }
-}
-
-async function readCachedDisplay(ctx: AppContext, cache: SnapshotProbeCache, bypass: boolean) {
-  if (!bypass && cache.display && Date.now() - cache.display.at < PROBE_CACHE_TTL_MS) return cache.display.value;
-  if (!bypass && cache.inflightDisplay) return cache.inflightDisplay;
-  const promise = ctx.checkDisplay();
-  cache.inflightDisplay = promise;
-  try {
-    const value = await promise;
-    cache.display = { value, at: Date.now() };
-    return value;
-  } finally {
-    if (cache.inflightDisplay === promise) cache.inflightDisplay = null;
-  }
-}
-
-async function readCachedPeerHealth(ctx: AppContext, config: MonitorConfig, cache: SnapshotProbeCache, bypass: boolean) {
-  const relay = config.peerRelay;
-  const origin = normalizeAllowedPeerUrl(relay.windowsUrl);
-  if (!relay.enabled || !origin) return { configured: false, reachable: false };
-  const key = `${relay.enabled}|${origin}|${relay.token ?? ""}`;
-  if (!bypass && cache.peerHealth?.key === key && Date.now() - cache.peerHealth.at < PEER_HEALTH_CACHE_TTL_MS) {
-    return cache.peerHealth.value;
-  }
-  if (!bypass && cache.inflightPeerHealth?.key === key) return cache.inflightPeerHealth.promise;
-  const promise = probePeerHealthFast(relay, ctx.fetchImpl);
-  cache.inflightPeerHealth = { key, promise };
-  try {
-    const value = await promise;
-    cache.peerHealth = { key, value, at: Date.now() };
-    return value;
-  } finally {
-    if (cache.inflightPeerHealth?.promise === promise) cache.inflightPeerHealth = null;
-  }
-}
-
-async function readCachedPrimaryHealth(ctx: AppContext, cache: SnapshotProbeCache, bypass: boolean): Promise<PeerHealth> {
-  if (ctx.runtimeMode !== "hub") return { configured: false, reachable: false };
-  if (!bypass && cache.primaryHealth && Date.now() - cache.primaryHealth.at < PEER_HEALTH_CACHE_TTL_MS) {
-    return cache.primaryHealth.value;
-  }
-  if (!bypass && cache.inflightPrimaryHealth) return cache.inflightPrimaryHealth;
-  const promise = ctx.checkPrimaryHealth();
-  cache.inflightPrimaryHealth = promise;
-  try {
-    const value = await promise;
-    cache.primaryHealth = { value, at: Date.now() };
-    return value;
-  } finally {
-    if (cache.inflightPrimaryHealth === promise) cache.inflightPrimaryHealth = null;
-  }
-}
-
-async function readFastDdcStatus(
-  ctx: AppContext,
-  opts: { ddcArgs: string[]; stateKey: string; full: boolean; bypass: boolean; localSilentNow: boolean; localQuietNow: boolean }
-): Promise<Record<string, unknown>> {
-  if (opts.localQuietNow) {
-    return { ok: false, responsive: false, skippedLocal: true, quietWindow: true };
-  }
-  if (!opts.bypass && opts.localSilentNow) return { ok: false, responsive: false, skippedLocal: true };
-  if (
-    !opts.bypass &&
-    ctx.runtime.cachedFastDdc?.key === opts.stateKey &&
-    Date.now() - ctx.runtime.cachedFastDdc.at < FAST_DDC_CACHE_TTL_MS
-  ) {
-    return ctx.runtime.cachedFastDdc.value;
-  }
-  const res = await ctx.ddc.run(opts.ddcArgs);
-  if (!opts.full && res.ok !== false) ctx.runtime.cachedFastDdc = { key: opts.stateKey, value: res, at: Date.now() };
-  return res;
-}
-
-async function readConnectedDisplays(
-  ctx: AppContext,
-  opts: { full: boolean; bypass: boolean; skipProbe: boolean }
-): Promise<ConnectedDisplay[]> {
-  const dispKey = opts.skipProbe ? "noprobeddc" : "probe";
-  if (
-    !opts.bypass &&
-    ctx.runtime.cachedDisplays?.key === dispKey &&
-    Date.now() - ctx.runtime.cachedDisplays.at < DISPLAYS_CACHE_TTL_MS
-  ) {
-    return ctx.runtime.cachedDisplays.value;
-  }
-  const list = ctx.deps.displaysInspector
-    ? await ctx.deps.displaysInspector()
-    : ctx.deps.displayInspector
-      ? await ctx.checkDisplays()
-      : await inspectConnectedDisplays(ctx.ddc, { skipDdcProbe: opts.skipProbe });
-  if (!opts.full) ctx.runtime.cachedDisplays = { key: dispKey, value: list, at: Date.now() };
-  return list;
-}
 
 function applySelectedDisplay(
   display: DisplaySummary,
@@ -234,22 +57,17 @@ function applySelectedDisplay(
   hasDisplayInspector: boolean
 ): DisplaySummary {
   const edidMissing = Boolean(display.edidMissing || selectedDisp?.edidMissing);
-  if (edidMissing) {
-    return {
-      ...display,
-      edidMissing: true,
-      physicalCount: 0,
-    };
-  }
+  if (edidMissing) return { ...display, edidMissing: true, physicalCount: 0 };
   if (!selectedDisp || (requestedSvc === null && hasDisplayInspector)) return display;
   const selW = selectedDisp.pixelWidth ?? display.pixelWidth;
   const selH = selectedDisp.pixelHeight ?? display.pixelHeight;
   return {
     ...display,
     name: selectedDisp.name,
-    resolution: selectedDisp.pixelWidth && selectedDisp.pixelHeight
-      ? `${selectedDisp.pixelWidth} × ${selectedDisp.pixelHeight}`
-      : display.resolution,
+    resolution:
+      selectedDisp.pixelWidth && selectedDisp.pixelHeight
+        ? `${selectedDisp.pixelWidth} × ${selectedDisp.pixelHeight}`
+        : display.resolution,
     refreshHz: selectedDisp.refreshHz ?? display.refreshHz,
     asleep: selectedDisp.asleep,
     edidMissing: false,
@@ -272,21 +90,23 @@ function peerCodesFor(pbpKey: string | undefined): string[] {
 async function resolveDdcWithPeerFallback(
   ctx: AppContext,
   opts: {
-    config: MonitorConfig; ddcArgs: string[]; status: DdcStatusResponse; skippedLocal: boolean; localQuietNow: boolean;
+    config: MonitorConfig; cache: SnapshotProbeCache; ddcArgs: string[]; status: DdcStatusResponse; skippedLocal: boolean; localQuietNow: boolean;
     peerHealth: PeerHealth; requestedSvc: number | null; full: boolean; forceFreshDdc: boolean;
     stateKey: string; pbpKey: string | undefined; speculativePeerValues: Record<string, VcpValueEntry> | null;
   }
 ): Promise<{ status: DdcStatusResponse; extraDdcMs: number }> {
-  let { status } = opts;
+  let status: DdcStatusResponse = { ...opts.status };
   let attemptedLocal = !opts.skippedLocal;
   let extraDdcMs = 0;
+  const startEpoch = opts.cache.epoch;
+  const startGen = ctx.runtime.transitionGen;
 
   if (!opts.localQuietNow && (!opts.peerHealth.reachable || !ctx.isLocalDdcSilentFast(opts.config))) {
     if (!opts.peerHealth.reachable) ctx.markLocalDdcAlive();
     if (opts.skippedLocal) {
       attemptedLocal = true;
       const t0 = Date.now();
-      status = (await ctx.ddc.run(opts.ddcArgs)) as unknown as DdcStatusResponse;
+      status = { ...((await ctx.ddc.run(opts.ddcArgs)) as unknown as DdcStatusResponse) };
       extraDdcMs += Date.now() - t0;
     }
   }
@@ -310,7 +130,7 @@ async function resolveDdcWithPeerFallback(
         ? ctx.runtime.cachedFastDdc.value
         : null;
     if (peerCached) {
-      Object.assign(status, peerCached);
+      status = { ...status, ...(peerCached as unknown as Partial<DdcStatusResponse>) };
       delete status.error;
       return { status, extraDdcMs };
     }
@@ -330,7 +150,7 @@ async function resolveDdcWithPeerFallback(
       status.via = "windows-relay";
       status.values = values;
       delete status.error;
-      if (!opts.full) {
+      if (!opts.full && opts.cache.epoch === startEpoch && ctx.runtime.transitionGen === startGen) {
         ctx.runtime.cachedFastDdc = {
           key: `peer:${opts.stateKey}`,
           value: { ok: true, responsive: true, via: "windows-relay", values },
@@ -347,7 +167,7 @@ async function resolveDdcWithPeerFallback(
     if (!attemptedLocal && !opts.localQuietNow) {
       ctx.markLocalDdcAlive();
       const t0 = Date.now();
-      status = (await ctx.ddc.run(opts.ddcArgs)) as unknown as DdcStatusResponse;
+      status = { ...((await ctx.ddc.run(opts.ddcArgs)) as unknown as DdcStatusResponse) };
       extraDdcMs += Date.now() - t0;
       if (status.ok) {
         status.via = "local";
@@ -402,11 +222,11 @@ function resolveActiveMode(
   return null;
 }
 
-function annotateRelayDisplaySupport(
+export function annotateRelayDisplaySupport(
   displays: ConnectedDisplay[],
   selectedDisp: ConnectedDisplay | null,
   requestedSvc: number | null,
-  status: DdcStatusResponse
+  status: Pick<DdcStatusResponse, "ok" | "via">
 ): ConnectedDisplay[] {
   const isPrimaryQuery = requestedSvc === null || requestedSvc === 0;
   if (!status.ok || status.via !== "windows-relay" || !isPrimaryQuery) return displays;
@@ -422,12 +242,135 @@ function annotateRelayDisplaySupport(
   );
 }
 
+function deriveDisplaySummaryFromConnected(
+  displays: ConnectedDisplay[],
+  selectedDisp: ConnectedDisplay | null
+): DisplaySummary | null {
+  if (displays.length === 0) return null;
+  const external = displays.filter((d) => !d.builtin);
+  const pool = external.length > 0 ? external : displays;
+  const primary = selectedDisp ?? pool.find((d) => d.isMain) ?? pool[0];
+  if (!primary) return null;
+  if (primary.edidMissing) {
+    return {
+      name: primary.name || "External Display",
+      resolution:
+        primary.pixelWidth && primary.pixelHeight
+          ? `${primary.pixelWidth} × ${primary.pixelHeight}`
+          : "No EDID",
+      refreshHz: primary.refreshHz,
+      asleep: Boolean(primary.asleep),
+      pixelWidth: primary.pixelWidth,
+      pixelHeight: primary.pixelHeight,
+      physicalCount: 0,
+      edidMissing: true,
+      mirrored: false,
+      ghostExtendedRisk: false,
+      pbpDetected: false,
+      edidPnp: primary.edidPnp,
+      edidProductCode: primary.modelHex,
+      aspectRatio: primary.aspectRatio || "16:9",
+    };
+  }
+  const sameModelPanels = pool.filter((d) => {
+    if (d.edidMissing) return false;
+    if (d.vendorHex && primary.vendorHex && d.modelHex && primary.modelHex) {
+      return d.vendorHex === primary.vendorHex && d.modelHex === primary.modelHex;
+    }
+    return d.name === primary.name;
+  });
+  const physicalCount = sameModelPanels.length || (primary.asleep ? 0 : 1);
+  const mirrored = sameModelPanels.some((d) => d.mirrored) || primary.mirrored;
+  const ghostExtendedRisk = !primary.asleep && sameModelPanels.length >= 2 && !mirrored;
+  return {
+    name: primary.name,
+    resolution:
+      primary.pixelWidth && primary.pixelHeight
+        ? `${primary.pixelWidth} × ${primary.pixelHeight}`
+        : "External",
+    refreshHz: primary.refreshHz,
+    asleep: primary.asleep,
+    pixelWidth: primary.pixelWidth,
+    pixelHeight: primary.pixelHeight,
+    physicalCount,
+    edidMissing: false,
+    mirrored,
+    ghostExtendedRisk,
+    pbpDetected: computePbpDetected({
+      asleep: primary.asleep,
+      pixelWidth: primary.pixelWidth,
+      pixelHeight: primary.pixelHeight,
+    }),
+    edidPnp: primary.edidPnp,
+    edidProductCode: primary.modelHex,
+    aspectRatio: primary.aspectRatio || "16:9",
+  };
+}
+
 function selectTargetDisplay(displays: ConnectedDisplay[], requestedSvc: number | null): ConnectedDisplay | null {
   return (
     (requestedSvc !== null
       ? displays.find((d) => d.serviceIndex === requestedSvc || d.index === requestedSvc)
       : displays.find((d) => d.isMain && !d.builtin) ?? displays.find((d) => !d.builtin) ?? displays[0]) ?? null
   );
+}
+
+function buildKnownRelaysMap(peerHealth: PeerHealth, primaryHealth: PeerHealth) {
+  const known = new Map<string, { reachable: boolean; latencyMs?: number; capabilities?: string[] }>();
+  if (peerHealth.configured && peerHealth.url) {
+    known.set(peerHealth.url, { reachable: peerHealth.reachable, latencyMs: peerHealth.latencyMs, capabilities: peerHealth.capabilities });
+  }
+  if (primaryHealth.configured && primaryHealth.url) {
+    known.set(primaryHealth.url, { reachable: primaryHealth.reachable, latencyMs: primaryHealth.latencyMs, capabilities: primaryHealth.capabilities });
+  }
+  return known;
+}
+
+async function timed<T>(fn: () => Promise<T>) {
+  const t0 = Date.now();
+  return { value: await fn(), ms: Date.now() - t0 };
+}
+
+function startParallelSnapshotProbes(
+  ctx: AppContext,
+  opts: {
+    config: MonitorConfig; cache: SnapshotProbeCache; ddcArgs: string[]; stateKey: string;
+    full: boolean; bypass: boolean; localSilentNow: boolean; localQuietNow: boolean;
+    shouldSpeculatePeer: boolean; pbpKey: string | undefined;
+  }
+) {
+  const peerP = timed(() => readCachedPeerHealth(ctx, opts.config, opts.cache, opts.bypass));
+  const primaryP = timed(() => readCachedPrimaryHealth(ctx, opts.cache, opts.bypass));
+  const hostsStatusP = Promise.all([peerP, primaryP]).then(([peerRes, primaryRes]) =>
+    timed(() =>
+      ctx.powerManager.getAllHostStatuses({
+        bypassCache: opts.bypass,
+        knownRelays: buildKnownRelaysMap(peerRes.value, primaryRes.value),
+      })
+    )
+  );
+  const coreProbes = Promise.all([
+    timed(() => readFastDdcStatus(ctx, opts)),
+    timed(() => readCachedUsb(ctx, opts.config, opts.cache, opts.bypass)),
+    ctx.deps.displayInspector
+      ? timed(() => readCachedDisplay(ctx, opts.cache, opts.bypass))
+      : Promise.resolve({ value: null as DisplaySummary | null, ms: 0 }),
+    timed(() =>
+      readConnectedDisplays(ctx, {
+        full: opts.full,
+        bypass: opts.bypass,
+        skipProbe: !opts.full || opts.localSilentNow || opts.localQuietNow,
+      })
+    ),
+    peerP,
+    primaryP,
+    timed(() => readCachedKvm(ctx, opts.config, opts.cache, opts.bypass)),
+    timed(() => readCachedAudio(ctx, opts.config, opts.cache, opts.bypass)),
+    opts.shouldSpeculatePeer
+      ? timed(() => ctx.readPeerVcpBatch(opts.config, peerCodesFor(opts.pbpKey), 1800))
+      : Promise.resolve({ value: null as Record<string, VcpValueEntry> | null, ms: 0 }),
+  ]);
+  return { coreProbes, hostsStatusP };
 }
 
 export interface StateSnapshotRequest {
@@ -458,46 +401,37 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
   const shouldSpeculatePeer =
     (localSilentNow || localQuietNow) && isPrimaryQuery && ctx.isPeerRelayConfigured(config) && !peerCachedWarm;
 
-  const timed = async <T,>(fn: () => Promise<T>) => {
-    const t0 = Date.now();
-    return { value: await fn(), ms: Date.now() - t0 };
-  };
-
-  const [ddcR, usbR, dispR, dispsR, peerR, primaryR, kvmR, audioR, specPeerR] = await Promise.all([
-    timed(() =>
-      readFastDdcStatus(ctx, {
-        ddcArgs,
-        stateKey: opts.stateKey,
-        full: opts.full,
-        bypass,
-        localSilentNow,
-        localQuietNow,
-      })
-    ),
-    timed(() => readCachedUsb(ctx, config, cache, bypass)),
-    timed(() => readCachedDisplay(ctx, cache, bypass)),
-    timed(() => readConnectedDisplays(ctx, { full: opts.full, bypass, skipProbe: localSilentNow || localQuietNow })),
-    timed(() => readCachedPeerHealth(ctx, config, cache, bypass)),
-    timed(() => readCachedPrimaryHealth(ctx, cache, bypass)),
-    timed(() => config.modules.kvmProvider !== "deskflow"
-      ? ctx.kvm.getStatus(config.split, config.modules.kvmProvider)
-      : ctx.kvm.getStatus(config.split)),
-    timed(() => ctx.audio.getStatus(config.audio)),
-    shouldSpeculatePeer
-      ? timed(() => ctx.readPeerVcpBatch(config, peerCodesFor(pbpKey), 1800))
-      : Promise.resolve({ value: null as Record<string, VcpValueEntry> | null, ms: 0 }),
-  ]);
+  const { coreProbes, hostsStatusP } = startParallelSnapshotProbes(ctx, {
+    config, cache, ddcArgs, stateKey: opts.stateKey, full: opts.full, bypass,
+    localSilentNow, localQuietNow, shouldSpeculatePeer, pbpKey,
+  });
+  const [ddcR, usbR, dispR, dispsR, peerR, primaryR, kvmR, audioR, specPeerR] = await coreProbes;
 
   const skippedLocal = Boolean((ddcR.value as Record<string, unknown>).skippedLocal);
   delete (ddcR.value as Record<string, unknown>).skippedLocal;
   delete (ddcR.value as Record<string, unknown>).quietWindow;
   const selectedDisp = selectTargetDisplay(dispsR.value, requestedSvc);
-  let display = applySelectedDisplay(dispR.value, selectedDisp, requestedSvc, Boolean(ctx.deps.displayInspector));
+  let baseDisplay: DisplaySummary;
+  let displayMs = dispR.ms;
+  if (dispR.value) {
+    baseDisplay = dispR.value;
+  } else {
+    const derived = deriveDisplaySummaryFromConnected(dispsR.value, selectedDisp);
+    if (derived) {
+      baseDisplay = derived;
+    } else {
+      const fallbackDisp = await timed(() => readCachedDisplay(ctx, cache, bypass));
+      baseDisplay = fallbackDisp.value;
+      displayMs = fallbackDisp.ms;
+    }
+  }
+  let display = applySelectedDisplay(baseDisplay, selectedDisp, requestedSvc, Boolean(ctx.deps.displayInspector));
   ctx.syncDisplaySignature(display);
 
   const resolved = await resolveDdcWithPeerFallback(ctx, {
-    config, ddcArgs, status: ddcR.value as unknown as DdcStatusResponse, skippedLocal, localQuietNow: localQuietNow || ctx.isLocalDdcQuiet(),
-    peerHealth: peerR.value, requestedSvc, full: opts.full, forceFreshDdc: opts.forceFreshDdc,
+    config, cache, ddcArgs, status: ddcR.value as unknown as DdcStatusResponse, skippedLocal,
+    localQuietNow: localQuietNow || ctx.isLocalDdcQuiet(), peerHealth: peerR.value,
+    requestedSvc, full: opts.full, forceFreshDdc: opts.forceFreshDdc,
     stateKey: opts.stateKey, pbpKey, speculativePeerValues: specPeerR.value,
   });
   const status = resolved.status;
@@ -516,12 +450,13 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
     display = { ...display, pbpDetected: true };
   }
 
+  const hostsStatusR = await hostsStatusP;
   const activeMode = resolveActiveMode(ctx, config, status, display, usbR.value, pbpKey);
   const resolvedServiceIndex =
     requestedSvc !== null ? requestedSvc : selectedDisp?.serviceIndex ?? (typeof status.serviceIndex === "number" ? status.serviceIndex : null);
   const totalMs = Date.now() - startedAt;
   ctx.logger.observeStateFetch(totalMs);
-  const timings = { totalMs, ddcMs: ddcR.ms, displayMs: dispR.ms, usbMs: usbR.ms, kvmMs: kvmR.ms, audioMs: audioR.ms, peerMs: peerR.ms };
+  const timings = { totalMs, ddcMs: ddcR.ms, displayMs, usbMs: usbR.ms, kvmMs: kvmR.ms, audioMs: audioR.ms, peerMs: peerR.ms, hostsMs: hostsStatusR.ms };
   if (totalMs > SLOW_STATE_WARN_MS) {
     ctx.logger.warn("system", "state.slow", `Slow /api/state poll (${totalMs}ms)`, { ok: true, durationMs: totalMs, meta: timings });
   }
@@ -532,6 +467,7 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
     urls: { publicHost: config.publicHost, ...getNetworkUrls(ctx.port) },
     activeMode, syncState: ctx.runtime.activeSyncState, matchedProfile, peerHealth: peerR.value,
     ...(ctx.runtimeMode === "hub" ? { primaryHealth: primaryR.value } : {}),
+    hostsStatus: hostsStatusR.value,
     display, displays, selectedServiceIndex: resolvedServiceIndex, usbHub: usbR.value,
     kvm: { ...kvmR.value, provider: kvmR.value.provider ?? config.modules.kvmProvider },
     audio: { ...audioR.value, provider: audioR.value.provider ?? config.modules.audioProvider },

@@ -50,7 +50,7 @@ describe("Safe Display & Picture Reset Builders", () => {
 
     expect(patch.profileId).toBe("philips-499p9h");
     expect(patch.monitorName).toBe(philips.displayName);
-    expect(patch.modes?.mac.inputVcp).toBe(16);
+    expect(patch.modes?.mac.inputVcp).toBe(15);
     expect(patch.modes?.mac.usbBounceInputVcp).toBe(16);
     expect(patch.modes?.mac.brightness).toBeNull();
     expect(patch.modes?.mac.usbVcp).toBe("");

@@ -1,6 +1,7 @@
 import {
   Cable,
   Monitor,
+  MonitorPlay,
   ScrollText,
   Settings,
   ShieldCheck,
@@ -25,6 +26,7 @@ export interface ShellNavItem {
 
 export const CONTROL_NAV_ITEMS: readonly ShellNavItem[] = [
   { id: "console", labelKey: "nav.console", icon: Monitor },
+  { id: "remote", labelKey: "nav.remote", icon: MonitorPlay },
   { id: "bridges", labelKey: "nav.bridges", icon: Cable },
   { id: "inspector", labelKey: "nav.inspector", icon: Terminal },
 ];
@@ -46,6 +48,8 @@ export function resolveViewTitleKey(
   switch (activeView) {
     case "console":
       return "nav.console";
+    case "remote":
+      return "nav.remote";
     case "bridges":
       return "nav.bridges";
     case "inspector":

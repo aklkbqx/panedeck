@@ -7,19 +7,40 @@ use ratatui::Frame;
 use crate::transport::TransportMode;
 use crate::tui::app::{AppState, TuiView};
 use crate::tui::console::render_console_workspace;
-use crate::tui::views::{render_help_modal, render_logs_view, render_peers_view, render_vcp_inspector};
+use crate::tui::doctor::render_doctor_view;
+use crate::tui::hosts::render_hosts_view;
+use crate::tui::views::{render_confirm_modal, render_help_modal, render_logs_view, render_vcp_inspector};
 use crate::tui::widgets::horizontal_rule;
-use crate::ui::theme::{AMBER, BORDER, CANVAS, DIM, EMERALD, MUTED, SKY, TEXT};
+use crate::ui::table::{truncate_visible, visible_width};
 
-pub fn render_app(frame: &mut Frame, state: &AppState) {
+pub fn render_app(frame: &mut Frame, state: &mut AppState) {
     let area = frame.area();
-    frame.render_widget(Block::default().style(Style::default().bg(CANVAS)), area);
+    state.hit_map.clear();
+    let theme = state.theme;
 
+    frame.render_widget(Block::default().style(Style::default().bg(theme.canvas)), area);
+
+    if area.width < 46 || area.height < 12 {
+        let msg = format!(
+            "PaneDeck TUI needs >= 46x12 (now {}x{})\nResize terminal or press [q] to exit.",
+            area.width, area.height
+        );
+        frame.render_widget(
+            Paragraph::new(msg)
+                .style(Style::default().fg(theme.muted))
+                .alignment(Alignment::Center),
+            area,
+        );
+        return;
+    }
+
+    let banner = resolve_global_banner(state);
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(2),
-            Constraint::Min(10),
+            Constraint::Min(8),
+            Constraint::Length(if banner.is_some() { 1 } else { 0 }),
             Constraint::Length(1),
         ])
         .split(area);
@@ -27,168 +48,233 @@ pub fn render_app(frame: &mut Frame, state: &AppState) {
     render_header(frame, root[0], state);
 
     match state.active_view {
-        TuiView::Overview => render_console_workspace(frame, root[1], state),
+        TuiView::Console => render_console_workspace(frame, root[1], state),
+        TuiView::Hosts => render_hosts_view(frame, root[1], state),
         TuiView::VcpInspector => render_vcp_inspector(frame, root[1], state),
         TuiView::Logs => render_logs_view(frame, root[1], state),
-        TuiView::Peers => render_peers_view(frame, root[1], state),
+        TuiView::Doctor => render_doctor_view(frame, root[1], state),
     }
 
-    render_footer(frame, root[2], state);
+    if let Some((msg, is_err)) = banner {
+        let fg = if is_err { theme.crimson } else { theme.emerald };
+        let prefix = if is_err { " ! " } else { " ✓ " };
+        let clipped = truncate_visible(&format!("{prefix}{msg}"), root[2].width as usize);
+        frame.render_widget(
+            Paragraph::new(clipped).style(
+                Style::default()
+                    .fg(fg)
+                    .bg(theme.surface_well)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            root[2],
+        );
+    }
+
+    render_footer(frame, root[3], state);
 
     if state.show_help {
-        render_help_modal(frame, area);
+        render_help_modal(frame, area, &theme);
+    } else if let Some(action) = &state.confirm {
+        render_confirm_modal(frame, area, action, &theme);
     }
 }
 
-fn header_left_spans<'a>(state: &'a AppState, full: bool) -> Vec<Span<'a>> {
-    let active_disp = state.snapshot.displays.get(state.selected_display);
-    let mon_name = active_disp
-        .map(|d| d.name.as_str())
-        .or_else(|| {
-            if state.snapshot.display.name.is_empty() {
-                None
-            } else {
-                Some(state.snapshot.display.name.as_str())
-            }
-        })
-        .unwrap_or("No Monitor");
-    let aspect = active_disp
-        .map(|d| d.aspect_ratio.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("32:9");
+fn resolve_global_banner(state: &AppState) -> Option<(String, bool)> {
+    if let Some((msg, is_err, _)) = &state.status_toast {
+        return Some((msg.clone(), *is_err));
+    }
+    if let Some(auth) = &state.auth_error {
+        return Some((
+            format!("Daemon auth failed at {} ({auth}) — check web.token or press [D] Doctor", state.daemon_url),
+            true,
+        ));
+    }
+    if let Some(err) = &state.last_error {
+        return Some((format!("{err} (press [r] to retry or [D] Doctor)"), true));
+    }
+    None
+}
 
-    let (transport_label, transport_color) = match &state.transport_mode {
-        TransportMode::Daemon { .. } if state.sse_connected => ("DDC Online · SSE", EMERALD),
-        TransportMode::Daemon { .. } => ("Daemon · Poll", SKY),
-        TransportMode::Direct => ("DDC Direct HW", AMBER),
-        TransportMode::Sim => ("DDC Online · Sim", EMERALD),
+fn header_left_spans<'a>(state: &'a AppState, show_transport: bool, max_name: usize) -> Vec<Span<'a>> {
+    let theme = &state.theme;
+    let disp = state.selected_display_info();
+    let raw_name = disp
+        .map(|d| d.name.as_str())
+        .or_else(|| (!state.snapshot.display.name.is_empty()).then_some(state.snapshot.display.name.as_str()))
+        .unwrap_or(if state.loading { "Scanning…" } else { "No Monitor" });
+    let mon_name = truncate_visible(raw_name, max_name);
+
+    let (transport_label, transport_color) = if state.auth_error.is_some() {
+        ("AUTH ERR", theme.crimson)
+    } else if state.loading && !state.initial_loaded {
+        ("Loading…", theme.amber)
+    } else {
+        match &state.transport_mode {
+            TransportMode::Daemon { .. } if state.sse_connected => ("Daemon · SSE", theme.emerald),
+            TransportMode::Daemon { .. } => ("Daemon · Poll", theme.sky),
+            TransportMode::Sim => ("Sim · DDC", theme.emerald),
+            TransportMode::Direct => {
+                if state.snapshot.displays.is_empty() {
+                    ("Direct · 0 Disp", theme.orange)
+                } else if state.selected_ddc_supported() {
+                    ("Direct · DDC", theme.emerald)
+                } else {
+                    ("Direct · SW-Gamma", theme.amber)
+                }
+            }
+        }
     };
 
     let mut spans = vec![
-        Span::styled(
-            " ◫ PANEDECK ",
-            Style::default()
-                .bg(AMBER)
-                .fg(CANVAS)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" │ ", Style::default().fg(BORDER)),
-        Span::styled("● ", Style::default().fg(AMBER)),
-        Span::styled(
-            mon_name,
-            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!(" · {aspect}"), Style::default().fg(MUTED)),
+        Span::styled(" ◫ PANEDECK ", theme.brand_badge_style()),
+        Span::styled(" │ ", Style::default().fg(theme.border)),
+        Span::styled(mon_name, Style::default().fg(theme.text).add_modifier(Modifier::BOLD)),
     ];
-    if full {
-        spans.push(Span::styled("  │  ", Style::default().fg(BORDER)));
-        spans.push(Span::styled("● ", Style::default().fg(transport_color)));
-        spans.push(Span::styled(
-            transport_label,
-            Style::default().fg(transport_color),
-        ));
-        spans.push(Span::styled(
-            format!(" ({}ms)", state.refresh_latency_ms),
-            Style::default().fg(DIM),
-        ));
+    if let Some(ar) = disp.map(|d| d.aspect_ratio.as_str()).filter(|s| !s.is_empty()) {
+        if show_transport {
+            spans.push(Span::styled(format!(" · {ar}"), Style::default().fg(theme.muted)));
+        }
+    }
+    if show_transport {
+        spans.push(Span::styled(" │ ", Style::default().fg(theme.border)));
+        if state.busy_label.is_some() {
+            spans.push(Span::styled(format!("{} ", state.spinner_glyph()), Style::default().fg(theme.amber)));
+        } else {
+            spans.push(Span::styled("● ", Style::default().fg(transport_color)));
+        }
+        spans.push(Span::styled(transport_label, Style::default().fg(transport_color)));
+        if state.initial_loaded {
+            spans.push(Span::styled(format!(" ({}ms)", state.refresh_latency_ms), Style::default().fg(theme.dim)));
+        }
+    } else if state.busy_label.is_some() {
+        spans.push(Span::styled(format!(" {}", state.spinner_glyph()), Style::default().fg(theme.amber)));
     }
     spans
 }
 
-fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
+fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    let theme = state.theme;
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Length(1)])
         .split(area);
 
-    let wide_tabs = area.width >= 96;
-    let tabs = if wide_tabs {
+    let wide = area.width >= 108;
+    let tabs: [(TuiView, &str); 5] = if wide {
         [
-            (TuiView::Overview, "[o] Console"),
+            (TuiView::Console, "[o] Console"),
+            (TuiView::Hosts, "[h] Hosts"),
             (TuiView::VcpInspector, "[v] VCP"),
             (TuiView::Logs, "[l] Logs"),
-            (TuiView::Peers, "[p] Peers"),
+            (TuiView::Doctor, "[D] Doctor"),
         ]
     } else {
         [
-            (TuiView::Overview, "[o] Con"),
-            (TuiView::VcpInspector, "[v] VCP"),
-            (TuiView::Logs, "[l] Log"),
-            (TuiView::Peers, "[p] Peer"),
+            (TuiView::Console, "o:Con"),
+            (TuiView::Hosts, "h:Hst"),
+            (TuiView::VcpInspector, "v:VCP"),
+            (TuiView::Logs, "l:Log"),
+            (TuiView::Doctor, "D:Doc"),
         ]
     };
 
+    let tab_total_w: u16 = tabs
+        .iter()
+        .map(|(_, lbl)| visible_width(lbl) as u16)
+        .sum::<u16>()
+        + if wide { 8 } else { 4 };
+    let right_w = tab_total_w.min(area.width.saturating_sub(18));
+
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(30),
-            Constraint::Length(if wide_tabs { 42 } else { 32 }),
-        ])
+        .constraints([Constraint::Min(18), Constraint::Length(right_w)])
         .split(rows[0]);
 
+    let max_name = cols[0].width.saturating_sub(if wide { 36 } else { 16 }).max(8) as usize;
     frame.render_widget(
-        Paragraph::new(Line::from(header_left_spans(state, area.width >= 104))),
+        Paragraph::new(Line::from(header_left_spans(state, area.width >= 96, max_name))),
         cols[0],
     );
 
+    let sep = if wide { "  " } else { " " };
     let mut right_spans = Vec::new();
+    let mut cursor_x = cols[1].x + cols[1].width.saturating_sub(tab_total_w);
     for (idx, (view, label)) in tabs.iter().enumerate() {
         if idx > 0 {
-            right_spans.push(Span::styled("  ", Style::default()));
+            right_spans.push(Span::raw(sep));
+            cursor_x = cursor_x.saturating_add(sep.len() as u16);
         }
         let active = *view == state.active_view;
+        let w = visible_width(label) as u16;
+        state.hit_map.tab_rects.push((*view, Rect::new(cursor_x, cols[1].y, w, 1)));
+        cursor_x = cursor_x.saturating_add(w);
         right_spans.push(Span::styled(
             *label,
-            Style::default()
-                .fg(if active { AMBER } else { MUTED })
-                .add_modifier(if active {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
+            if active { theme.active_tab_style() } else { theme.muted_style() },
         ));
     }
     frame.render_widget(
         Paragraph::new(Line::from(right_spans)).alignment(Alignment::Right),
         cols[1],
     );
-    horizontal_rule(frame, rows[1]);
+    horizontal_rule(frame, rows[1], &theme);
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
-    let line = Line::from(vec![
-        Span::styled(" [Tab]", Style::default().fg(AMBER)),
-        Span::styled(" View  ", Style::default().fg(MUTED)),
-        Span::styled("[j/k]", Style::default().fg(AMBER)),
-        Span::styled(
-            if state.active_view == TuiView::Logs {
-                " Scroll  "
-            } else {
-                " Display  "
-            },
-            Style::default().fg(MUTED),
-        ),
-        Span::styled("[1/2/3]", Style::default().fg(AMBER)),
-        Span::styled(" Mode  ", Style::default().fg(MUTED)),
-        Span::styled("[+/-]", Style::default().fg(AMBER)),
-        Span::styled(" Bright  ", Style::default().fg(MUTED)),
-        Span::styled("[s]", Style::default().fg(AMBER)),
-        Span::styled(" Swap  ", Style::default().fg(MUTED)),
-        Span::styled("[u]", Style::default().fg(AMBER)),
-        Span::styled(" USB  ", Style::default().fg(MUTED)),
-        Span::styled("[K]", Style::default().fg(AMBER)),
-        Span::styled(" KVM  ", Style::default().fg(MUTED)),
-        Span::styled("[a]", Style::default().fg(AMBER)),
-        Span::styled(" Audio  ", Style::default().fg(MUTED)),
-        Span::styled("[r]", Style::default().fg(AMBER)),
-        Span::styled(" Refresh  ", Style::default().fg(MUTED)),
-        Span::styled("[?]", Style::default().fg(AMBER)),
-        Span::styled(" Help  ", Style::default().fg(MUTED)),
-        Span::styled("[q]", Style::default().fg(AMBER)),
-        Span::styled(" Quit", Style::default().fg(MUTED)),
-    ]);
+    let theme = &state.theme;
+    let hints: &[(&str, &str)] = match state.active_view {
+        TuiView::Console => &[
+            ("[Tab]", "View"),
+            ("[j/k]", "Disp"),
+            ("[Space]", "Slider"),
+            ("[←/→]", "±5%"),
+            ("[1/2/3]", "Mode"),
+            ("[i]", "Input"),
+            ("[r]", "Refr"),
+            ("[?]", "Help"),
+            ("[q]", "Quit"),
+        ],
+        TuiView::Hosts => &[
+            ("[Tab]", "View"),
+            ("[Space]", "Pane"),
+            ("[j/k]", "Sel"),
+            ("[w]", "Wake"),
+            ("[L]", "Lock"),
+            ("[S]", "Sleep"),
+            ("[x/X]", "Kill"),
+            ("[d]", "Scan"),
+            ("[q]", "Quit"),
+        ],
+        TuiView::VcpInspector => &[
+            ("[Tab]", "View"),
+            ("[j/k]", "Scroll"),
+            ("[r]", "Snapshot"),
+            ("[?]", "Help"),
+            ("[q]", "Quit"),
+        ],
+        TuiView::Logs => &[
+            ("[Tab]", "View"),
+            ("[j/k/g/G]", "Scroll"),
+            ("[f]", "Filter"),
+            ("[r]", "Refr"),
+            ("[?]", "Help"),
+            ("[q]", "Quit"),
+        ],
+        TuiView::Doctor => &[
+            ("[Tab]", "View"),
+            ("[r]", "Re-run Doctor"),
+            ("[?]", "Help"),
+            ("[q]", "Quit"),
+        ],
+    };
+
+    let mut spans = vec![Span::raw(" ")];
+    for (k, v) in hints {
+        spans.push(Span::styled(*k, Style::default().fg(theme.amber)));
+        spans.push(Span::styled(format!(" {v}  "), Style::default().fg(theme.muted)));
+    }
     frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(CANVAS)),
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.canvas)),
         area,
     );
 }
@@ -197,15 +283,17 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
 mod tests {
     use super::*;
     use crate::transport::{
-        AudioInfo, DdcState, DisplayInfo, KvmInfo, PeerDiscovery, PeerHealthInfo, StateSnapshot,
-        UsbHubInfo, VcpReading,
+        AudioInfo, DdcState, DisplayInfo, DoctorReport, HostRuntimeStatus, KvmInfo, PeerDiscovery,
+        PeerHealthInfo, RemoteSessionItem, StateSnapshot, UsbHubInfo, VcpReading,
     };
+    use crate::tui::app::ConfirmAction;
+    use crate::ui::theme::TuiTheme;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::Terminal;
     use std::collections::BTreeMap;
 
-    fn buffer_to_string(buf: &Buffer) -> String {
+    fn buf_text(buf: &Buffer) -> String {
         let area = buf.area;
         let mut out = String::new();
         for y in 0..area.height {
@@ -217,143 +305,187 @@ mod tests {
         out
     }
 
-    fn sample_vcp_map() -> BTreeMap<String, VcpReading> {
+    fn sample_state(theme: TuiTheme, ddc_supported: bool) -> AppState {
         let mut vals = BTreeMap::new();
-        for (code, current, max) in [("0x10", 72, 100), ("0x12", 50, 100), ("0x60", 15, 255), ("0x62", 40, 100)] {
-            vals.insert(
-                code.to_string(),
-                VcpReading {
-                    current,
-                    max,
-                    vcp_type: 0,
-                },
-            );
+        if ddc_supported {
+            for (c, cur, max) in [("0x10", 72, 100), ("0x12", 50, 100), ("0x60", 15, 255), ("0x62", 40, 100)] {
+                vals.insert(c.into(), VcpReading { current: cur, max, vcp_type: 0 });
+            }
         }
-        vals
-    }
-
-    fn sample_state() -> AppState {
+        let mut hosts = BTreeMap::new();
+        hosts.insert("win-pc".into(), HostRuntimeStatus {
+            host_id: "win-pc".into(), power_state: "online".into(), remote_provider: "apollo-webrtc".into(),
+            remote_ready: true, wake_stage: "idle".into(), ..Default::default()
+        });
         let snap = StateSnapshot {
             ok: true,
-            active_mode: Some("split".to_string()),
-            displays: vec![
-                DisplayInfo {
-                    id: "sim-0".into(),
-                    service_index: Some(0),
-                    name: "PHL 499P9".into(),
-                    pixel_width: Some(5120),
-                    pixel_height: Some(1440),
-                    edid_pnp: Some("PHL".into()),
-                    model_hex: Some("0xC16F".into()),
-                    ddc_supported: true,
-                    ..Default::default()
-                },
-                DisplayInfo {
-                    id: "sim-1".into(),
-                    service_index: Some(1),
-                    name: "DELL U2723QE".into(),
-                    pixel_width: Some(3840),
-                    pixel_height: Some(2160),
-                    ddc_supported: true,
-                    ..Default::default()
-                },
-            ],
-            usb_hub: UsbHubInfo {
-                hub_attached_to_mac: true,
+            active_mode: if ddc_supported { Some("split".into()) } else { None },
+            displays: vec![DisplayInfo {
+                id: "cg-2".into(), service_index: Some(0), name: "PHL 092A".into(),
+                pixel_width: Some(5120), pixel_height: Some(1440), refresh_hz: Some(70),
+                aspect_ratio: "32:9".into(), ddc_supported,
+                transport: if ddc_supported { "ddc-native".into() } else { "software-gamma".into() },
                 ..Default::default()
-            },
-            kvm: KvmInfo {
-                server_running: true,
-                layout: "mac-left".into(),
-                ..Default::default()
-            },
-            audio: AudioInfo {
-                active: false,
-                state: "stopped".into(),
-                ..Default::default()
-            },
-            peer_health: PeerHealthInfo {
-                configured: true,
-                reachable: true,
-                url: Some("http://192.168.1.50:3850".into()),
-                ..Default::default()
-            },
-            ddc: DdcState {
-                ok: true,
-                values: sample_vcp_map(),
-                ..Default::default()
-            },
+            }],
+            usb_hub: UsbHubInfo { hub_attached_to_mac: true, ..Default::default() },
+            kvm: KvmInfo { server_running: true, layout: "mac-left".into(), ..Default::default() },
+            audio: AudioInfo { active: false, state: "stopped".into(), ..Default::default() },
+            peer_health: PeerHealthInfo { configured: true, reachable: true, url: Some("http://192.168.1.50:3850".into()), ..Default::default() },
+            ddc: DdcState { ok: ddc_supported, values: vals, ..Default::default() },
+            hosts_status: hosts,
             ..Default::default()
         };
-
-        let mut app = AppState::new(TransportMode::Sim, snap);
+        let mut app = AppState::new(
+            if ddc_supported { TransportMode::Sim } else { TransportMode::Direct },
+            snap,
+            theme,
+            "http://127.0.0.1:3190".into(),
+            None,
+        );
+        if !ddc_supported {
+            app.gamma_brightness = Some(85);
+        }
+        app.remote_sessions.push(RemoteSessionItem {
+            id: "sess-abc12345".into(), host_id: "win-pc".into(), host_label: "Workstation".into(),
+            provider: "apollo-webrtc".into(), transport: "webrtc-direct".into(), state: "active".into(),
+            ..Default::default()
+        });
         app.discovered_peers.push(PeerDiscovery {
-            name: "win-workstation".into(),
-            host: "192.168.1.50".into(),
-            port: 3850,
-            url: "http://192.168.1.50:3850".into(),
-            os: "windows".into(),
+            name: "win-relay".into(), host: "192.168.1.50".into(), port: 3850,
+            url: "http://192.168.1.50:3850".into(), os: "windows".into(), ..Default::default()
+        });
+        app.doctor = Some(DoctorReport {
+            version: "3.5.0".into(), platform: "macos".into(), arch: "aarch64".into(),
+            transport_mode: "direct".into(), base_url: "http://127.0.0.1:3190".into(),
+            hw_worker_embedded: true, display_count: 1, primary_display_name: Some("PHL 092A".into()),
+            primary_display_transport: Some("software-gamma".into()), primary_ddc_supported: Some(false),
+            os_remote_hint: "Grant Accessibility".into(), ..Default::default()
         });
         app
     }
 
     #[test]
-    fn renders_overview_and_tabs_at_wide_and_narrow_sizes() {
-        for (w, h) in [(120, 36), (72, 24)] {
+    fn renders_all_five_tabs_and_modals_across_60x18_80x24_140x40_and_tiny() {
+        for (w, h) in [(140, 40), (80, 24), (60, 18)] {
+            for theme in [TuiTheme::truecolor(), TuiTheme::ansi256(), TuiTheme::plain()] {
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                let mut app = sample_state(theme, true);
+                app.set_toast("Saved cleanly", false);
+
+                for view in TuiView::ALL {
+                    app.active_view = view;
+                    term.draw(|f| render_app(f, &mut app)).unwrap();
+                    let out = buf_text(term.backend().buffer());
+                    assert!(out.contains("PANEDECK"), "header missing at {w}x{h} on {view:?}");
+                    assert!(out.contains("Saved cleanly"), "global toast missing at {w}x{h} on {view:?}");
+                }
+
+                app.show_help = true;
+                term.draw(|f| render_app(f, &mut app)).unwrap();
+                assert!(buf_text(term.backend().buffer()).contains("Keybindings"));
+
+                app.show_help = false;
+                app.confirm = Some(ConfirmAction::LockHost("win-pc".into()));
+                term.draw(|f| render_app(f, &mut app)).unwrap();
+                assert!(buf_text(term.backend().buffer()).contains("Confirm Action"));
+            }
+        }
+
+        // Tiny terminal guard never panics
+        let mut tiny = Terminal::new(TestBackend::new(30, 8)).unwrap();
+        let mut app = sample_state(TuiTheme::plain(), true);
+        tiny.draw(|f| render_app(f, &mut app)).unwrap();
+        assert!(buf_text(tiny.backend().buffer()).contains("46x12"));
+    }
+
+    #[test]
+    fn renders_software_gamma_zero_displays_and_auth_error_truthfully() {
+        let mut term = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        let mut sw = sample_state(TuiTheme::ansi256(), false);
+        term.draw(|f| render_app(f, &mut sw)).unwrap();
+        let sw_txt = buf_text(term.backend().buffer());
+        assert!(sw_txt.contains("SW-Gamma"));
+        assert!(sw_txt.contains("85%"));
+        assert!(sw_txt.contains("5120 × 1440"));
+        assert!(!sw_txt.contains("Daylight Work"));
+
+        let mut empty = AppState::new(
+            TransportMode::Direct,
+            StateSnapshot::default(),
+            TuiTheme::truecolor(),
+            "http://127.0.0.1:3190".into(),
+            Some("401_unauthorized".into()),
+        );
+        empty.loading = false;
+        term.draw(|f| render_app(f, &mut empty)).unwrap();
+        let empty_txt = buf_text(term.backend().buffer());
+        assert!(empty_txt.contains("AUTH ERR"));
+        assert!(empty_txt.contains("No displays detected"));
+    }
+
+    #[test]
+    fn renders_daemon_sse_sw_gamma_inspector_policy_and_clamped_log_scroll_across_sizes() {
+        for (w, h) in [(60, 18), (80, 24), (140, 40)] {
+            // Daemon SSE connected + Software-Gamma + NO_COLOR Plain tier
+            let mut app = sample_state(TuiTheme::plain(), false);
+            app.transport_mode = TransportMode::Daemon { base_url: "http://127.0.0.1:3190".into() };
+            app.sse_connected = true;
+            for i in 0..200 {
+                app.logs.push(crate::transport::LogEntry {
+                    id: format!("l-{i}"),
+                    ts: "2026-12-03T01:00:00Z".into(),
+                    level: if i % 2 == 0 { "info".into() } else { "error".into() },
+                    category: "remote".into(),
+                    action: "tick".into(),
+                    ok: i % 2 == 0,
+                    duration_ms: Some(4),
+                    message: format!("event {i}"),
+                });
+            }
+            app.log_scroll = 195;
+            app.logs.clear();
+            app.clamp_selections();
+            assert_eq!(app.log_scroll, 0);
+
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-            let mut app = sample_state();
-
-            term.draw(|f| render_app(f, &app)).unwrap();
-            let txt = buffer_to_string(term.backend().buffer());
-            assert!(txt.contains("PANEDECK"));
-            assert!(txt.contains("PHL 499P9"));
-            assert!(txt.contains("Brightness"));
-            assert!(txt.contains("DisplayPort"));
-
             app.active_view = TuiView::VcpInspector;
-            term.draw(|f| render_app(f, &app)).unwrap();
-            let vcp_txt = buffer_to_string(term.backend().buffer());
-            assert!(vcp_txt.contains("0x04"));
-            assert!(vcp_txt.contains("0x10"));
+            term.draw(|f| render_app(f, &mut app)).unwrap();
+            let vcp_txt = buf_text(term.backend().buffer());
+            assert!(vcp_txt.contains("0x04") && vcp_txt.contains("Safety Policy"));
+            if w >= 80 {
+                assert!(vcp_txt.contains("0xB0"));
+                assert!(vcp_txt.contains("Software-gamma"));
+            }
 
             app.active_view = TuiView::Logs;
-            term.draw(|f| render_app(f, &app)).unwrap();
-
-            app.active_view = TuiView::Peers;
-            term.draw(|f| render_app(f, &app)).unwrap();
-            let peer_txt = buffer_to_string(term.backend().buffer());
-            assert!(peer_txt.contains("win-workstation"));
-
-            app.show_help = true;
-            term.draw(|f| render_app(f, &app)).unwrap();
-            let help_txt = buffer_to_string(term.backend().buffer());
-            assert!(help_txt.contains("Keybindings"));
+            term.draw(|f| render_app(f, &mut app)).unwrap();
+            assert!(buf_text(term.backend().buffer()).contains("PANEDECK"));
         }
     }
 
     #[test]
-    fn renders_primary_full_and_split_pbp_console_layouts() {
-        let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
-        let mut app = sample_state();
-        app.snapshot.active_mode = Some("split".to_string());
-        term.draw(|f| render_app(f, &app)).unwrap();
-        let split_txt = buffer_to_string(term.backend().buffer());
-        assert!(split_txt.contains("Split PBP 50:50"));
-        assert!(split_txt.contains("USB-C / DP-2"));
-        assert!(split_txt.contains("Picture & sound"));
-        assert!(split_txt.contains("Daylight Work"));
+    fn picture_and_sound_header_and_ticks_fit_narrow_right_panes() {
+        // 88x24 -> right pane width 34 (compact hint, no clipped Select/±5%)
+        let mut narrow = Terminal::new(TestBackend::new(88, 24)).unwrap();
+        let mut app = sample_state(TuiTheme::truecolor(), true);
+        narrow.draw(|f| render_app(f, &mut app)).unwrap();
+        let out_88 = buf_text(narrow.backend().buffer());
+        assert!(out_88.contains("Picture & Sound  [Space] [←/→]"));
+        assert!(!out_88.contains("Picture & Sound  [Space] Select"));
+        assert!(out_88.contains("0%") && out_88.contains("100%"));
 
-        app.snapshot.active_mode = Some("mac".to_string());
-        term.draw(|f| render_app(f, &app)).unwrap();
-        let mac_txt = buffer_to_string(term.backend().buffer());
-        assert!(mac_txt.contains("Primary Full"));
-        assert!(mac_txt.contains("Standby"));
+        // 120x28 -> right pane width >= 46 (full hint fits cleanly)
+        let mut wide = Terminal::new(TestBackend::new(120, 28)).unwrap();
+        wide.draw(|f| render_app(f, &mut app)).unwrap();
+        assert!(buf_text(wide.backend().buffer()).contains("Picture & Sound  [Space] Select  [←/→] ±5%"));
 
-        let mut narrow = Terminal::new(TestBackend::new(72, 24)).unwrap();
-        narrow.draw(|f| render_app(f, &app)).unwrap();
-        let narrow_txt = buffer_to_string(narrow.backend().buffer());
-        assert!(narrow_txt.contains("PHL 499P9"));
-        assert!(narrow_txt.contains("Brightness"));
-        assert!(narrow_txt.contains("DisplayPort"));
+        // Direct narrow rack pane (width 28 < 32): title-only header, intact ticks
+        let mut pane = Terminal::new(TestBackend::new(28, 20)).unwrap();
+        pane.draw(|f| crate::tui::rack::render_control_rack_pane(f, f.area(), &mut app))
+            .unwrap();
+        let out_28 = buf_text(pane.backend().buffer());
+        assert!(out_28.contains("Picture & Sound"));
+        assert!(!out_28.contains("[Space]"));
+        assert!(out_28.contains("0%") && out_28.contains("100%"));
     }
 }

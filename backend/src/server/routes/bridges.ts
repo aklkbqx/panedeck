@@ -1,16 +1,11 @@
 import { Elysia } from "elysia";
-import type { AudioController } from "../../audio";
-import {
-  DANGEROUS_VCP_CODES,
-  parseIntStrict,
-  redactConfig,
-  toHexByte,
-  type MonitorConfig,
-  type SplitLayout,
-} from "../../config";
-import type { UsbHubStatus } from "../../ddc";
+import type { HostPowerManager } from "../../hosts/power-manager";
 import { sendLanWolPacket } from "../../remote-primary";
 import type { AppContext } from "../context";
+import { invalidateBridgeProbeCaches } from "../state-probe-cache";
+import { handleKvmSwapLayout } from "./bridges-swap";
+
+type BridgeRouteContext = AppContext & { powerManager?: HostPowerManager };
 
 async function handleKvmStart(ctx: AppContext, set: { status?: number | string }) {
   const { kvm, store, logger, emitEvent, emitProgress } = ctx;
@@ -57,11 +52,12 @@ async function handleKvmStart(ctx: AppContext, set: { status?: number | string }
     },
   });
   if (!res.ok) set.status = 502;
+  invalidateBridgeProbeCaches(ctx.runtime);
   emitEvent("kvm_changed", { action: "start", kvm: status });
   return { ...res, kvm: status, durationMs };
 }
 
-async function handleKvmStop(ctx: AppContext) {
+async function handleKvmStop(ctx: AppContext, set: { status?: number | string }) {
   const { kvm, store, logger, emitEvent, emitProgress } = ctx;
   const startedAt = Date.now();
   const config = store.read();
@@ -94,6 +90,8 @@ async function handleKvmStop(ctx: AppContext) {
     message: res.ok ? "Deskflow KVM stopped" : "Deskflow KVM stop incomplete",
     meta: { manual: true, running: res.running, windowsSynced: res.windowsSynced, windowsVia: res.windowsVia },
   });
+  if (!res.ok) set.status = 502;
+  invalidateBridgeProbeCaches(ctx.runtime);
   emitEvent("kvm_changed", { action: "stop", kvm: status });
   return { ...res, kvm: status, durationMs };
 }
@@ -135,11 +133,12 @@ async function handleAudioStart(ctx: AppContext, set: { status?: number | string
     },
   });
   if (!res.ok) set.status = 502;
+  invalidateBridgeProbeCaches(ctx.runtime);
   emitEvent("audio_changed", { action: "start", direction: res.direction ?? status.direction, audio: status });
   return { ...res, audio: status, durationMs };
 }
 
-async function handleAudioStop(ctx: AppContext) {
+async function handleAudioStop(ctx: AppContext, set: { status?: number | string }) {
   const { audio, store, logger, emitEvent, emitProgress } = ctx;
   const startedAt = Date.now();
   const config = store.read();
@@ -168,20 +167,34 @@ async function handleAudioStop(ctx: AppContext) {
       windowsRestoredMonitor: res.windowsRestoredMonitor,
     },
   });
+  if (!res.ok) set.status = 502;
+  invalidateBridgeProbeCaches(ctx.runtime);
   emitEvent("audio_changed", { action: "stop", audio: status });
   return { ...res, audio: status, durationMs };
 }
 
-async function handleWorkflowStopAll(ctx: AppContext) {
+async function handleWorkflowStopAll(ctx: AppContext, set: { status?: number | string }) {
   const { kvm, audio, store, logger, emitEvent, emitProgress } = ctx;
   const startedAt = Date.now();
   const config = store.read();
+  const providerOpt =
+    config.modules.kvmProvider !== "deskflow" ? { provider: config.modules.kvmProvider } : {};
   emitProgress("workflow:stop-all", "stopping_bridges", startedAt);
   const [kvmRes, audioRes] = await Promise.all([
-    kvm.stop(config.split, { manual: true, windowsSshAlias: config.audio.windowsSshAlias, peerRelay: config.peerRelay }),
+    kvm.stop(config.split, {
+      manual: true,
+      windowsSshAlias: config.audio.windowsSshAlias,
+      peerRelay: config.peerRelay,
+      ...providerOpt,
+    }),
     audio.stop(config.audio, { manual: true, peerRelay: config.peerRelay }),
   ]);
-  const [kvmStatus, audioStatus] = await Promise.all([kvm.getStatus(config.split), audio.getStatus(config.audio)]);
+  const [kvmStatus, audioStatus] = await Promise.all([
+    config.modules.kvmProvider !== "deskflow"
+      ? kvm.getStatus(config.split, config.modules.kvmProvider)
+      : kvm.getStatus(config.split),
+    audio.getStatus(config.audio),
+  ]);
   const durationMs = Date.now() - startedAt;
   const ok = kvmRes.ok && audioRes.ok;
   logger.record({
@@ -193,184 +206,36 @@ async function handleWorkflowStopAll(ctx: AppContext) {
     message: ok ? "Stopped KVM and 48 kHz audio bridges" : "Partial stop on workflow bridges",
     meta: { kvmRunning: kvmStatus.serverRunning, kvmVia: kvmRes.windowsVia, audioState: audioStatus.state, audioVia: audioRes.windowsVia },
   });
+  if (!ok) set.status = 502;
+  invalidateBridgeProbeCaches(ctx.runtime);
   emitEvent("kvm_changed", { action: "stop", kvm: kvmStatus });
   emitEvent("audio_changed", { action: "stop", audio: audioStatus });
   return { ok, kvm: kvmStatus, audio: audioStatus, durationMs };
 }
 
-async function resolvePostSwapLayout(
-  ctx: AppContext,
-  cur: MonitorConfig,
-  toggledLayout: SplitLayout,
-  usbBefore: UsbHubStatus,
-  usbAfter: UsbHubStatus
-): Promise<SplitLayout> {
-  // Ground truth #1: monitor USB-C KVM Auto follows the Left (Main) PBP source on Philips 499P9H
-  if (usbAfter.hubAttachedToMac !== usbBefore.hubAttachedToMac) {
-    return usbAfter.hubAttachedToMac ? "mac-left" : "mac-right";
-  }
-  // Ground truth #2: read 0x60 preferring Peer Relay so degraded Apple Silicon USB-C phantom 0x60=17 cannot lock mac-right
-  const peerConfigured = ctx.isPeerRelayConfigured(cur);
-  if (!peerConfigured && ctx.isLocalDdcSilentFast(cur)) {
-    return toggledLayout;
-  }
-  const cur60 = await ctx.readBestVcp(cur, "0x60", {
-    preferPeer: peerConfigured,
-    timeoutMs: 900,
-    learnSilent: true,
-  });
-  const mainInput = typeof cur60.current === "number" ? cur60.current : null;
-  if (
-    mainInput === cur.modes.mac.inputVcp ||
-    (typeof cur.modes.mac.usbBounceInputVcp === "number" && mainInput === cur.modes.mac.usbBounceInputVcp)
-  ) {
-    return "mac-left";
-  }
-  if (mainInput === cur.modes.windows.inputVcp) {
-    return "mac-right";
-  }
-  return toggledLayout;
-}
-
-async function handleKvmSwapLayout(ctx: AppContext) {
-  const {
-    ddc,
-    kvm,
-    audio,
-    store,
-    logger,
-    checkUsb,
-    checkDisplay,
-    waitMs,
-    emitEvent,
-    emitProgress,
-    invalidateDdcCache,
-    readBestVcp,
-    writeBestVcp,
-  } = ctx;
-  const startedAt = Date.now();
-  invalidateDdcCache();
-  emitProgress("kvm:swap", "swapping_sides", startedAt);
-  const cur = store.read();
-  const toggledLayout: SplitLayout = cur.split.layout === "mac-left" ? "mac-right" : "mac-left";
-  let nextLayout: SplitLayout = toggledLayout;
-  let pbpSwapped = false;
-  const usbBefore = await checkUsb();
-
-  const display = await checkDisplay();
-  let inPbp = display.pbpDetected;
-  if (!inPbp && cur.split.pbpOnVcp) {
-    const pbpCheck = await readBestVcp(cur, cur.split.pbpOnVcp, { timeoutMs: 900, learnSilent: true });
-    if (typeof pbpCheck.current === "number" && pbpCheck.current > 0) inPbp = true;
-  }
-
-  if (inPbp && cur.split.pbpSwapVcp && cur.split.pbpSwapValue !== null) {
-    const swapRes = await writeBestVcp(cur, cur.split.pbpSwapVcp, cur.split.pbpSwapValue, { learnSilent: true });
-    pbpSwapped = swapRes.ok;
-    if (pbpSwapped) {
-      await waitMs(1100);
-      const macUsbCode =
-        cur.modes.mac.usbVcp && cur.modes.mac.usbValue !== null && cur.modes.mac.usbValue !== undefined
-          ? parseIntStrict(cur.modes.mac.usbVcp, 0, 255)
-          : null;
-      if (
-        macUsbCode !== null &&
-        cur.modes.mac.usbValue !== null &&
-        cur.modes.mac.usbValue !== undefined &&
-        !DANGEROUS_VCP_CODES.has(macUsbCode)
-      ) {
-        await writeBestVcp(cur, toHexByte(macUsbCode), cur.modes.mac.usbValue, { learnSilent: true });
-      }
-      const dispAfter = await checkDisplay();
-      if (dispAfter.ghostExtendedRisk) await ddc.run(["mirror"]);
-    }
-  }
-
-  let usbAfter = await checkUsb();
-  if (pbpSwapped && usbAfter.hubAttachedToMac === usbBefore.hubAttachedToMac) {
-    await waitMs(400);
-    for (let i = 0; i < 5; i++) {
-      usbAfter = await checkUsb();
-      if (usbAfter.hubAttachedToMac !== usbBefore.hubAttachedToMac) break;
-      if (i < 4) await waitMs(350);
-    }
-  }
-  if (pbpSwapped) {
-    nextLayout = await resolvePostSwapLayout(ctx, cur, toggledLayout, usbBefore, usbAfter);
-  }
-  const usbMovedToPeer = Boolean(pbpSwapped && nextLayout === "mac-right" && !usbAfter.hubAttachedToMac);
-
-  const next = store.patch({
-    split: {
-      ...cur.split,
-      layout: nextLayout,
-      subtitle:
-        nextLayout === "mac-left"
-          ? "Primary Left · Peer Right + LAN KVM"
-          : "Peer Left · Primary Right + LAN KVM",
-    },
-  });
-
-  const beforeStatus = await kvm.getStatus(next.split);
-  await kvm.writeConfigs(next.split);
-  if (beforeStatus.serverRunning) {
-    // Allow macOS WindowServer/CoreGraphics event queue to settle after PBP display/USB reconfiguration
-    if (pbpSwapped) await waitMs(450);
-    await kvm.restart(next.split, { windowsSshAlias: next.audio.windowsSshAlias, peerRelay: next.peerRelay });
-  }
-
-  let afterAudio: Awaited<ReturnType<AudioController["getStatus"]>> | undefined;
-  if (pbpSwapped && usbAfter.hubAttachedToMac !== usbBefore.hubAttachedToMac) {
-    const curAudio = await audio.getStatus(next.audio);
-    if (
-      usbAfter.hubAttachedToMac &&
-      audio.ensureMacOutput &&
-      next.audio.outputDevice &&
-      next.audio.outputDevice !== "System Default"
-    ) {
-      await audio.ensureMacOutput(next.audio);
-    }
-    if (curAudio.active && next.modules.audio && next.modules.audioProvider === "sonobus-aoo") {
-      await audio.start(next.audio, { direction: "auto", peerRelay: next.peerRelay });
-    }
-    afterAudio = await audio.getStatus(next.audio);
-    emitEvent("audio_changed", { action: afterAudio.active ? "start" : "stop", audio: afterAudio });
-  }
-
-  const afterStatus = await kvm.getStatus(next.split);
-  const durationMs = Date.now() - startedAt;
-  if (usbMovedToPeer) {
-    logger.warn("kvm", "kvm.swap_usb_detached", `Swapped layout to ${nextLayout}; monitor USB hub moved to Peer Host`, {
-      durationMs,
-      meta: { layout: nextLayout, hubAttachedToMac: usbAfter.hubAttachedToMac, serverRunning: afterStatus.serverRunning },
-    });
-  } else {
-    logger.info("kvm", "kvm.swap_layout", `Swapped layout to ${nextLayout}`, {
-      durationMs,
-      meta: { layout: nextLayout, pbpSwapped, serverRunning: afterStatus.serverRunning },
-    });
-  }
-  emitEvent("state_changed", { reason: "kvm_swap", layout: nextLayout, usbMovedToPeer });
-  return {
-    ok: true as const,
-    layout: nextLayout,
-    pbpSwapped,
-    usbMovedToPeer,
-    usbHub: usbAfter,
-    ...(afterAudio ? { audio: afterAudio } : {}),
-    kvm: afterStatus,
-    config: redactConfig(next),
-    durationMs,
-  };
-}
-
-async function handleWindowsWake(ctx: AppContext, set: { status?: number | string }) {
+async function handleWindowsWake(
+  ctx: BridgeRouteContext,
+  request: Request,
+  server: Parameters<AppContext["resolvePeerIp"]>[1],
+  set: { status?: number | string; headers: Record<string, string | number | string[] | undefined> }
+) {
   const { ddc, kvm, store, logger } = ctx;
   const startedAt = Date.now();
   const cfg = store.read();
-  const peerMac =
-    cfg.hosts.find((h) => h.role === "peer" && h.wolMac)?.wolMac ?? cfg.hosts.find((h) => h.wolMac)?.wolMac;
-  const res = await kvm.wakeWindows({ mac: peerMac, ddc });
+  const peerHost =
+    cfg.hosts.find((h) => h.role === "peer" && h.wolMac) ?? cfg.hosts.find((h) => h.wolMac);
+  if (ctx.powerManager && peerHost) {
+    const clientIp = ctx.auth.extractClientIp(request, ctx.resolvePeerIp(request, server));
+    const res = await ctx.powerManager.wakeHost(peerHost.id, { wait: false, clientIp });
+    if (res.rateLimited) {
+      set.status = 429;
+      set.headers["Retry-After"] = String(res.retryAfterSec ?? 60);
+    } else if (!res.ok) {
+      set.status = res.error === "wol_mac_not_configured" ? 400 : 502;
+    }
+    return { ...res, via: res.via === "panedeck-hw" ? "panedeck-hw-wol" : res.via };
+  }
+  const res = await kvm.wakeWindows({ mac: peerHost?.wolMac, broadcast: peerHost?.broadcastIp, ddc });
   const durationMs = Date.now() - startedAt;
   logger.record({
     level: res.ok ? "info" : "error",
@@ -385,16 +250,32 @@ async function handleWindowsWake(ctx: AppContext, set: { status?: number | strin
   return { ...res, durationMs };
 }
 
-async function handlePrimaryWake(ctx: AppContext, set: { status?: number | string }) {
+async function handlePrimaryWake(
+  ctx: BridgeRouteContext,
+  request: Request,
+  server: Parameters<AppContext["resolvePeerIp"]>[1],
+  set: { status?: number | string; headers: Record<string, string | number | string[] | undefined> }
+) {
   const { store, logger } = ctx;
   const startedAt = Date.now();
   const cfg = store.read();
-  const primaryMac = cfg.hosts.find((h) => h.role === "primary" && h.wolMac)?.wolMac;
-  if (!primaryMac) {
+  const primaryHost = cfg.hosts.find((h) => h.role === "primary" && h.wolMac);
+  if (!primaryHost?.wolMac) {
     set.status = 400;
     return { ok: false as const, via: "none", error: "primary_wol_mac_not_configured", durationMs: 0 };
   }
-  const res = await sendLanWolPacket(primaryMac);
+  if (ctx.powerManager) {
+    const clientIp = ctx.auth.extractClientIp(request, ctx.resolvePeerIp(request, server));
+    const res = await ctx.powerManager.wakeHost(primaryHost.id, { wait: false, clientIp });
+    if (res.rateLimited) {
+      set.status = 429;
+      set.headers["Retry-After"] = String(res.retryAfterSec ?? 60);
+    } else if (!res.ok) {
+      set.status = 502;
+    }
+    return { ...res, via: res.via === "panedeck-hw" ? "panedeck-hw-wol" : res.via };
+  }
+  const res = await sendLanWolPacket(primaryHost.wolMac, primaryHost.broadcastIp ? [primaryHost.broadcastIp] : []);
   const durationMs = Date.now() - startedAt;
   logger.record({
     level: res.ok ? "info" : "error",
@@ -409,7 +290,7 @@ async function handlePrimaryWake(ctx: AppContext, set: { status?: number | strin
   return { ok: res.ok, via: res.ok ? "hub-udp" : "none", ...(res.error ? { error: res.error } : {}), durationMs };
 }
 
-export function createBridgeRoutes(ctx: AppContext) {
+export function createBridgeRoutes(ctx: BridgeRouteContext) {
   const { kvm, audio, store } = ctx;
   return new Elysia({ prefix: "/api" })
     .get("/kvm/status", async () => {
@@ -421,12 +302,12 @@ export function createBridgeRoutes(ctx: AppContext) {
       return { ok: true as const, kvm: { ...st, provider: st.provider ?? config.modules.kvmProvider } };
     })
     .post("/kvm/start", ({ set }) => handleKvmStart(ctx, set))
-    .post("/kvm/stop", () => handleKvmStop(ctx))
+    .post("/kvm/stop", ({ set }) => handleKvmStop(ctx, set))
     .get("/audio/status", async () => ({ ok: true as const, audio: await audio.getStatus(store.read().audio) }))
     .post("/audio/start", ({ set }) => handleAudioStart(ctx, set))
-    .post("/audio/stop", () => handleAudioStop(ctx))
-    .post("/workflow/stop-all", () => handleWorkflowStopAll(ctx))
+    .post("/audio/stop", ({ set }) => handleAudioStop(ctx, set))
+    .post("/workflow/stop-all", ({ set }) => handleWorkflowStopAll(ctx, set))
     .post("/kvm/swap-layout", () => handleKvmSwapLayout(ctx))
-    .post("/windows/wake", ({ set }) => handleWindowsWake(ctx, set))
-    .post("/primary/wake", ({ set }) => handlePrimaryWake(ctx, set));
+    .post("/windows/wake", ({ request, server, set }) => handleWindowsWake(ctx, request, server, set))
+    .post("/primary/wake", ({ request, server, set }) => handlePrimaryWake(ctx, request, server, set));
 }

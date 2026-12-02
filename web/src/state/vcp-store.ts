@@ -38,6 +38,8 @@ export interface VcpStore {
   clearAllTimers(): void;
   getDisplayEpoch(): number;
   resetForDisplaySwitch(): void;
+  beginWrite(code: string): number;
+  completeWrite(code: string, seq: number, confirmedValue: number | null): boolean;
   syncFromState(data: MonitorStatePayload): void;
   applyConfirmedVcp(code: string, value: number): void;
   subscribeCode(code: string, listener: () => void): () => void;
@@ -48,6 +50,7 @@ class VcpStoreImpl implements VcpStore {
   private readonly liveValues = new Map<string, number>(Object.entries(DEFAULT_VCP_VALUES));
   private readonly confirmedValues = new Map<string, number | null>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly writeSeq = new Map<string, number>();
   private readonly codeListeners = new Map<string, Set<() => void>>();
   private readonly pendingListeners = new Set<() => void>();
   private pendingSnapshot: Record<string, boolean> = {};
@@ -139,15 +142,44 @@ class VcpStoreImpl implements VcpStore {
   resetForDisplaySwitch() {
     this.displayEpoch += 1;
     this.clearAllTimers();
-    const prev = this.pendingSnapshot;
-    const hadPending = Object.values(prev).some(Boolean);
-    if (hadPending || Object.keys(prev).length > 0) {
-      this.pendingSnapshot = {};
-      for (const k of Object.keys(prev)) {
-        if (prev[k]) this.emitCode(normalizeVcpKey(k));
-      }
-      this.emitPending();
+    this.writeSeq.clear();
+    const touched = new Set<string>([
+      ...Object.keys(this.pendingSnapshot),
+      ...this.confirmedValues.keys(),
+      ...this.liveValues.keys(),
+    ]);
+    this.pendingSnapshot = {};
+    this.confirmedValues.clear();
+    this.liveValues.clear();
+    for (const [k, v] of Object.entries(DEFAULT_VCP_VALUES)) {
+      this.liveValues.set(k, v);
     }
+    for (const k of touched) {
+      this.emitCode(normalizeVcpKey(k));
+    }
+    this.emitPending();
+  }
+
+  beginWrite(code: string): number {
+    const key = normalizeVcpKey(code);
+    const seq = (this.writeSeq.get(key) ?? 0) + 1;
+    this.writeSeq.set(key, seq);
+    this.setPending(key, true);
+    return seq;
+  }
+
+  completeWrite(code: string, seq: number, confirmedValue: number | null): boolean {
+    const key = normalizeVcpKey(code);
+    if ((this.writeSeq.get(key) ?? 0) !== seq) {
+      return false;
+    }
+    if (!this.timers.has(key)) {
+      this.setPending(key, false);
+    }
+    if (confirmedValue !== null) {
+      this.setConfirmed(key, confirmedValue);
+    }
+    return true;
   }
 
   syncFromState(data: MonitorStatePayload) {

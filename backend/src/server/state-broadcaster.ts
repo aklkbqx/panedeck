@@ -12,6 +12,25 @@ function normalizePeripheralsIdentity(raw: unknown): string[] {
   return raw.map((item) => String(item)).sort();
 }
 
+function normalizeHostsStatusFingerprint(raw: unknown): Array<unknown> {
+  if (!raw || typeof raw !== "object") return [];
+  const entries = raw as Record<string, Record<string, unknown> | undefined>;
+  return Object.keys(entries)
+    .sort()
+    .map((id) => {
+      const st = entries[id];
+      if (!st || typeof st !== "object") return [id, null];
+      return [
+        id,
+        st.powerState ?? null,
+        st.wakeStage ?? null,
+        Boolean(st.agentReachable),
+        Boolean(st.remoteReady),
+        st.lockScreenActive ?? null,
+      ];
+    });
+}
+
 export function computeStateFingerprint(state: Record<string, unknown>): string {
   const disp = (state.display ?? {}) as Record<string, unknown>;
   const usb = (state.usbHub ?? {}) as Record<string, unknown>;
@@ -71,6 +90,7 @@ export function computeStateFingerprint(state: Record<string, unknown>): string 
       vals["0xDC"]?.current,
     ],
     pbpVcp: [pbpVcpKey, customPbpValue],
+    hosts: normalizeHostsStatusFingerprint(state.hostsStatus),
     layout: split.layout ?? null,
     profileId: cfg.profileId ?? null,
   });
@@ -95,46 +115,17 @@ export function createStateBroadcaster(opts: {
   let timer: ReturnType<typeof setInterval> | null = null;
   let pushTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlight = false;
+  let pendingPush = false;
+  let pendingForce = false;
   const lastFingerprints = new Map<string, string>();
 
   const keyFor = (svc: number | null) => (svc === null ? "primary" : `svc:${svc}`);
 
-  const tick = async (force = false) => {
-    if (inFlight || opts.hub.wsClients.size === 0) return;
-    if (!force && opts.isBusy?.()) return;
-    opts.hub.pruneStaleWs();
-    if (opts.hub.wsClients.size === 0) {
-      stop();
-      return;
+  const pruneFingerprints = (activeTargets: Array<number | null>) => {
+    const activeKeys = new Set(activeTargets.map(keyFor));
+    for (const k of lastFingerprints.keys()) {
+      if (!activeKeys.has(k)) lastFingerprints.delete(k);
     }
-    inFlight = true;
-    try {
-      const targets = opts.hub.activeServiceIndices();
-      for (const svc of targets) {
-        const snapshot = await opts.fetchState(svc);
-        if (!snapshot) continue;
-        const fp = computeStateFingerprint(snapshot);
-        const k = keyFor(svc);
-        if (force || lastFingerprints.get(k) !== fp) {
-          lastFingerprints.set(k, fp);
-          opts.hub.emit("state_snapshot", { state: snapshot }, { serviceIndex: svc });
-        }
-      }
-    } finally {
-      inFlight = false;
-    }
-  };
-
-  const pushNow = async (serviceIndex?: number | null) => {
-    if (opts.hub.wsClients.size === 0) return;
-    if (serviceIndex !== undefined) {
-      const snapshot = await opts.fetchState(serviceIndex);
-      if (!snapshot) return;
-      lastFingerprints.set(keyFor(serviceIndex), computeStateFingerprint(snapshot));
-      opts.hub.emit("state_snapshot", { state: snapshot }, { serviceIndex });
-      return;
-    }
-    await tick(true);
   };
 
   const schedulePush = (delayMs = 200) => {
@@ -146,6 +137,78 @@ export function createStateBroadcaster(opts: {
     }, delayMs);
   };
 
+  const tick = async (force = false) => {
+    if (opts.hub.wsClients.size === 0) return;
+    if (inFlight) {
+      pendingPush = true;
+      if (force) pendingForce = true;
+      return;
+    }
+    if (!force && opts.isBusy?.()) {
+      schedulePush(300);
+      return;
+    }
+    opts.hub.pruneStaleWs();
+    if (opts.hub.wsClients.size === 0) {
+      stop();
+      return;
+    }
+    inFlight = true;
+    try {
+      const targets = opts.hub.activeServiceIndices();
+      pruneFingerprints(targets);
+      for (const svc of targets) {
+        let snapshot: Record<string, unknown> | null = null;
+        try {
+          snapshot = await opts.fetchState(svc);
+        } catch {
+          // Skip transient state fetch error so periodic broadcaster loop never crashes
+          continue;
+        }
+        if (!snapshot) continue;
+        const fp = computeStateFingerprint(snapshot);
+        const k = keyFor(svc);
+        if (force || lastFingerprints.get(k) !== fp) {
+          lastFingerprints.set(k, fp);
+          opts.hub.emit("state_snapshot", { state: snapshot }, { serviceIndex: svc });
+        }
+      }
+    } finally {
+      inFlight = false;
+      if (pendingPush && opts.hub.wsClients.size > 0) {
+        const nextForce = pendingForce;
+        pendingPush = false;
+        pendingForce = false;
+        if (nextForce) {
+          void tick(true);
+        } else {
+          schedulePush(100);
+        }
+      } else {
+        pendingPush = false;
+        pendingForce = false;
+      }
+    }
+  };
+
+  const pushNow = async (serviceIndex?: number | null) => {
+    if (opts.hub.wsClients.size === 0) return;
+    if (serviceIndex !== undefined) {
+      let snapshot: Record<string, unknown> | null = null;
+      try {
+        snapshot = await opts.fetchState(serviceIndex);
+      } catch {
+        // Skip transient snapshot fetch error on explicit pushNow
+        return;
+      }
+      if (!snapshot) return;
+      lastFingerprints.set(keyFor(serviceIndex), computeStateFingerprint(snapshot));
+      opts.hub.emit("state_snapshot", { state: snapshot }, { serviceIndex });
+      return;
+    }
+    await tick(true);
+  };
+
   const start = () => {
     if (timer) return;
     timer = setInterval(() => {
@@ -154,6 +217,8 @@ export function createStateBroadcaster(opts: {
   };
 
   const stop = () => {
+    pendingPush = false;
+    pendingForce = false;
     if (pushTimer) {
       clearTimeout(pushTimer);
       pushTimer = null;

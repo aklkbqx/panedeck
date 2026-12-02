@@ -828,23 +828,43 @@ describe("PaneDeck API Security, Auth, PIN & Zero-Trust", () => {
         ).status
       ).toBe(200);
 
-      // Direct loopback request auto-unlocks cleanly
+      // Direct loopback GET /api/auth/status is strictly read-only (no cookie issuance on GET) and reports autoUnlockEligible
       simulatedPeerIp = "127.0.0.1";
-      const localRes = await app.handle(
+      const localStatusRes = await app.handle(
         new Request("http://127.0.0.1:3190/api/auth/status", {
           headers: { host: "127.0.0.1:3190" },
+        })
+      );
+      expect(localStatusRes.status).toBe(200);
+      expect(localStatusRes.headers.getSetCookie()).toEqual([]);
+      const localStatusJson = (await localStatusRes.json()) as {
+        authenticated: boolean;
+        autoUnlockEligible?: boolean;
+        autoUnlockScope?: string | null;
+        manualLocked?: boolean;
+        publicHttpsUrl?: string;
+      };
+      expect(localStatusJson.authenticated).toBe(false);
+      expect(localStatusJson.autoUnlockEligible).toBe(true);
+      expect(localStatusJson.autoUnlockScope).toBe("localhost");
+      expect(localStatusJson.manualLocked).toBe(false);
+      expect(localStatusJson.publicHttpsUrl).toBe(testOrigin);
+
+      // Explicit POST /api/auth/local-unlock issues session cookies cleanly
+      const localRes = await app.handle(
+        new Request("http://127.0.0.1:3190/api/auth/local-unlock", {
+          method: "POST",
+          headers: { host: "127.0.0.1:3190", origin: "http://127.0.0.1:3190" },
         })
       );
       expect(localRes.status).toBe(200);
       const localJson = (await localRes.json()) as {
         authenticated: boolean;
         authMethod?: string;
-        publicHttpsUrl?: string;
         csrfToken?: string;
       };
       expect(localJson.authenticated).toBe(true);
       expect(localJson.authMethod).toBe("local");
-      expect(localJson.publicHttpsUrl).toBe(testOrigin);
       const localCookies = localRes.headers
         .getSetCookie()
         .filter((c) => !c.includes("Max-Age=0"))
@@ -882,13 +902,30 @@ describe("PaneDeck API Security, Auth, PIN & Zero-Trust", () => {
         }
       }
 
-      // Direct RFC1918 LAN auto-unlocks cleanly without bypassing Step-Up
+      // Direct RFC1918 LAN reports autoUnlockEligible=true on GET and unlocks cleanly via POST /api/auth/local-unlock without bypassing Step-Up
       simulatedPeerIp = "192.168.50.10";
+      const lanStatusJson = (await (
+        await app.handle(
+          new Request("http://192.168.50.2:3190/api/auth/status", {
+            headers: { host: "192.168.50.2:3190" },
+          })
+        )
+      ).json()) as {
+        authenticated: boolean;
+        autoUnlockEligible?: boolean;
+        autoUnlockScope?: string | null;
+      };
+      expect(lanStatusJson.authenticated).toBe(false);
+      expect(lanStatusJson.autoUnlockEligible).toBe(true);
+      expect(lanStatusJson.autoUnlockScope).toBe("lan");
+
       const lanRes = await app.handle(
-        new Request("http://192.168.50.2:3190/api/auth/status", {
-          headers: { host: "192.168.50.2:3190" },
+        new Request("http://192.168.50.2:3190/api/auth/local-unlock", {
+          method: "POST",
+          headers: { host: "192.168.50.2:3190", origin: "http://192.168.50.2:3190" },
         })
       );
+      expect(lanRes.status).toBe(200);
       const lanJson = (await lanRes.json()) as {
         authenticated: boolean;
         authMethod?: string;
@@ -905,10 +942,11 @@ describe("PaneDeck API Security, Auth, PIN & Zero-Trust", () => {
             headers: { host: "192.168.50.2:3190", "cf-connecting-ip": "192.168.50.10" },
           })
         )
-      ).json()) as { authenticated: boolean };
+      ).json()) as { authenticated: boolean; autoUnlockEligible?: boolean };
       expect(lanTunnelJson.authenticated).toBe(false);
+      expect(lanTunnelJson.autoUnlockEligible).toBe(false);
 
-      // Explicit logout sets manual lock cookie so status stays locked until explicit local unlock
+      // Explicit logout sets manual lock cookie so status reports manualLocked=true until explicit local unlock
       simulatedPeerIp = "127.0.0.1";
       const logoutRes = await app.handle(
         new Request("http://127.0.0.1:3190/api/auth/logout", {
@@ -933,9 +971,10 @@ describe("PaneDeck API Security, Auth, PIN & Zero-Trust", () => {
             headers: { host: "127.0.0.1:3190", cookie: lockCookie },
           })
         )
-      ).json()) as { authenticated: boolean; autoUnlockEligible?: boolean };
+      ).json()) as { authenticated: boolean; autoUnlockEligible?: boolean; manualLocked?: boolean };
       expect(afterLogoutStatus.authenticated).toBe(false);
       expect(afterLogoutStatus.autoUnlockEligible).toBe(true);
+      expect(afterLogoutStatus.manualLocked).toBe(true);
 
       // External /auth/local-unlock is rejected; direct loopback succeeds
       expect(

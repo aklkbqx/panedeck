@@ -9,13 +9,38 @@ function argVal(flag: string): string | undefined {
   return idx >= 0 ? process.argv[idx + 1] : undefined;
 }
 
+function resolveTargetPlatform(target?: string): { osLabel: string; arch: string; isWindows: boolean } {
+  if (!target) {
+    const isWin = process.platform === "win32";
+    return { osLabel: isWin ? "windows" : process.platform, arch: process.arch, isWindows: isWin };
+  }
+  const low = target.toLowerCase();
+  const isWindows = low.includes("windows");
+  const osLabel = isWindows
+    ? "windows"
+    : low.includes("darwin") || low.includes("macos")
+      ? "darwin"
+      : low.includes("linux")
+        ? "linux"
+        : process.platform;
+  const arch = low.includes("arm64") || low.includes("aarch64")
+    ? "arm64"
+    : low.includes("x64") || low.includes("x86_64") || low.includes("amd64")
+      ? "x64"
+      : process.arch;
+  return { osLabel, arch, isWindows };
+}
+
 const version = argVal("--version") ?? `v${APP_VERSION}`;
 const target = argVal("--target");
+const cliBinOverride = argVal("--cli-bin");
+const hwBinOverride = argVal("--hw-bin");
 const dryRun = process.argv.includes("--dry-run");
-const isWindows = process.platform === "win32" || Boolean(target?.includes("windows"));
-const osLabel = isWindows ? "windows" : process.platform;
+const { osLabel, arch: targetArch, isWindows } = resolveTargetPlatform(target);
+const hostOsLabel = process.platform === "win32" ? "windows" : process.platform;
+const isCrossTarget = Boolean(target && (osLabel !== hostOsLabel || targetArch !== process.arch));
 const binExt = isWindows ? ".exe" : "";
-const stageDir = join(REPO_ROOT, "dist", `${version}-${osLabel}-${process.arch}`);
+const stageDir = join(REPO_ROOT, "dist", `${version}-${osLabel}-${targetArch}`);
 const binDir = join(stageDir, "bin");
 const libexecDir = join(stageDir, "libexec", "panedeck");
 const cliRelPath = `bin/panedeck${binExt}`;
@@ -35,17 +60,20 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
+const webDistSrc = join(REPO_ROOT, "web", "dist");
+const hasWebDist = existsSync(webDistSrc);
+
 const manifest = {
   ok: true,
   version,
   platform: osLabel,
-  arch: process.arch,
+  arch: targetArch,
   target: target ?? "native",
   dryRun,
-  outputDir: `dist/${version}-${osLabel}-${process.arch}`,
+  outputDir: `dist/${version}-${osLabel}-${targetArch}`,
   binaries: [cliRelPath, serverRelPath, hwRelPath],
   bundledAssets: [
-    "libexec/panedeck/web/dist",
+    ...(hasWebDist ? ["libexec/panedeck/web/dist"] : []),
     "libexec/panedeck/profiles",
     "libexec/panedeck/config.default.json",
   ],
@@ -54,6 +82,30 @@ const manifest = {
 if (dryRun) {
   console.log(JSON.stringify(manifest, null, 2));
   process.exit(0);
+}
+
+if (!hasWebDist) {
+  console.error("Missing required web/dist assets (run `bun run build:web` first):", webDistSrc);
+  process.exit(1);
+}
+
+if (isCrossTarget && (!cliBinOverride || !hwBinOverride)) {
+  console.error(
+    `Refusing to bundle host (${hostOsLabel}-${process.arch}) native Rust binaries into cross-target ${osLabel}-${targetArch}. ` +
+      `Pass --cli-bin <path> and --hw-bin <path> built for ${osLabel}-${targetArch}.`
+  );
+  process.exit(1);
+}
+
+const cliBinSrc = cliBinOverride ?? join(REPO_ROOT, "backend", "native", `panedeck-bin${binExt}`);
+const hwBinSrc = hwBinOverride ?? join(REPO_ROOT, "backend", "native", `panedeck-hw-bin${binExt}`);
+const missingNativeBins = [cliBinSrc, hwBinSrc].filter((p) => !existsSync(p));
+if (missingNativeBins.length > 0) {
+  console.error(
+    "Missing required native binaries (run `bun run build:cli` first):",
+    missingNativeBins
+  );
+  process.exit(1);
 }
 
 mkdirSync(binDir, { recursive: true });
@@ -74,15 +126,8 @@ if (res.status !== 0) {
   process.exit(res.status ?? 1);
 }
 
-const cliBinSrc = join(REPO_ROOT, "backend", "native", `panedeck-bin${binExt}`);
-if (existsSync(cliBinSrc)) {
-  cpSync(cliBinSrc, join(stageDir, cliRelPath));
-}
-
-const hwBinSrc = join(REPO_ROOT, "backend", "native", `panedeck-hw-bin${binExt}`);
-if (existsSync(hwBinSrc)) {
-  cpSync(hwBinSrc, join(stageDir, hwRelPath));
-}
+cpSync(cliBinSrc, join(stageDir, cliRelPath));
+cpSync(hwBinSrc, join(stageDir, hwRelPath));
 
 for (const [srcRel, dstRel] of [
   ["web/dist", "web/dist"],

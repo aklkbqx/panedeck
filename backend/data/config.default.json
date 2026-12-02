@@ -15,7 +15,10 @@
     "kvmProvider": "deskflow",
     "audio": true,
     "audioProvider": "sonobus-aoo",
-    "peerRelay": false
+    "peerRelay": false,
+    "wol": true,
+    "remote": true,
+    "remoteProvider": "apollo-webrtc"
   },
   "usbHubBinding": {
     "vidPid": ""

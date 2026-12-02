@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { Download, RefreshCw, Trash2 } from "lucide-react";
 import { useI18n } from "../i18n";
-import { getLogsExportUrl, type LogCategory, type LogEntry, type LogLevel } from "../lib/api";
+import { fetchLogs, getLogsExportUrl, type LogCategory, type LogEntry, type LogLevel } from "../lib/api";
+import { isBrowserDemoMode } from "../lib/demo-transport";
 import { ActionButton } from "./ui/Button";
 import { SearchInput } from "./ui/SearchInput";
 import { Skeleton } from "./ui/Skeleton";
@@ -47,6 +49,7 @@ export function ActivityLogsPanel({
 }: ActivityLogsPanelProps) {
   const { t, locale } = useI18n();
   const logs = useActivityLogs({ active, latestEntry, compact, fullHeight });
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const actionControls = (
     <div className="flex shrink-0 items-center gap-1.5">
@@ -68,10 +71,27 @@ export function ActivityLogsPanel({
           size="sm"
           aria-label={t("logs.export")}
           onClick={() => {
-            const a = document.createElement("a");
-            a.href = getLogsExportUrl();
-            a.download = "panedeck-logs.jsonl";
-            a.click();
+            if (!isBrowserDemoMode()) {
+              const a = document.createElement("a");
+              a.href = getLogsExportUrl();
+              a.download = "panedeck-logs.jsonl";
+              a.click();
+              return;
+            }
+            void (async () => {
+              const res = await fetchLogs({ limit: 500 }).catch(() => null);
+              const items = res?.ok && Array.isArray(res.entries) ? res.entries : logs.entries;
+              const ndjson =
+                items.map((item) => JSON.stringify(item)).join("\n") +
+                (items.length > 0 ? "\n" : "");
+              const blob = new Blob([ndjson], { type: "application/x-ndjson;charset=utf-8" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = "panedeck-logs.jsonl";
+              a.click();
+              URL.revokeObjectURL(url);
+            })();
           }}
           className="min-h-[40px] min-w-[40px] px-2.5 text-[12px] lg:min-h-[36px] lg:min-w-0"
         >
@@ -79,22 +99,48 @@ export function ActivityLogsPanel({
           <span className="hidden sm:inline">{t("logs.export")}</span>
         </ActionButton>
       </HintTooltip>
-      <HintTooltip content={t("logs.clear")}>
-        <ActionButton
-          variant="fault-soft"
-          size="sm"
-          disabled={!logs.hasStoredLogs}
-          loading={logs.clearing}
-          aria-label={t("logs.clear")}
-          onClick={() => void logs.handleClear()}
-          className="min-h-[40px] min-w-[40px] px-2.5 text-[12px] lg:min-h-[36px] lg:min-w-0"
-        >
-          {!logs.clearing && <Trash2 className="h-3.5 w-3.5" />}
-          <span className="hidden sm:inline">
-            {logs.clearing ? t("logs.clearing") : t("logs.clear")}
-          </span>
-        </ActionButton>
-      </HintTooltip>
+      {confirmClear && logs.hasStoredLogs ? (
+        <div className="flex items-center gap-1.5">
+          <ActionButton
+            variant="fault"
+            size="sm"
+            loading={logs.clearing}
+            onClick={() => {
+              setConfirmClear(false);
+              void logs.handleClear();
+            }}
+            className="min-h-[40px] px-2.5 text-[12px] lg:min-h-[36px]"
+          >
+            {logs.clearing ? t("logs.clearing") : t("logs.clearConfirm")}
+          </ActionButton>
+          <ActionButton
+            variant="well"
+            size="sm"
+            disabled={logs.clearing}
+            onClick={() => setConfirmClear(false)}
+            className="min-h-[40px] px-2.5 text-[12px] lg:min-h-[36px]"
+          >
+            {t("security.cancel")}
+          </ActionButton>
+        </div>
+      ) : (
+        <HintTooltip content={t("logs.clear")}>
+          <ActionButton
+            variant="fault-soft"
+            size="sm"
+            disabled={!logs.hasStoredLogs}
+            loading={logs.clearing}
+            aria-label={t("logs.clear")}
+            onClick={() => setConfirmClear(true)}
+            className="min-h-[40px] min-w-[40px] px-2.5 text-[12px] lg:min-h-[36px] lg:min-w-0"
+          >
+            {!logs.clearing && <Trash2 className="h-3.5 w-3.5" />}
+            <span className="hidden sm:inline">
+              {logs.clearing ? t("logs.clearing") : t("logs.clear")}
+            </span>
+          </ActionButton>
+        </HintTooltip>
+      )}
     </div>
   );
 
@@ -161,7 +207,7 @@ export function ActivityLogsPanel({
                   selected ? "text-signal shadow-(--specular)" : "text-ink-3 hover:text-ink"
                 }`}
               >
-                {lv.label}
+                {lv.id === "" ? t("logsPanel.catAll") : lv.label}
               </ActionButton>
             );
           })}
@@ -178,12 +224,9 @@ export function ActivityLogsPanel({
         }`}
       >
         {logs.loading ? (
-          <div className="flex flex-col gap-2.5 py-3" role="status" aria-label={t("logs.loading")}>
+          <div className="flex flex-col gap-1.5 py-2" role="status" aria-label={t("logs.loading")}>
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="flex items-center justify-between gap-3">
-                <Skeleton className="h-4 w-3/4 rounded-[5px]" />
-                <Skeleton className="h-3.5 w-14 rounded-[4px]" />
-              </div>
+              <Skeleton key={i} className="h-12 w-full rounded-[10px]" />
             ))}
           </div>
         ) : logs.loadError ? (
@@ -196,7 +239,7 @@ export function ActivityLogsPanel({
         ) : logs.entries.length === 0 ? (
           <div className="py-8 text-center text-[13px] text-ink-3">{t("logs.empty")}</div>
         ) : (
-          <div className="divide-y divide-line/70">
+          <div className="flex flex-col gap-1.5 py-1.5">
             {logs.entries.map((entry) => (
               <LogEntryRow
                 key={entry.id}

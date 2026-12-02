@@ -12,7 +12,7 @@ export function ModesSettingsCard({ form }: ModesSettingsCardProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      <SettingSection title={`${form.primaryLabel} (Primary Host)`} accent="signal">
+      <SettingSection title={t("settingsDlg.primaryHostSuffix", { label: form.primaryLabel })} accent="signal">
         <div className="flex flex-col gap-3 py-1">
           <FieldInput
             label={t("settingsDlg.primaryLabel")}
@@ -65,23 +65,25 @@ export function ModesSettingsCard({ form }: ModesSettingsCardProps) {
           >
             <div className="grid grid-cols-2 gap-2.5">
               <FieldInput
+                label={t("settingsDlg.usbVcpCode")}
                 mono
                 value={form.macUsbVcp}
                 onChange={(e) => form.setMacUsbVcp(e.target.value)}
-                placeholder="USB VCP (e.g. 0xE7)"
+                placeholder="0xE7"
               />
               <FieldInput
+                label={t("settingsDlg.usbVcpVal")}
                 mono
                 value={form.macUsbVal}
                 onChange={(e) => form.setMacUsbVal(e.target.value)}
-                placeholder="Value (e.g. 1)"
+                placeholder="1"
               />
             </div>
           </CollapsibleRow>
         </div>
       </SettingSection>
 
-      <SettingSection title={`${form.peerLabel} (Peer Input)`} accent="signal">
+      <SettingSection title={t("settingsDlg.peerInputSuffix", { label: form.peerLabel })} accent="signal">
         <div className="flex flex-col gap-3 py-1">
           <FieldInput
             label={t("settingsDlg.peerLabel")}
@@ -91,7 +93,7 @@ export function ModesSettingsCard({ form }: ModesSettingsCardProps) {
           />
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <SelectField
-              label="Input Source (0x60)"
+              label={t("settingsDlg.inputSource")}
               value={form.winInput}
               onValueChange={form.setWinInput}
               options={form.inputOptions}
@@ -134,16 +136,18 @@ export function ModesSettingsCard({ form }: ModesSettingsCardProps) {
           >
             <div className="grid grid-cols-2 gap-2.5">
               <FieldInput
+                label={t("settingsDlg.usbVcpCode")}
                 mono
                 value={form.winUsbVcp}
                 onChange={(e) => form.setWinUsbVcp(e.target.value)}
-                placeholder="USB VCP (e.g. 0xE7)"
+                placeholder="0xE7"
               />
               <FieldInput
+                label={t("settingsDlg.usbVcpVal")}
                 mono
                 value={form.winUsbVal}
                 onChange={(e) => form.setWinUsbVal(e.target.value)}
-                placeholder="Value (e.g. 2)"
+                placeholder="2"
               />
             </div>
           </CollapsibleRow>

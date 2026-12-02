@@ -47,7 +47,7 @@ mod tests {
 
     #[test]
     fn renders_non_empty_half_block_qr_matrix() {
-        let out = render_terminal_qr("https://panedeck.aklkbqx.com/#pair=ABCD-EFGH-JKLM").unwrap();
+        let out = render_terminal_qr("https://panedeck.example/#pair=ABCD-EFGH-JKLM").unwrap();
         let line_count = out.lines().count();
         assert!(line_count >= 14, "expected QR matrix lines, got {line_count}");
         assert!(out.contains('█'));

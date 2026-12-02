@@ -23,6 +23,7 @@ export function PinSection({
 }: PinSectionProps) {
   const { t, locale } = useI18n();
   const [editingPin, setEditingPin] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [newPin, setNewPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
 
@@ -65,22 +66,48 @@ export function PinSection({
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {pinEnabled && !editingPin && (
-            <ActionButton
-              variant="ghost"
-              size="sm"
-              disabled={busy !== null}
-              loading={busy === "pin:del"}
-              onClick={() => void onRemovePin()}
-              className="px-2.5 text-[12px] text-fault hover:[--button-bg:var(--fault-dim)] hover:text-fault"
-            >
-              <span>{t("security.remove")}</span>
-            </ActionButton>
+            confirmRemove ? (
+              <div className="flex items-center gap-1.5">
+                <ActionButton
+                  variant="fault"
+                  size="sm"
+                  disabled={busy !== null}
+                  loading={busy === "pin:del"}
+                  onClick={() => {
+                    setConfirmRemove(false);
+                    void onRemovePin();
+                  }}
+                >
+                  <span>{t("security.confirmRemove")}</span>
+                </ActionButton>
+                <ActionButton
+                  variant="well"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => setConfirmRemove(false)}
+                >
+                  <span>{t("security.cancel")}</span>
+                </ActionButton>
+              </div>
+            ) : (
+              <ActionButton
+                variant="fault-ghost"
+                size="sm"
+                disabled={busy !== null}
+                loading={busy === "pin:del"}
+                onClick={() => setConfirmRemove(true)}
+                className="px-2.5 text-[12px]"
+              >
+                <span>{t("security.remove")}</span>
+              </ActionButton>
+            )
           )}
           <ActionButton
             variant="bay"
             size="sm"
             disabled={busy !== null}
             onClick={() => {
+              setConfirmRemove(false);
               setEditingPin((v) => !v);
               setNewPin("");
               setConfirmPin("");
@@ -107,7 +134,7 @@ export function PinSection({
             transition={COLLAPSE_TRANSITION}
             className="overflow-hidden"
           >
-            <div className="flex flex-col gap-2.5 rounded-[12px] border border-line bg-chassis/60 p-3">
+            <div className="flex flex-col gap-2.5 rounded-[12px] bg-chassis/60 p-3">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <FieldInput
                   type="password"

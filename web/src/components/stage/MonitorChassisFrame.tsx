@@ -70,33 +70,33 @@ export function MonitorChassisFrame({
     <div className="flex flex-col">
       {/* Borderless Monolithic Hardware Enclosure */}
       <div
-        className={`relative rounded-[14px] bg-[#101217] shadow-[0_14px_34px_-18px_rgba(0,0,0,0.65)] transition-shadow duration-200 ${
+        className={`stage-optical-chassis relative rounded-[14px] transition-shadow duration-200 ${
           compact ? "p-[6px] pb-[7px]" : "p-[8px] pb-[8px]"
-        } ${isTransitioning ? "ring-1 ring-signal/55" : ""}`}
+        }`}
       >
         <BezelLuminanceBar isTransitioning={isTransitioning} asleep={asleep} />
 
         {/* Dark Optical Glass Aperture (dark in BOTH themes — real panels have dark glass) */}
         <div
-          className={`relative flex w-full overflow-hidden rounded-[8px] bg-[#060709] ${aspect.frameClass}`}
+          className={`stage-optical-glass relative flex w-full overflow-hidden rounded-[8px] ${aspect.frameClass}`}
         >
           {children}
         </div>
 
         {/* Lower Bezel Chin: Model Spec Stamp + Hardware Power LED */}
         <div className="mt-[7px] flex items-center justify-between gap-2 px-1">
-          <div className="flex min-w-0 items-center gap-2 font-mono text-[10px] tracking-[0.08em] text-white/45 uppercase">
+          <div className="flex min-w-0 items-center gap-2 font-mono text-[11px] text-white/55">
             <span className="truncate">{modelStamp}</span>
-            <span aria-hidden="true" className="text-white/20">
+            <span aria-hidden="true" className="text-white/25">
               ·
             </span>
             <span className="shrink-0 tabular-nums">{aspect.label}</span>
             {ddcViaRelay && (
               <>
-                <span aria-hidden="true" className="text-white/20">
+                <span aria-hidden="true" className="text-white/25">
                   ·
                 </span>
-                <span className="shrink-0 text-[#caa278]/85">RELAY</span>
+                <span className="shrink-0 text-[#caa278]/90">Relay</span>
               </>
             )}
           </div>

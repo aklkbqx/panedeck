@@ -1,283 +1,405 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use crate::transport::{LogEntry, PeerDiscovery, StateSnapshot, TransportMode, VcpReading};
+use crate::transport::{
+    DisplayInfo, DoctorReport, HostRuntimeStatus, LogEntry, PeerDiscovery, RemoteSessionItem,
+    StateSnapshot, TransportMode, VcpReading,
+};
+use crate::ui::theme::TuiTheme;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TuiView {
-    Overview,
-    VcpInspector,
-    Logs,
-    Peers,
-}
-
-impl TuiView {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Overview => Self::VcpInspector,
-            Self::VcpInspector => Self::Logs,
-            Self::Logs => Self::Peers,
-            Self::Peers => Self::Overview,
-        }
-    }
-
-    pub fn prev(self) -> Self {
-        match self {
-            Self::Overview => Self::Peers,
-            Self::VcpInspector => Self::Overview,
-            Self::Logs => Self::VcpInspector,
-            Self::Peers => Self::Logs,
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn index(self) -> usize {
-        match self {
-            Self::Overview => 0,
-            Self::VcpInspector => 1,
-            Self::Logs => 2,
-            Self::Peers => 3,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TuiAction {
-    Quit,
-    Refresh { full: bool },
-    RefreshVcp,
-    SwitchMode(&'static str),
-    AdjustBrightness(i16),
-    SwapPbp,
-    ToggleUsb,
-    ToggleKvm,
-    ToggleAudio,
-    WakePeer,
-    MirrorRepair,
-    DiscoverPeers,
-}
+pub use super::types::{
+    ConfirmAction, HostsSubPane, LayoutHitMap, LogFilter, PendingSlider, PictureSlider, TuiAction,
+    TuiView,
+};
 
 pub struct AppState {
+    pub theme: TuiTheme,
     pub transport_mode: TransportMode,
+    pub daemon_url: String,
+    pub auth_error: Option<String>,
     pub snapshot: StateSnapshot,
+    pub gamma_brightness: Option<u16>,
     pub selected_display: usize,
     pub active_view: TuiView,
-    pub log_scroll: usize,
+    pub active_slider: PictureSlider,
     pub vcp_snapshot: BTreeMap<String, VcpReading>,
+    pub vcp_scroll: usize,
     pub logs: Vec<LogEntry>,
+    pub log_scroll: usize,
+    pub log_filter: LogFilter,
+    pub hosts_pane: HostsSubPane,
+    pub selected_host: usize,
+    pub remote_sessions: Vec<RemoteSessionItem>,
+    pub remote_max_sessions: usize,
+    pub remote_gateway_configured: bool,
+    pub selected_session: usize,
     pub discovered_peers: Vec<PeerDiscovery>,
+    pub selected_peer: usize,
+    pub doctor: Option<DoctorReport>,
     pub sse_connected: bool,
+    pub loading: bool,
+    pub initial_loaded: bool,
+    pub inflight_count: usize,
+    pub busy_label: Option<String>,
+    pub state_gen: u64,
+    pub spinner_tick: usize,
+    pub last_error: Option<String>,
     pub show_help: bool,
+    pub confirm: Option<ConfirmAction>,
     pub status_toast: Option<(String, bool, Instant)>,
+    pub pending_slider: Option<PendingSlider>,
+    pub pending_display_refresh: Option<Instant>,
+    pub compact_layout: bool,
+    pub dirty: bool,
     pub last_refresh: Instant,
     pub refresh_latency_ms: u64,
     pub should_quit: bool,
+    pub hit_map: LayoutHitMap,
 }
 
 impl AppState {
-    pub fn new(transport_mode: TransportMode, snapshot: StateSnapshot) -> Self {
+    pub fn new(
+        transport_mode: TransportMode,
+        snapshot: StateSnapshot,
+        theme: TuiTheme,
+        daemon_url: String,
+        auth_error: Option<String>,
+    ) -> Self {
+        let initial_loaded = snapshot.ok || !snapshot.displays.is_empty();
         Self {
+            theme,
             transport_mode,
+            daemon_url,
+            auth_error,
             snapshot,
+            gamma_brightness: None,
             selected_display: 0,
-            active_view: TuiView::Overview,
-            log_scroll: 0,
+            active_view: TuiView::Console,
+            active_slider: PictureSlider::Brightness,
             vcp_snapshot: BTreeMap::new(),
+            vcp_scroll: 0,
             logs: Vec::new(),
+            log_scroll: 0,
+            log_filter: LogFilter::All,
+            hosts_pane: HostsSubPane::Hosts,
+            selected_host: 0,
+            remote_sessions: Vec::new(),
+            remote_max_sessions: 2,
+            remote_gateway_configured: false,
+            selected_session: 0,
             discovered_peers: Vec::new(),
+            selected_peer: 0,
+            doctor: None,
             sse_connected: false,
+            loading: !initial_loaded,
+            initial_loaded,
+            inflight_count: 0,
+            busy_label: if initial_loaded { None } else { Some("Connecting…".to_string()) },
+            state_gen: 0,
+            spinner_tick: 0,
+            last_error: None,
             show_help: false,
+            confirm: None,
             status_toast: None,
+            pending_slider: None,
+            pending_display_refresh: None,
+            compact_layout: false,
+            dirty: true,
             last_refresh: Instant::now(),
             refresh_latency_ms: 0,
             should_quit: false,
+            hit_map: LayoutHitMap::default(),
         }
     }
 
+    pub fn begin_work(&mut self, label: impl Into<String>) {
+        self.inflight_count = self.inflight_count.saturating_add(1);
+        self.busy_label = Some(label.into());
+        self.dirty = true;
+    }
+
+    pub fn end_work(&mut self) {
+        self.inflight_count = self.inflight_count.saturating_sub(1);
+        if self.inflight_count == 0 {
+            self.busy_label = None;
+        }
+        self.dirty = true;
+    }
+
+    pub fn next_gen(&mut self) -> u64 {
+        self.state_gen = self.state_gen.wrapping_add(1);
+        self.state_gen
+    }
+
+    pub fn is_daemon(&self) -> bool {
+        matches!(self.transport_mode, TransportMode::Daemon { .. }) && self.auth_error.is_none()
+    }
+
+    pub fn mode_controls_enabled(&self) -> bool {
+        self.is_daemon()
+            || matches!(self.transport_mode, TransportMode::Sim)
+            || self.selected_ddc_supported()
+    }
+
+    pub fn selected_display_info(&self) -> Option<&DisplayInfo> {
+        self.snapshot.displays.get(self.selected_display)
+    }
+
     pub fn selected_service_index(&self) -> Option<usize> {
-        self.snapshot
-            .displays
-            .get(self.selected_display)
+        self.selected_display_info()
             .and_then(|d| d.service_index)
             .or(self.snapshot.selected_service_index)
     }
 
+    pub fn selected_display_id(&self) -> Option<String> {
+        self.selected_display_info().map(|d| d.id.clone())
+    }
+
+    pub fn selected_ddc_supported(&self) -> bool {
+        if let Some(d) = self.selected_display_info() {
+            if d.ddc_supported {
+                return true;
+            }
+            // Daemon peer-relay DDC (e.g. windows-relay) drives the primary display even if
+            // local OS display enumeration reports software-gamma.
+            if self.is_daemon()
+                && self.snapshot.ddc.ok
+                && (self.selected_display == 0
+                    || d.service_index == self.snapshot.selected_service_index)
+            {
+                return true;
+            }
+            return false;
+        }
+        self.snapshot.ddc.ok
+    }
+
+    pub fn current_brightness(&self) -> Option<(u16, u16, bool)> {
+        if let Some(v) = self.snapshot.ddc.values.get("0x10") {
+            return Some((v.current, v.max.max(100), false));
+        }
+        self.gamma_brightness.map(|g| (g, 100, true))
+    }
+
+    pub fn sorted_hosts(&self) -> Vec<(&String, &HostRuntimeStatus)> {
+        self.snapshot.hosts_status.iter().collect()
+    }
+
+    pub fn filtered_logs(&self) -> Vec<&LogEntry> {
+        self.logs
+            .iter()
+            .filter(|e| self.log_filter.matches(&e.level))
+            .collect()
+    }
+
+    pub fn active_vcp_map(&self) -> &BTreeMap<String, VcpReading> {
+        if self.vcp_snapshot.is_empty() {
+            &self.snapshot.ddc.values
+        } else {
+            &self.vcp_snapshot
+        }
+    }
+
+    pub fn clamp_selections(&mut self) {
+        if self.snapshot.displays.is_empty() {
+            self.selected_display = 0;
+        } else {
+            self.selected_display = self.selected_display.min(self.snapshot.displays.len() - 1);
+        }
+        let log_len = self.filtered_logs().len();
+        self.log_scroll = self.log_scroll.min(log_len.saturating_sub(1));
+        let vcp_len = self.active_vcp_map().len();
+        self.vcp_scroll = self.vcp_scroll.min(vcp_len.saturating_sub(1));
+        let host_len = self.snapshot.hosts_status.len();
+        self.selected_host = self.selected_host.min(host_len.saturating_sub(1));
+        self.selected_session = self
+            .selected_session
+            .min(self.remote_sessions.len().saturating_sub(1));
+        self.selected_peer = self
+            .selected_peer
+            .min(self.discovered_peers.len().saturating_sub(1));
+    }
+
     pub fn set_toast(&mut self, msg: impl Into<String>, is_err: bool) {
         self.status_toast = Some((msg.into(), is_err, Instant::now()));
+        self.dirty = true;
     }
 
     pub fn expire_toast(&mut self) {
         if let Some((_, _, at)) = &self.status_toast {
             if at.elapsed().as_secs() >= 4 {
                 self.status_toast = None;
+                self.dirty = true;
             }
         }
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> Option<TuiAction> {
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            self.should_quit = true;
-            return Some(TuiAction::Quit);
-        }
-
-        match key.code {
-            KeyCode::Char('q') => {
-                self.should_quit = true;
-                return Some(TuiAction::Quit);
-            }
-            KeyCode::Char('?') => {
-                self.show_help = !self.show_help;
-                return None;
-            }
-            KeyCode::Esc if self.show_help => {
-                self.show_help = false;
-                return None;
-            }
-            _ if self.show_help => return None,
-            _ => {}
-        }
-
-        match key.code {
-            KeyCode::Tab => {
-                self.active_view = self.active_view.next();
-                if self.active_view == TuiView::VcpInspector && self.vcp_snapshot.is_empty() {
-                    return Some(TuiAction::RefreshVcp);
-                }
-                None
-            }
-            KeyCode::BackTab => {
-                self.active_view = self.active_view.prev();
-                if self.active_view == TuiView::VcpInspector && self.vcp_snapshot.is_empty() {
-                    return Some(TuiAction::RefreshVcp);
-                }
-                None
-            }
-            KeyCode::Char('o') => {
-                self.active_view = TuiView::Overview;
-                None
-            }
-            KeyCode::Char('v') => {
-                self.active_view = TuiView::VcpInspector;
-                Some(TuiAction::RefreshVcp)
-            }
-            KeyCode::Char('l') => {
-                self.active_view = TuiView::Logs;
-                None
-            }
-            KeyCode::Char('p') => {
-                self.active_view = TuiView::Peers;
-                None
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                if self.active_view == TuiView::Logs {
-                    let max_scroll = self.logs.len().saturating_sub(1);
-                    self.log_scroll = (self.log_scroll + 1).min(max_scroll);
-                    return None;
-                }
-                if !self.snapshot.displays.is_empty() {
-                    let next = (self.selected_display + 1).min(self.snapshot.displays.len() - 1);
-                    if next != self.selected_display {
-                        self.selected_display = next;
-                        return Some(TuiAction::Refresh { full: false });
-                    }
-                }
-                None
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                if self.active_view == TuiView::Logs {
-                    self.log_scroll = self.log_scroll.saturating_sub(1);
-                    return None;
-                }
-                if self.selected_display > 0 {
-                    self.selected_display -= 1;
-                    return Some(TuiAction::Refresh { full: false });
-                }
-                None
-            }
-            KeyCode::Char('1') => Some(TuiAction::SwitchMode("mac")),
-            KeyCode::Char('2') => Some(TuiAction::SwitchMode("split")),
-            KeyCode::Char('3') => Some(TuiAction::SwitchMode("windows")),
-            KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char(']') => {
-                Some(TuiAction::AdjustBrightness(5))
-            }
-            KeyCode::Char('-') | KeyCode::Char('_') | KeyCode::Char('[') => {
-                Some(TuiAction::AdjustBrightness(-5))
-            }
-            KeyCode::Char('s') => Some(TuiAction::SwapPbp),
-            KeyCode::Char('u') => Some(TuiAction::ToggleUsb),
-            KeyCode::Char('K') => Some(TuiAction::ToggleKvm),
-            KeyCode::Char('a') => Some(TuiAction::ToggleAudio),
-            KeyCode::Char('w') => Some(TuiAction::WakePeer),
-            KeyCode::Char('m') => Some(TuiAction::MirrorRepair),
-            KeyCode::Char('d') => Some(TuiAction::DiscoverPeers),
-            KeyCode::Char('r') => Some(TuiAction::Refresh { full: true }),
-            _ => None,
-        }
+    pub fn spinner_glyph(&self) -> &'static str {
+        const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        FRAMES[self.spinner_tick % FRAMES.len()]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::DisplayInfo;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
     #[test]
-    fn key_handler_transitions_views_displays_and_actions() {
+    fn key_and_mouse_handlers_navigate_tabs_sliders_and_confirm_prompts() {
         let mut snap = StateSnapshot::default();
+        snap.ok = true;
         snap.displays = vec![
-            DisplayInfo {
-                id: "d0".into(),
-                service_index: Some(0),
-                name: "PHL 499P9".into(),
-                ..Default::default()
-            },
-            DisplayInfo {
-                id: "d1".into(),
-                service_index: Some(1),
-                name: "DELL U2723QE".into(),
-                ..Default::default()
-            },
+            DisplayInfo { id: "d0".into(), service_index: Some(0), name: "PHL 499P9".into(), ddc_supported: true, ..Default::default() },
+            DisplayInfo { id: "d1".into(), service_index: Some(1), name: "DELL U2723QE".into(), ddc_supported: false, ..Default::default() },
         ];
+        snap.hosts_status.insert("win-pc".into(), HostRuntimeStatus { host_id: "win-pc".into(), power_state: "online".into(), ..Default::default() });
 
-        let mut app = AppState::new(TransportMode::Sim, snap);
-        assert_eq!(app.active_view, TuiView::Overview);
-
-        assert_eq!(app.handle_key(key(KeyCode::Tab)), Some(TuiAction::RefreshVcp));
-        assert_eq!(app.active_view, TuiView::VcpInspector);
+        let mut app = AppState::new(TransportMode::Sim, snap, TuiTheme::truecolor(), "http://127.0.0.1:3190".into(), None);
         assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
-        assert_eq!(app.active_view, TuiView::Logs);
+        assert_eq!(app.active_view, TuiView::Hosts);
+        assert_eq!(app.handle_key(key(KeyCode::Char('L'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::LockHost("win-pc".into())));
+        assert_eq!(app.handle_key(key(KeyCode::Char('y'))), Some(TuiAction::PowerHost { host_id: "win-pc".into(), action: "lock" }));
+        assert_eq!(app.handle_key(key(KeyCode::Tab)), Some(TuiAction::RefreshVcp));
+        assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
+        assert_eq!(app.handle_key(key(KeyCode::Tab)), Some(TuiAction::RefreshDoctor));
+        assert_eq!(app.active_view, TuiView::Doctor);
 
-        assert_eq!(app.handle_key(key(KeyCode::Char('p'))), None);
-        assert_eq!(app.active_view, TuiView::Peers);
-        assert_eq!(app.handle_key(key(KeyCode::Char('o'))), None);
-        assert_eq!(app.active_view, TuiView::Overview);
-
-        assert_eq!(app.handle_key(key(KeyCode::Char('?'))), None);
-        assert!(app.show_help);
-        assert_eq!(app.handle_key(key(KeyCode::Char('1'))), None);
-        assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-        assert!(!app.show_help);
-
-        assert_eq!(
-            app.handle_key(key(KeyCode::Char('j'))),
-            Some(TuiAction::Refresh { full: false })
-        );
-        assert_eq!(app.selected_display, 1);
-
-        assert_eq!(
-            app.handle_key(key(KeyCode::Char('+'))),
-            Some(TuiAction::AdjustBrightness(5))
-        );
-        assert_eq!(
-            app.handle_key(key(KeyCode::Char('2'))),
-            Some(TuiAction::SwitchMode("split"))
-        );
+        // Mouse tab click hits recorded hit-map rect
+        app.hit_map.tab_rects.push((TuiView::Console, ratatui::layout::Rect::new(50, 0, 11, 1)));
+        let click = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 52, row: 0, modifiers: KeyModifiers::NONE };
+        assert_eq!(app.handle_mouse(click), None);
+        assert_eq!(app.active_view, TuiView::Console);
+        assert_eq!(app.handle_key(key(KeyCode::Right)), Some(TuiAction::AdjustSlider { slider: PictureSlider::Brightness, delta: 5 }));
         assert_eq!(app.handle_key(key(KeyCode::Char('q'))), Some(TuiAction::Quit));
         assert!(app.should_quit);
+    }
+
+    #[test]
+    fn ignores_key_release_enforces_hosts_pane_and_detects_daemon_relay_ddc() {
+        use crossterm::event::{KeyEventKind, KeyEventState};
+
+        let mut snap = StateSnapshot::default();
+        snap.ok = true;
+        snap.ddc.ok = true;
+        snap.ddc.via = Some("windows-relay".into());
+        snap.displays = vec![DisplayInfo {
+            id: "cg-2".into(),
+            service_index: Some(0),
+            name: "PHL 499P9".into(),
+            ddc_supported: false,
+            transport: "software-gamma".into(),
+            ..Default::default()
+        }];
+        snap.hosts_status.insert(
+            "win-pc".into(),
+            HostRuntimeStatus {
+                host_id: "win-pc".into(),
+                power_state: "online".into(),
+                ..Default::default()
+            },
+        );
+        let mut app = AppState::new(
+            TransportMode::Daemon {
+                base_url: "https://rig.example".into(),
+            },
+            snap,
+            TuiTheme::truecolor(),
+            "https://rig.example".into(),
+            None,
+        );
+        // Relay DDC on daemon marks primary display DDC-capable
+        assert!(app.selected_ddc_supported());
+
+        // KeyEventKind::Release must never trigger navigation or actions
+        let rel = KeyEvent {
+            code: KeyCode::Tab,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Release,
+            state: KeyEventState::NONE,
+        };
+        assert_eq!(app.handle_key(rel), None);
+        assert_eq!(app.active_view, TuiView::Console);
+
+        // Hosts tab: `x` ignored while Hosts pane (not Sessions pane) is focused
+        app.active_view = TuiView::Hosts;
+        app.hosts_pane = HostsSubPane::Hosts;
+        app.remote_sessions.push(RemoteSessionItem {
+            id: "rs-1".into(),
+            ..Default::default()
+        });
+        assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
+        assert_eq!(app.confirm, None);
+        app.hosts_pane = HostsSubPane::Sessions;
+        assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::KillSession("rs-1".into())));
+    }
+
+    #[test]
+    fn discards_stale_state_generation_and_applies_vcp_confirmed_incrementally() {
+        use crate::transport::VcpReading;
+        use crate::tui::dispatch::{apply_state_refresh, handle_sse_event, queue_slider_delta};
+
+        let mut snap = StateSnapshot::default();
+        snap.ok = true;
+        snap.ddc.ok = true;
+        snap.ddc.values.insert(
+            "0x10".into(),
+            VcpReading {
+                current: 70,
+                max: 200,
+                vcp_type: 0,
+            },
+        );
+        snap.displays.push(DisplayInfo {
+            id: "d0".into(),
+            service_index: Some(0),
+            ddc_supported: true,
+            ..Default::default()
+        });
+        let mut app = AppState::new(
+            TransportMode::Sim,
+            snap,
+            TuiTheme::truecolor(),
+            "http://127.0.0.1:3190".into(),
+            None,
+        );
+
+        // Slider honors VCP max=200 (5% of 200 = +10 -> 80) and increments state_gen
+        queue_slider_delta(&mut app, PictureSlider::Brightness, 5);
+        assert_eq!(app.snapshot.ddc.values["0x10"].current, 80);
+        assert_eq!(app.pending_slider.as_ref().unwrap().value, 80);
+        let current_gen = app.state_gen;
+
+        // While dragging (pending_slider active), SSE vcp_confirmed must not stomp optimistic value
+        assert!(!handle_sse_event("vcp_confirmed", r#"{"code":"0x10","value":60}"#, &mut app));
+        assert_eq!(app.snapshot.ddc.values["0x10"].current, 80);
+
+        // Stale StateRefreshed (gen < current_gen) MUST NOT revert brightness to 70
+        let mut stale = StateSnapshot::default();
+        stale.ok = true;
+        stale.ddc.values.insert(
+            "0x10".into(),
+            VcpReading {
+                current: 70,
+                max: 200,
+                vcp_type: 0,
+            },
+        );
+        app.pending_slider = None;
+        app.begin_work("Syncing…");
+        apply_state_refresh(&mut app, current_gen - 1, Ok(stale), None, None, None, 10);
+        assert_eq!(app.snapshot.ddc.values["0x10"].current, 80);
+        assert_eq!(app.inflight_count, 0);
+
+        // Incremental SSE vcp_confirmed updates value directly and returns false (no full poll)
+        let needs_poll = handle_sse_event("vcp_confirmed", r#"{"code":"0x10","value":95}"#, &mut app);
+        assert!(!needs_poll);
+        assert_eq!(app.snapshot.ddc.values["0x10"].current, 95);
     }
 }

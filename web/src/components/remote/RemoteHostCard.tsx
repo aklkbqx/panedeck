@@ -1,0 +1,187 @@
+import { Laptop, Monitor, MonitorPlay, Touchpad, Zap } from "lucide-react";
+import { useI18n, type MessageKey } from "../../i18n";
+import type { HostNode, HostRuntimeStatus, RemoteProvider } from "../../lib/api";
+import { ActionButton } from "../ui/Button";
+import { StatusChip } from "../ui/StatusChip";
+
+function providerLabelKey(provider: RemoteProvider): MessageKey {
+  switch (provider) {
+    case "apollo-webrtc":
+      return "remote.providerApollo";
+    case "sunshine-webrtc":
+      return "remote.providerSunshine";
+    case "guacd-rdp-vnc":
+      return "remote.providerGuacd";
+    case "ironrdp-sidecar":
+      return "remote.providerIronrdp";
+    case "touchpad-only":
+      return "remote.providerTouchpad";
+    case "ipkvm":
+      return "remote.providerIpkvm";
+    default:
+      return "remote.providerNone";
+  }
+}
+
+function powerChipTone(st?: HostRuntimeStatus["powerState"]): "lock" | "signal" | "neutral" {
+  if (st === "online") return "lock";
+  if (st === "waking") return "signal";
+  return "neutral";
+}
+
+function powerLabelKey(st?: HostRuntimeStatus["powerState"]): MessageKey {
+  switch (st) {
+    case "online":
+      return "hosts.online";
+    case "sleeping":
+      return "hosts.sleeping";
+    case "waking":
+      return "hosts.waking";
+    case "offline":
+      return "hosts.offline";
+    default:
+      return "hosts.unknown";
+  }
+}
+
+export interface RemoteHostCardProps {
+  host: HostNode;
+  runtime?: HostRuntimeStatus;
+  defaultProvider: RemoteProvider;
+  isWaking: boolean;
+  isConnecting: boolean;
+  onWakeAndRemote: () => void;
+  onConnect: () => void;
+  onConnectTouchpad: () => void;
+  onWakeOnly: () => void;
+}
+
+export function RemoteHostCard({
+  host,
+  runtime,
+  defaultProvider,
+  isWaking,
+  isConnecting,
+  onWakeAndRemote,
+  onConnect,
+  onConnectTouchpad,
+  onWakeOnly,
+}: RemoteHostCardProps) {
+  const { t } = useI18n();
+  const powerState = runtime?.powerState ?? (isWaking ? "waking" : "unknown");
+  const isOnline = powerState === "online";
+  const hasWol = Boolean(host.wolMac);
+  const provider: RemoteProvider =
+    host.remote?.provider && host.remote.provider !== "none"
+      ? host.remote.provider
+      : defaultProvider;
+  const display = runtime?.detectedDisplay;
+  const displayMeta = display
+    ? `${display.width}×${display.height}${display.aspectRatio ? ` · ${display.aspectRatio}` : ""}`
+    : null;
+
+  return (
+    <section className="flex flex-col gap-3.5 rounded-[16px] bg-well/85 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px] bg-bay text-ink-2">
+            {host.os === "macos" ? <Laptop className="h-4 w-4" /> : <Monitor className="h-4 w-4" />}
+          </span>
+          <div className="min-w-0">
+            <h2 className="truncate text-[15px] font-semibold text-ink">{host.label}</h2>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-ink-3">
+              <span className="uppercase">{host.os}</span>
+              <span>·</span>
+              <span>{t(providerLabelKey(provider))}</span>
+              {displayMeta && (
+                <>
+                  <span>·</span>
+                  <span className="tabular-nums">{displayMeta}</span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <StatusChip tone={powerChipTone(powerState)} size="sm" className="shrink-0">
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              isOnline
+                ? "status-pulse bg-lock"
+                : powerState === "waking"
+                  ? "animate-pulse bg-signal"
+                  : "bg-ink-4"
+            }`}
+          />
+          <span>{t(powerLabelKey(powerState))}</span>
+        </StatusChip>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5 rounded-[10px] bg-chassis/65 p-3 font-mono text-[11px] tabular-nums">
+        <div className="min-w-0">
+          <div className="text-[10px] text-ink-4">{t("hosts.ipAddress")}</div>
+          <div className="mt-0.5 truncate text-ink-2">
+            {host.ip || host.peerUrl || t("kvmLab.notConfigured")}
+          </div>
+        </div>
+        <div className="min-w-0">
+          <div className="text-[10px] text-ink-4">{t("hosts.wolMac")}</div>
+          <div className="mt-0.5 truncate text-ink-2">
+            {host.wolMac || t("kvmLab.notConfigured")}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {!isOnline && hasWol ? (
+          <ActionButton
+            variant="signal"
+            size="md"
+            loading={isWaking || isConnecting}
+            onClick={onWakeAndRemote}
+            className="min-h-[44px] min-w-[150px] flex-1"
+          >
+            {!isWaking && !isConnecting && <Zap className="h-4 w-4" />}
+            <span>{t("remote.wakeAndRemote")}</span>
+          </ActionButton>
+        ) : (
+          <ActionButton
+            variant="signal"
+            size="md"
+            loading={isConnecting}
+            onClick={onConnect}
+            className="min-h-[44px] min-w-[140px] flex-1"
+          >
+            {!isConnecting && <MonitorPlay className="h-4 w-4" />}
+            <span>{t("remote.connect")}</span>
+          </ActionButton>
+        )}
+
+        <ActionButton
+          variant="bay"
+          size="md"
+          disabled={isConnecting}
+          onClick={onConnectTouchpad}
+          className="min-h-[44px]"
+        >
+          <Touchpad className="h-4 w-4 text-ink-2" />
+          <span>{t("remote.connectTouchpad")}</span>
+        </ActionButton>
+
+        {!isOnline && hasWol && (
+          <ActionButton
+            variant="well"
+            size="md"
+            disabled={isWaking}
+            onClick={onWakeOnly}
+            aria-label={t("remote.wakeOnly")}
+            className="min-h-[44px] min-w-[44px]"
+          >
+            <Zap className="h-4 w-4 text-signal" />
+            <span className="hidden sm:inline">{t("remote.wakeOnly")}</span>
+          </ActionButton>
+        )}
+      </div>
+    </section>
+  );
+}

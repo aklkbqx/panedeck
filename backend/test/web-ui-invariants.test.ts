@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
@@ -101,15 +101,13 @@ describe("Web UI HeroUI v3, CSP & No-Built-in-Widgets Invariants", () => {
     expect(toasterCount).toBe(1);
   });
 
-  it("enforces borderless tonal surfaces on primary console views and high-contrast ToggleSwitch ON state", () => {
+  it("enforces borderless tonal surfaces across all components and high-contrast ToggleSwitch ON state", () => {
     const borderlessTargets = [
-      ...walkFiles(join(WEB_SRC, "components", "stage"), /\.tsx$/),
-      ...walkFiles(join(WEB_SRC, "components", "deck"), /\.tsx$/),
-      join(WEB_SRC, "components", "shell", "ConsoleView.tsx"),
-      join(WEB_SRC, "components", "PicturePanel.tsx"),
-      join(WEB_SRC, "components", "ui", "StatusChip.tsx"),
+      ...walkFiles(join(WEB_SRC, "components"), /\.tsx$/),
+      join(WEB_SRC, "App.tsx"),
     ];
-    const borderRe = /\bborder-(?:line|line-2|signal|lock-border|fault)\b/;
+    const borderRe =
+      /\bborder-(?:line|line-2|signal|lock-border|fault)\b|\bdivide-[xy]\b|\b[hw]-px\b[^\n]*\bbg-line\b|hover:\[--button-bg:|(?<!focus-visible:)(?<!focus:)\bring-[12]\b/;
     const violations: string[] = [];
     for (const file of borderlessTargets) {
       const content = readFileSync(file, "utf8");
@@ -121,8 +119,192 @@ describe("Web UI HeroUI v3, CSP & No-Built-in-Widgets Invariants", () => {
 
     const css = readFileSync(join(WEB_SRC, "styles.css"), "utf8");
     expect(css).not.toContain("--switch-on: var(--ink);");
+    expect(css).not.toContain("--signal-border");
+    expect(css).not.toContain("--lock-border");
+    expect(css).not.toMatch(/--(?:modal|popover)-shadow:\s*0 0 0 1px/);
+
     const toggleSrc = readFileSync(join(WEB_SRC, "components", "ui", "ToggleSwitch.tsx"), "utf8");
-    expect(toggleSrc).toContain("!bg-signal-fg");
-    expect(toggleSrc).toContain("!m-0");
+    expect(toggleSrc).toContain("[--switch-thumb-offset:0px]");
+    expect(toggleSrc).toContain("start-0");
+    expect(toggleSrc).toContain("bg-signal-fg");
+    expect(toggleSrc).not.toContain("!translate-x-");
+    expect(toggleSrc).not.toContain("!m-0");
+  });
+
+  it("isolates /login from authenticated Console providers and never flashes ConsoleSkeleton before auth", () => {
+    const appSrc = readFileSync(join(WEB_SRC, "App.tsx"), "utf8");
+    expect(appSrc).toContain("<AppShellProviders>");
+    expect(appSrc).not.toContain("<ConsoleProviders>");
+    expect(appSrc).not.toContain("ConsoleTelemetryProvider");
+    expect(appSrc).not.toContain("ConsoleControlsProvider");
+    expect(appSrc).not.toContain("useConsoleTelemetry");
+    expect(appSrc).not.toContain("useConsoleControls");
+    expect(appSrc).not.toMatch(/authState\s*===\s*["']checking["'][\s\S]{0,160}<ConsoleSkeleton/);
+
+    const authSurfaceFiles = [
+      join(WEB_SRC, "components", "LockScreen.tsx"),
+      ...walkFiles(join(WEB_SRC, "components", "auth"), /\.(ts|tsx)$/),
+    ];
+    const leakedConsoleHooks: string[] = [];
+    for (const file of authSurfaceFiles) {
+      const content = readFileSync(file, "utf8");
+      if (/\b(?:useConsoleTelemetry|useConsoleControls|useConsoleActions)\b/.test(content)) {
+        leakedConsoleHooks.push(file.slice(REPO_ROOT.length + 1));
+      }
+    }
+    expect(leakedConsoleHooks).toEqual([]);
+  });
+
+  it("enforces strict CSP, zero-iframe, zero-blob-worker, zero-query-ticket & zero-OS-password invariants across Remote & Hosts views", () => {
+    const requiredRemoteViews = [
+      join(WEB_SRC, "components", "views", "RemoteView.tsx"),
+      join(WEB_SRC, "components", "views", "HostsPowerCard.tsx"),
+      join(WEB_SRC, "components", "views", "settings", "HostsRemoteSettingsCard.tsx"),
+      ...walkFiles(join(WEB_SRC, "components", "remote"), /\.tsx$/),
+      ...walkFiles(join(WEB_SRC, "lib", "remote"), /\.ts$/),
+    ];
+    expect(requiredRemoteViews.length).toBeGreaterThanOrEqual(6);
+
+    const allSourceFiles = walkFiles(WEB_SRC, /\.(ts|tsx)$/);
+    const violations: string[] = [];
+
+    for (const file of allSourceFiles) {
+      const rel = file.slice(REPO_ROOT.length + 1);
+      const stripped = readFileSync(file, "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "");
+
+      if (/<iframe[\s>]/i.test(stripped)) {
+        violations.push(`${rel}: forbidden <iframe>`);
+      }
+      if (/new\s+Worker\s*\(\s*URL\.createObjectURL|new\s+Blob\s*\([\s\S]{0,160}Worker/i.test(stripped)) {
+        violations.push(`${rel}: forbidden blob: Worker`);
+      }
+      if (/\bWebAssembly\b|wasm-unsafe-eval/i.test(stripped)) {
+        violations.push(`${rel}: forbidden browser WASM`);
+      }
+      if (/\/api\/remote\/signal\?[^"'`]*(?:token|ticket)=/i.test(stripped)) {
+        violations.push(`${rel}: forbidden query-string token/ticket on /api/remote/signal`);
+      }
+    }
+
+    const hostSettingsSrc = readFileSync(
+      join(WEB_SRC, "components", "views", "settings", "HostsRemoteSettingsCard.tsx"),
+      "utf8"
+    );
+    const hostProfileSrc = readFileSync(
+      join(WEB_SRC, "components", "views", "settings", "HostRemoteProfileSection.tsx"),
+      "utf8"
+    );
+    for (const src of [hostSettingsSrc, hostProfileSrc]) {
+      expect(src).not.toMatch(/type\s*=\s*["']password["']/i);
+      expect(src).not.toContain("gatewayUrl");
+    }
+
+    // Verify all B4/B5 split Remote, Settings & GPU modules exist cleanly
+    const expectedSplitModules = [
+      "components/remote/RemoteModifierRail.tsx",
+      "components/remote/RemoteViewPopover.tsx",
+      "components/remote/RemoteKeyboardCapture.tsx",
+      "components/remote/RemotePrecisionLoupe.tsx",
+      "components/remote/RemoteMinimizedBar.tsx",
+      "components/remote/RemoteDesktopCanvas.tsx",
+      "components/remote/RemoteHostCard.tsx",
+      "components/views/settings/HostRemoteProfileSection.tsx",
+      "lib/api-types.ts",
+      "lib/remote/remote-gpu-renderer.ts",
+      "lib/remote/remote-signal-transport.ts",
+      "hooks/useIosEdgeSwipeShield.ts",
+    ];
+    for (const relPath of expectedSplitModules) {
+      expect(existsSync(join(WEB_SRC, relPath))).toBe(true);
+    }
+
+    // Verify WebGPU probe-before-getContext & submit-before-close Safari 26 safety invariants
+    const gpuSrc = readFileSync(join(WEB_SRC, "lib", "remote", "remote-gpu-renderer.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    const adapterProbeIdx = gpuSrc.indexOf("gpu.requestAdapter");
+    const deviceProbeIdx = gpuSrc.indexOf("adapter.requestDevice");
+    const getCtxWebGpuIdx = gpuSrc.indexOf('canvas.getContext("webgpu"');
+    expect(adapterProbeIdx).toBeGreaterThan(-1);
+    expect(deviceProbeIdx).toBeGreaterThan(adapterProbeIdx);
+    expect(getCtxWebGpuIdx).toBeGreaterThan(deviceProbeIdx);
+    expect(gpuSrc).toContain("device.queue.submit");
+
+    const workerSrc = readFileSync(join(WEB_SRC, "lib", "remote", "remote-decode.worker.ts"), "utf8");
+    expect(workerSrc).toContain("renderer.render(frame, crop)");
+    expect(workerSrc).toMatch(/finally\s*\{[\s\S]{0,160}frame\.close\(\)/);
+
+    expect(violations).toEqual([]);
+  });
+
+  it("validates PWA manifest.json shortcuts, ConsoleNavContext deep-link allowlist (zero tokens in URL), and Dark/Light optical stage CSS tokens", () => {
+    // 1. PWA manifest.json shortcuts
+    const manifest = JSON.parse(
+      readFileSync(join(WEB_ROOT, "public", "manifest.json"), "utf8")
+    ) as {
+      shortcuts?: Array<{ name?: string; url?: string }>;
+    };
+    expect(Array.isArray(manifest.shortcuts)).toBe(true);
+    const shortcutUrls = (manifest.shortcuts ?? []).map((s) => s.url ?? "");
+    expect(shortcutUrls).toContain("./?view=remote");
+    expect(shortcutUrls).toContain("./?view=remote&action=touchpad");
+    expect(shortcutUrls).toContain("./?view=bridges");
+    const allowedViews = new Set(["console", "remote", "bridges", "inspector", "logs", "security", "settings"]);
+    for (const rawUrl of shortcutUrls) {
+      expect(rawUrl.startsWith("./") || rawUrl.startsWith("/")).toBe(true);
+      expect(rawUrl).not.toMatch(/token=|ticket=|password=|secret=/i);
+      const parsed = new URL(rawUrl, "https://panedeck.local");
+      const view = parsed.searchParams.get("view");
+      const action = parsed.searchParams.get("action");
+      if (view !== null) expect(allowedViews.has(view)).toBe(true);
+      if (action !== null) {
+        expect(view).toBe("remote");
+        expect(action).toBe("touchpad");
+      }
+      for (const key of parsed.searchParams.keys()) {
+        expect(key === "view" || key === "action").toBe(true);
+      }
+    }
+
+    // 2. ConsoleNavContext deep-link allowlist & URL sanitization (zero tokens in URL)
+    const navSrc = readFileSync(join(WEB_SRC, "state", "ConsoleNavContext.tsx"), "utf8");
+    expect(navSrc).toContain("ALLOWED_VIEWS");
+    expect(navSrc).toContain('view === "remote" && rawAction === "touchpad"');
+    expect(navSrc).toContain("window.history.replaceState");
+    expect(navSrc).toContain("new URLSearchParams()");
+    expect(navSrc).not.toMatch(/searchParams\.get\(\s*["'](?:token|ticket|auth|pin)["']\s*\)/i);
+
+    // 3. Dark Obsidian & Light Warm Braun Bone tokens + optical RemoteStage CSS cascade check
+    const css = readFileSync(join(WEB_SRC, "styles.css"), "utf8");
+    const darkBlockMatch = css.match(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/);
+    const lightBlockMatch = css.match(/\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/);
+    expect(darkBlockMatch).not.toBeNull();
+    expect(lightBlockMatch).not.toBeNull();
+    for (const token of ["--chassis:", "--well:", "--bay:", "--ink:", "--signal:", "--lock:", "--fault:", "--scrim:"]) {
+      expect(darkBlockMatch![1]).toContain(token);
+      expect(lightBlockMatch![1]).toContain(token);
+    }
+
+    const remoteStageRule = css.match(/\.remote-stage-surface\s*\{([\s\S]*?)\}/);
+    expect(remoteStageRule).not.toBeNull();
+    expect(remoteStageRule![1]).not.toMatch(/position\s*:\s*fixed/i);
+    expect(remoteStageRule![1]).not.toMatch(/inset\s*:\s*0/i);
+    expect(remoteStageRule![1]).not.toMatch(/background(?:-color)?\s*:/i);
+    expect(css).toContain(".remote-dot-grid");
+
+    const desktopCanvasSrc = readFileSync(
+      join(WEB_SRC, "components", "remote", "RemoteDesktopCanvas.tsx"),
+      "utf8"
+    );
+    expect(desktopCanvasSrc).toContain('data-theme="dark"');
+
+    const touchpadSrc = readFileSync(
+      join(WEB_SRC, "components", "remote", "RemoteTouchpadSurface.tsx"),
+      "utf8"
+    );
+    expect(touchpadSrc).toContain("remote-dot-grid");
+    expect(touchpadSrc).not.toContain('data-theme="dark"');
   });
 });

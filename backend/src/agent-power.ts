@@ -1,0 +1,216 @@
+import { existsSync } from "node:fs";
+import { hostname as osHostname } from "node:os";
+import {
+  APP_VERSION,
+  sanitizeBroadcastIp,
+  sanitizeMacAddress,
+  type HostPowerAction,
+} from "./config";
+import { inspectConnectedDisplays, inspectDisplaySummary, type DdcRunner } from "./ddc";
+import {
+  buildOsPowerCommand,
+  collectLocalMacAddresses,
+  probeTcpDetailed,
+  sendStaggeredWolUdp,
+} from "./hosts/network-probes";
+
+export async function handleAgentRemoteHealth(opts: {
+  ddc: DdcRunner;
+  baseCapabilities: string[];
+  allowPower: boolean;
+  allowInput: boolean;
+}) {
+  const [streamPorts, display] = await Promise.all([
+    Promise.all([47984, 47989, 3389, 5900].map((p) => probeTcpDetailed("127.0.0.1", p, 180))),
+    inspectDisplaySummary(opts.ddc).catch(() => null),
+  ]);
+  const streamDaemonOpen = streamPorts.some((o) => o === "open");
+  return {
+    ok: true as const,
+    service: "panedeck-node-agent",
+    version: APP_VERSION,
+    os: process.platform,
+    host: osHostname().replace(/\.local$/i, ""),
+    capabilities: opts.baseCapabilities,
+    macAddresses: collectLocalMacAddresses(),
+    powerCapabilities: opts.allowPower ? (["lock", "sleep", "reboot", "shutdown"] as const) : [],
+    remoteReady: streamDaemonOpen || opts.allowInput,
+    lockScreenActive: null as boolean | null,
+    ...(display?.pixelWidth && display?.pixelHeight
+      ? {
+          activeDisplay: {
+            width: display.pixelWidth,
+            height: display.pixelHeight,
+            aspectRatio: display.aspectRatio ?? "16:9",
+          },
+        }
+      : {}),
+  };
+}
+
+export async function handleAgentDisplayInspect(ddc: DdcRunner, armQuietWindow: (ms: number) => void) {
+  const summary = await inspectDisplaySummary(ddc);
+  if (summary.physicalCount === 0 && !summary.edidMissing) {
+    const list = await inspectConnectedDisplays(ddc, { skipDdcProbe: true }).catch(() => []);
+    const zeroVendor = list.find(
+      (d) =>
+        !d.builtin &&
+        !d.asleep &&
+        (d.edidMissing || (d.vendorHex !== undefined && /^(?:0x)?0+$/i.test(d.vendorHex.trim())))
+    );
+    if (zeroVendor) {
+      armQuietWindow(4000);
+      return {
+        ...summary,
+        name: "EDID Missing (Fallback)",
+        resolution:
+          zeroVendor.pixelWidth && zeroVendor.pixelHeight
+            ? `${zeroVendor.pixelWidth} × ${zeroVendor.pixelHeight}`
+            : summary.resolution,
+        refreshHz: zeroVendor.refreshHz ?? summary.refreshHz,
+        asleep: false,
+        pixelWidth: zeroVendor.pixelWidth ?? summary.pixelWidth,
+        pixelHeight: zeroVendor.pixelHeight ?? summary.pixelHeight,
+        physicalCount: 0,
+        edidMissing: true,
+      };
+    }
+  }
+  if (summary.edidMissing) armQuietWindow(4000);
+  return summary;
+}
+
+export async function handleAgentRetrainDisplay(opts: {
+  ddc: DdcRunner;
+  body?: { sleepMs?: number; quietMs?: number };
+  armQuietWindow: (ms: number) => void;
+  clearWakeHold: () => void;
+  acquireWakeHold: (seconds: number) => void;
+}) {
+  const sleepMs =
+    typeof opts.body?.sleepMs === "number"
+      ? Math.max(1000, Math.min(5000, Math.round(opts.body.sleepMs)))
+      : 2400;
+  const quietMs = typeof opts.body?.quietMs === "number" ? opts.body.quietMs : 6500;
+  opts.armQuietWindow(quietMs);
+  opts.clearWakeHold();
+  let res = await opts.ddc.run(["retrain-display", "--sleep-ms", String(sleepMs)]);
+  if (res.ok === false && res.error === "invalid_arguments" && process.platform === "darwin") {
+    try {
+      const p = Bun.spawn(["/usr/bin/pmset", "displaysleepnow"], { stdout: "ignore", stderr: "ignore" });
+      await p.exited;
+      await Bun.sleep(sleepMs);
+      await opts.ddc.run(["wake"]);
+      res = { ok: true, retrained: true, sleepMs, via: "agent-pmset-fallback" };
+    } catch (err) {
+      res = { ok: false, error: err instanceof Error ? err.message : "pmset_fallback_failed" };
+    }
+  }
+  opts.acquireWakeHold(12);
+  return res;
+}
+
+export async function handleAgentWol(opts: {
+  ddc: DdcRunner;
+  body: { mac: string; broadcast?: string; port?: number; burst?: number };
+  set: { status?: number | string };
+}) {
+  const mac = sanitizeMacAddress(opts.body.mac);
+  if (!mac) {
+    opts.set.status = 400;
+    return { ok: false as const, error: "invalid_mac" };
+  }
+  const rawBcast =
+    typeof opts.body.broadcast === "string" && opts.body.broadcast.trim() ? opts.body.broadcast.trim() : "";
+  const broadcast = rawBcast ? sanitizeBroadcastIp(rawBcast) : "255.255.255.255";
+  if (rawBcast && !broadcast) {
+    opts.set.status = 400;
+    return { ok: false as const, error: "invalid_broadcast_ip" };
+  }
+  const portVal = opts.body.port ?? 9;
+  if (portVal !== 7 && portVal !== 9) {
+    opts.set.status = 400;
+    return { ok: false as const, error: "invalid_wol_port" };
+  }
+  const burst = Math.max(1, Math.min(5, Math.round(opts.body.burst ?? 3)));
+  // Send multi-NIC UDP WoL directly so WoL never blocks behind DDC I2C queues.
+  const udp = await sendStaggeredWolUdp(mac, [broadcast], portVal, burst);
+  if (udp.ok) {
+    return { ok: true as const, via: "agent-udp", mac, broadcast, port: portVal, burst };
+  }
+  const hw = await opts.ddc.run(["wol", mac, broadcast, String(portVal), String(burst)]);
+  if (hw.ok) {
+    return { ok: true as const, via: "panedeck-hw-wol", mac, broadcast, port: portVal, burst };
+  }
+  opts.set.status = 502;
+  return { ok: false as const, error: udp.error ?? String(hw.error ?? "wol_send_failed") };
+}
+
+function resolveReliablePowerCommand(
+  action: HostPowerAction,
+  platform: NodeJS.Platform
+): string[] | null {
+  if (platform === "darwin") {
+    if (action === "lock") {
+      const legacy = "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession";
+      return existsSync(legacy) ? [legacy, "-suspend"] : ["/usr/bin/pmset", "displaysleepnow"];
+    }
+    if (action === "sleep") return ["/usr/bin/pmset", "sleepnow"];
+    const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+    if (action === "reboot") {
+      return isRoot
+        ? ["/sbin/shutdown", "-r", "now"]
+        : ["/usr/bin/osascript", "-e", 'tell application "System Events" to restart'];
+    }
+    if (action === "shutdown") {
+      return isRoot
+        ? ["/sbin/shutdown", "-h", "now"]
+        : ["/usr/bin/osascript", "-e", 'tell application "System Events" to shut down'];
+    }
+    return null;
+  }
+  if (platform === "win32") {
+    if (action === "sleep") {
+      return [
+        "powershell.exe",
+        "-NoProfile",
+        "-Command",
+        "Add-Type -MemberDefinition '[DllImport(\"powrprof.dll\")] public static extern bool SetSuspendState(bool h,bool f,bool d);' -Name PdPwr -Namespace W; [W.PdPwr]::SetSuspendState($false,$false,$false) | Out-Null",
+      ];
+    }
+    // Pass 0 to shutdown.exe /t because handleAgentPower already waits delaySec via setTimeout.
+    return buildOsPowerCommand(action, platform, 0);
+  }
+  return buildOsPowerCommand(action, platform, 0);
+}
+
+export function handleAgentPower(opts: {
+  allowPower: boolean;
+  body: { action: HostPowerAction; delaySec?: number };
+  set: { status?: number | string };
+  pendingPowerTimers: Set<ReturnType<typeof setTimeout>>;
+  powerExec: (cmd: string[]) => Promise<void> | void;
+}) {
+  if (!opts.allowPower) {
+    opts.set.status = 403;
+    return { ok: false as const, error: "power_disabled" };
+  }
+  const action = opts.body.action;
+  const delaySec = Math.max(0, Math.min(30, Math.round(opts.body.delaySec ?? 1)));
+  const cmd = resolveReliablePowerCommand(action, process.platform);
+  if (!cmd) {
+    opts.set.status = 501;
+    return { ok: false as const, error: "unsupported_power_action" };
+  }
+  if (cmd[0]?.startsWith("/") && !existsSync(cmd[0])) {
+    opts.set.status = 501;
+    return { ok: false as const, error: "power_command_unavailable" };
+  }
+  const waitMs = action === "lock" ? Math.min(150, delaySec * 1000) : Math.max(200, delaySec * 1000);
+  const timer = setTimeout(() => {
+    opts.pendingPowerTimers.delete(timer);
+    void Promise.resolve(opts.powerExec(cmd)).catch(() => undefined);
+  }, waitMs);
+  opts.pendingPowerTimers.add(timer);
+  return { ok: true as const, action, delaySec, scheduled: true as const };
+}

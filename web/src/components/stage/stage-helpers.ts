@@ -156,7 +156,7 @@ export function computeGlassOptics(
   }
 
   const backlightOpacity = Number((0.025 + (clampedBrightness / 100) * 0.12).toFixed(3));
-  const contentOpacity = Number((0.62 + (clampedBrightness / 100) * 0.38).toFixed(3));
+  const contentOpacity = Number((0.78 + (clampedBrightness / 100) * 0.22).toFixed(3));
 
   return {
     clampedBrightness,

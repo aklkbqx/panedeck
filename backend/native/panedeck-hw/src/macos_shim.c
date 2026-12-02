@@ -3,6 +3,9 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -46,11 +49,19 @@ typedef struct {
     char *buf;
     size_t cap;
     size_t len;
+    bool overflow;
 } JsonOut;
 
 static void jappend(JsonOut *j, const char *s, size_t n) {
-    if (!j || !j->buf || j->cap == 0 || j->len >= j->cap - 1) return;
+    if (!j || !j->buf || j->cap == 0 || n == 0) return;
+    if (j->len >= j->cap - 1) {
+        j->overflow = true;
+        return;
+    }
     size_t avail = j->cap - 1 - j->len;
+    if (n > avail) {
+        j->overflow = true;
+    }
     size_t copy_n = n < avail ? n : avail;
     memcpy(j->buf + j->len, s, copy_n);
     j->len += copy_n;
@@ -62,19 +73,37 @@ static void jputs(JsonOut *j, const char *s) {
 }
 
 static void jprintf(JsonOut *j, const char *fmt, ...) {
-    if (!j || !j->buf || j->cap == 0 || j->len >= j->cap - 1) return;
+    if (!j || !j->buf || j->cap == 0) return;
+    if (j->len >= j->cap - 1) {
+        j->overflow = true;
+        return;
+    }
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(j->buf + j->len, j->cap - j->len, fmt, ap);
     va_end(ap);
-    if (n > 0) {
-        size_t adv = (size_t)n;
-        if (j->len + adv >= j->cap) {
-            j->len = j->cap - 1;
-        } else {
-            j->len += adv;
+    if (n < 0) {
+        j->overflow = true;
+        return;
+    }
+    size_t adv = (size_t)n;
+    if (j->len + adv >= j->cap) {
+        j->len = j->cap - 1;
+        j->overflow = true;
+    } else {
+        j->len += adv;
+    }
+}
+
+static void jrefresh_hz(JsonOut *j, double hz) {
+    if (isfinite(hz) && hz > 0.0) {
+        long long rounded = llround(hz);
+        if (rounded > 0) {
+            jprintf(j, "%lld", rounded);
+            return;
         }
     }
+    jputs(j, "null");
 }
 
 static void jesc(JsonOut *j, const char *s) {
@@ -159,8 +188,23 @@ static int recall_gamma(CGDirectDisplayID id) {
 typedef struct {
     int index;
     char location[64];
+    char bus_key[32];
+    char product_name[64];
+    uint32_t vendor_id;
+    uint32_t product_id;
+    uint32_t serial_num;
+    bool has_display_attrs;
+    uint64_t registry_id;
     io_service_t service;
 } AvEndpoint;
+
+typedef struct {
+    char bus_key[32];
+    char product_name[64];
+    uint32_t vendor_id;
+    uint32_t product_id;
+    uint32_t serial_num;
+} FbDisplayMeta;
 
 #if defined(__arm64__) || defined(__aarch64__)
 typedef IOAVServiceRef DdcHandle;
@@ -172,9 +216,126 @@ typedef struct {
 typedef IntelI2cHandle *DdcHandle;
 #endif
 
+typedef struct {
+    bool valid;
+    int service_index;
+    uint64_t registry_id;
+    DdcHandle handle;
+} CachedDdcEndpoint;
+
+static CachedDdcEndpoint g_cached_ddc = { false, -1, 0, NULL };
+
+static void extract_bus_key(const char *raw, char out[32]) {
+    out[0] = '\0';
+    if (!raw || !raw[0]) return;
+    size_t len = 0;
+    while (raw[len] && raw[len] != ':' && raw[len] != '@' && len < 31) {
+        out[len] = raw[len];
+        len++;
+    }
+    out[len] = '\0';
+    if (strncmp(out, "dcpext", 6) == 0) {
+        char tmp[32];
+        snprintf(tmp, sizeof(tmp), "dispext%s", out + 6);
+        snprintf(out, 32, "%s", tmp);
+    } else if (strcmp(out, "dcp") == 0) {
+        snprintf(out, 32, "disp0");
+    }
+}
+
+static uint32_t cf_dict_get_u32(CFDictionaryRef dict, CFStringRef key) {
+    if (!dict) return 0;
+    CFTypeRef val = CFDictionaryGetValue(dict, key);
+    if (!val || CFGetTypeID(val) != CFNumberGetTypeID()) return 0;
+    int64_t num = 0;
+    if (!CFNumberGetValue((CFNumberRef)val, kCFNumberSInt64Type, &num) || num < 0) return 0;
+    return (uint32_t)num;
+}
+
+static bool cf_dict_get_str(CFDictionaryRef dict, CFStringRef key, char *buf, size_t cap) {
+    if (!dict || !buf || cap == 0) return false;
+    buf[0] = '\0';
+    CFTypeRef val = CFDictionaryGetValue(dict, key);
+    if (!val || CFGetTypeID(val) != CFStringGetTypeID()) return false;
+    return CFStringGetCString((CFStringRef)val, buf, (CFIndex)cap, kCFStringEncodingUTF8) && buf[0] != '\0';
+}
+
+static int enumerate_fb_display_meta(FbDisplayMeta *out, int max_out) {
+#if defined(__arm64__) || defined(__aarch64__)
+    io_iterator_t iter = 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMobileFramebuffer"), &iter) != kIOReturnSuccess) {
+        return 0;
+    }
+    int count = 0;
+    io_service_t fb;
+    while ((fb = IOIteratorNext(iter)) != 0) {
+        if (count >= max_out) {
+            IOObjectRelease(fb);
+            continue;
+        }
+        CFTypeRef attrs = IORegistryEntryCreateCFProperty(fb, CFSTR("DisplayAttributes"), kCFAllocatorDefault, 0);
+        if (attrs && CFGetTypeID(attrs) == CFDictionaryGetTypeID()) {
+            CFTypeRef prod = CFDictionaryGetValue((CFDictionaryRef)attrs, CFSTR("ProductAttributes"));
+            if (prod && CFGetTypeID(prod) == CFDictionaryGetTypeID()) {
+                FbDisplayMeta *m = &out[count];
+                memset(m, 0, sizeof(*m));
+                m->vendor_id = cf_dict_get_u32((CFDictionaryRef)prod, CFSTR("LegacyManufacturerID"));
+                m->product_id = cf_dict_get_u32((CFDictionaryRef)prod, CFSTR("ProductID"));
+                m->serial_num = cf_dict_get_u32((CFDictionaryRef)prod, CFSTR("SerialNumber"));
+                cf_dict_get_str((CFDictionaryRef)prod, CFSTR("ProductName"), m->product_name, sizeof(m->product_name));
+                io_registry_entry_t parent = IO_OBJECT_NULL;
+                if (IORegistryEntryGetParentEntry(fb, kIOServicePlane, &parent) == kIOReturnSuccess && parent != IO_OBJECT_NULL) {
+                    io_name_t pname;
+                    if (IORegistryEntryGetName(parent, pname) == kIOReturnSuccess) {
+                        extract_bus_key(pname, m->bus_key);
+                    }
+                    IOObjectRelease(parent);
+                }
+                if (m->vendor_id != 0 || m->product_name[0] != '\0') {
+                    count++;
+                }
+            }
+        }
+        if (attrs) CFRelease(attrs);
+        IOObjectRelease(fb);
+    }
+    IOObjectRelease(iter);
+    return count;
+#else
+    (void)out;
+    (void)max_out;
+    return 0;
+#endif
+}
+
+static bool lookup_fb_product_name(
+    const FbDisplayMeta *fbs,
+    int fb_count,
+    uint32_t vendor,
+    uint32_t model,
+    uint32_t serial,
+    char *out,
+    size_t cap
+) {
+    if (!fbs || fb_count <= 0 || !out || cap == 0) return false;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < fb_count; i++) {
+            if (!fbs[i].product_name[0]) continue;
+            if ((fbs[i].vendor_id & 0xFFFF) != (vendor & 0xFFFF)) continue;
+            if ((fbs[i].product_id & 0xFFFF) != (model & 0xFFFF)) continue;
+            if (pass == 0 && serial != 0 && fbs[i].serial_num != serial) continue;
+            snprintf(out, cap, "%s", fbs[i].product_name);
+            return true;
+        }
+    }
+    return false;
+}
+
 static int enumerate_endpoints(AvEndpoint *out, int max_out) {
     io_iterator_t iter = 0;
 #if defined(__arm64__) || defined(__aarch64__)
+    FbDisplayMeta fbs[MAX_SERVICES];
+    int fb_count = enumerate_fb_display_meta(fbs, MAX_SERVICES);
     if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("DCPAVServiceProxy"), &iter) != kIOReturnSuccess) {
         return 0;
     }
@@ -186,14 +347,36 @@ static int enumerate_endpoints(AvEndpoint *out, int max_out) {
             continue;
         }
         AvEndpoint *ep = &out[count];
+        memset(ep, 0, sizeof(*ep));
         ep->index = count;
         ep->service = svc;
+        (void)IORegistryEntryGetRegistryEntryID(svc, &ep->registry_id);
         snprintf(ep->location, sizeof(ep->location), "Unknown");
         CFTypeRef loc = IORegistryEntryCreateCFProperty(svc, CFSTR("Location"), kCFAllocatorDefault, 0);
         if (loc && CFGetTypeID(loc) == CFStringGetTypeID()) {
             CFStringGetCString((CFStringRef)loc, ep->location, sizeof(ep->location), kCFStringEncodingUTF8);
         }
         if (loc) CFRelease(loc);
+        io_registry_entry_t parent = IO_OBJECT_NULL;
+        if (IORegistryEntryGetParentEntry(svc, kIOServicePlane, &parent) == kIOReturnSuccess && parent != IO_OBJECT_NULL) {
+            io_name_t pname;
+            if (IORegistryEntryGetName(parent, pname) == kIOReturnSuccess) {
+                extract_bus_key(pname, ep->bus_key);
+            }
+            IOObjectRelease(parent);
+        }
+        if (ep->bus_key[0]) {
+            for (int f = 0; f < fb_count; f++) {
+                if (strcmp(fbs[f].bus_key, ep->bus_key) == 0) {
+                    ep->vendor_id = fbs[f].vendor_id;
+                    ep->product_id = fbs[f].product_id;
+                    ep->serial_num = fbs[f].serial_num;
+                    snprintf(ep->product_name, sizeof(ep->product_name), "%s", fbs[f].product_name);
+                    ep->has_display_attrs = true;
+                    break;
+                }
+            }
+        }
         count++;
     }
     IOObjectRelease(iter);
@@ -205,15 +388,29 @@ static int enumerate_endpoints(AvEndpoint *out, int max_out) {
     int count = 0;
     io_service_t fb;
     while ((fb = IOIteratorNext(iter)) != 0) {
+        bool is_builtin = false;
+        CFTypeRef builtin_prop = IORegistryEntrySearchCFProperty(
+            fb,
+            kIOServicePlane,
+            CFSTR("built-in"),
+            kCFAllocatorDefault,
+            kIORegistryIterateRecursively
+        );
+        if (builtin_prop) {
+            is_builtin = true;
+            CFRelease(builtin_prop);
+        }
         IOItemCount bus_count = 0;
         if (IOFBGetI2CInterfaceCount(fb, &bus_count) == kIOReturnSuccess) {
             for (IOItemCount bus = 0; bus < bus_count && count < max_out; bus++) {
                 io_service_t iface = IO_OBJECT_NULL;
                 if (IOFBCopyI2CInterfaceForBus(fb, (IOOptionBits)bus, &iface) == kIOReturnSuccess && iface != IO_OBJECT_NULL) {
                     AvEndpoint *ep = &out[count];
+                    memset(ep, 0, sizeof(*ep));
                     ep->index = count;
                     ep->service = iface;
-                    snprintf(ep->location, sizeof(ep->location), "External");
+                    (void)IORegistryEntryGetRegistryEntryID(iface, &ep->registry_id);
+                    snprintf(ep->location, sizeof(ep->location), "%s", is_builtin ? "Embedded" : "External");
                     count++;
                 }
             }
@@ -260,9 +457,42 @@ static void close_ddc_handle(DdcHandle h) {
 #endif
 }
 
+static void invalidate_cached_ddc(void) {
+    if (g_cached_ddc.valid && g_cached_ddc.handle) {
+        close_ddc_handle(g_cached_ddc.handle);
+    }
+    g_cached_ddc.valid = false;
+    g_cached_ddc.service_index = -1;
+    g_cached_ddc.registry_id = 0;
+    g_cached_ddc.handle = NULL;
+}
+
+static void cache_ddc_handle(int service_index, uint64_t registry_id, DdcHandle handle) {
+    if (g_cached_ddc.valid && g_cached_ddc.handle == handle) {
+        g_cached_ddc.service_index = service_index;
+        g_cached_ddc.registry_id = registry_id;
+        return;
+    }
+    invalidate_cached_ddc();
+    if (handle && registry_id != 0) {
+        g_cached_ddc.valid = true;
+        g_cached_ddc.service_index = service_index;
+        g_cached_ddc.registry_id = registry_id;
+        g_cached_ddc.handle = handle;
+    }
+}
+
 static bool hw_i2c_write(DdcHandle h, const uint8_t *buf, size_t len) {
 #if defined(__arm64__) || defined(__aarch64__)
-    return IOAVServiceWriteI2C(h, DDC_CHIP_ADDR, DDC_DATA_ADDR, (void *)buf, (uint32_t)len) == kIOReturnSuccess;
+    /* Apple Silicon DCPAVServiceProxy DP/USB-C AUX requires 2 write cycles to commit DDC/CI frames. */
+    bool ok = false;
+    for (int cycle = 0; cycle < 2; cycle++) {
+        if (cycle > 0) usleep(10000);
+        if (IOAVServiceWriteI2C(h, DDC_CHIP_ADDR, DDC_DATA_ADDR, (void *)buf, (uint32_t)len) == kIOReturnSuccess) {
+            ok = true;
+        }
+    }
+    return ok;
 #else
     uint8_t packet[40];
     if (len + 1 > sizeof(packet)) return false;
@@ -282,7 +512,7 @@ static bool hw_i2c_write(DdcHandle h, const uint8_t *buf, size_t len) {
 
 static bool hw_i2c_read(DdcHandle h, uint8_t *buf, size_t len) {
 #if defined(__arm64__) || defined(__aarch64__)
-    return IOAVServiceReadI2C(h, DDC_CHIP_ADDR, DDC_DATA_ADDR, buf, (uint32_t)len) == kIOReturnSuccess;
+    return IOAVServiceReadI2C(h, DDC_CHIP_ADDR, 0x00, buf, (uint32_t)len) == kIOReturnSuccess;
 #else
     IOI2CRequest req;
     memset(&req, 0, sizeof(req));
@@ -296,6 +526,17 @@ static bool hw_i2c_read(DdcHandle h, uint8_t *buf, size_t len) {
 #endif
 }
 
+static bool verify_ddc_reply_checksum(const uint8_t *pkt, size_t pkt_len) {
+    if (!pkt || pkt_len < 4 || pkt[0] != 0x6E) return false;
+    size_t len = (size_t)(pkt[1] & 0x7F);
+    if (len == 0 || pkt_len < 3 + len) return false;
+    uint8_t chk = 0x50;
+    for (size_t i = 0; i < 2 + len; i++) {
+        chk ^= pkt[i];
+    }
+    return chk == pkt[2 + len];
+}
+
 static int ddc_read_vcp(DdcHandle av, uint8_t vcp, uint16_t *cur, uint16_t *maxv, uint8_t *vtype, int retries) {
     for (int attempt = 0; attempt < retries; attempt++) {
         uint8_t send[4];
@@ -307,9 +548,13 @@ static int ddc_read_vcp(DdcHandle av, uint8_t vcp, uint16_t *cur, uint16_t *maxv
             usleep(35000);
             continue;
         }
-        usleep(45000);
+        usleep(40000);
         uint8_t recv[12] = {0};
         if (!hw_i2c_read(av, recv, sizeof(recv))) {
+            usleep(35000);
+            continue;
+        }
+        if (!verify_ddc_reply_checksum(recv, sizeof(recv))) {
             usleep(35000);
             continue;
         }
@@ -350,9 +595,10 @@ static int ddc_write_vcp(DdcHandle av, uint8_t vcp, uint16_t val, int retries) {
 }
 
 static int ddc_read_caps(DdcHandle av, char *buf, size_t buf_size) {
+    if (!buf || buf_size == 0) return 0;
     size_t total = 0;
     uint16_t offset = 0;
-    for (int iter = 0; iter < 128; iter++) {
+    for (int iter = 0; iter < 128 && total < buf_size - 1; iter++) {
         int status = 0;
         for (int retry = 0; retry < 3; retry++) {
             uint8_t send[5];
@@ -371,7 +617,7 @@ static int ddc_read_caps(DdcHandle av, char *buf, size_t buf_size) {
                 usleep(40000);
                 continue;
             }
-            if (recv[2] != 0xE3) {
+            if (!verify_ddc_reply_checksum(recv, sizeof(recv)) || recv[2] != 0xE3) {
                 usleep(40000);
                 continue;
             }
@@ -386,11 +632,15 @@ static int ddc_read_caps(DdcHandle av, char *buf, size_t buf_size) {
                 status = 2;
                 break;
             }
-            if (data_len > (int)(sizeof(recv) - 5)) {
-                data_len = (int)(sizeof(recv) - 5);
+            if (data_len > (int)(sizeof(recv) - 6)) {
+                data_len = (int)(sizeof(recv) - 6);
             }
             if (total + (size_t)data_len >= buf_size - 1) {
                 data_len = (int)(buf_size - 1 - total);
+            }
+            if (data_len <= 0) {
+                status = 2;
+                break;
             }
             memcpy(buf + total, recv + 5, (size_t)data_len);
             total += (size_t)data_len;
@@ -418,13 +668,33 @@ static DdcHandle open_target_service(
     int *resolved_idx,
     bool allow_blind_fallback,
     int max_rounds,
-    CachedVcp60 *cached60
+    CachedVcp60 *cached60,
+    bool *used_cache
 ) {
     if (cached60) cached60->valid = false;
+    if (used_cache) *used_cache = false;
+
+    if (g_cached_ddc.valid && g_cached_ddc.handle && g_cached_ddc.registry_id != 0) {
+        for (int i = 0; i < count; i++) {
+            if (eps[i].registry_id == g_cached_ddc.registry_id) {
+                if (requested_idx < 0 || requested_idx == i) {
+                    g_cached_ddc.service_index = i;
+                    if (resolved_idx) *resolved_idx = i;
+                    if (used_cache) *used_cache = true;
+                    return g_cached_ddc.handle;
+                }
+            }
+        }
+        invalidate_cached_ddc();
+    }
+
     if (requested_idx >= 0) {
         if (requested_idx >= count) return NULL;
         DdcHandle av = open_ddc_handle(eps[requested_idx].service);
-        if (av && resolved_idx) *resolved_idx = requested_idx;
+        if (av) {
+            if (resolved_idx) *resolved_idx = requested_idx;
+            cache_ddc_handle(requested_idx, eps[requested_idx].registry_id, av);
+        }
         return av;
     }
     if (max_rounds < 1) max_rounds = 1;
@@ -443,18 +713,13 @@ static DdcHandle open_target_service(
                     cached60->maxv = maxv;
                     cached60->vtype = vtype;
                 }
+                cache_ddc_handle(i, eps[i].registry_id, av);
                 return av;
             }
-            close_ddc_handle(av);
-        }
-        for (int i = 0; i < count; i++) {
-            if (strcmp(eps[i].location, "External") != 0) continue;
-            DdcHandle av = open_ddc_handle(eps[i].service);
-            if (!av) continue;
-            uint16_t cur = 0, maxv = 0;
             if (ddc_read_vcp(av, 0x10, &cur, &maxv, NULL, 2) == 0 ||
                 ddc_read_vcp(av, 0xDF, &cur, &maxv, NULL, 2) == 0) {
                 if (resolved_idx) *resolved_idx = i;
+                cache_ddc_handle(i, eps[i].registry_id, av);
                 return av;
             }
             close_ddc_handle(av);
@@ -480,13 +745,68 @@ static bool has_flag(int argc, const char * const *argv, int start_idx, const ch
     return false;
 }
 
-static uint16_t parse_num(const char *s) {
-    return (uint16_t)strtoul(s, NULL, 0);
+static bool parse_u16_strict(const char *s, uint16_t *out) {
+    if (!s || !s[0] || !out) return false;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s || *s == '-' || *s == '+') return false;
+    int base = 10;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        base = 16;
+        s += 2;
+        if (!*s) return false;
+    }
+    errno = 0;
+    char *end = NULL;
+    unsigned long v = strtoul(s, &end, base);
+    if (errno != 0 || end == s) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != '\0' || v > 0xFFFFUL) return false;
+    *out = (uint16_t)v;
+    return true;
 }
 
-static int parse_int_flag(int argc, const char * const *argv, int start_idx, const char *flag, int fallback) {
-    for (int i = start_idx; i + 1 < argc; i++) {
-        if (strcmp(argv[i], flag) == 0) return atoi(argv[i + 1]);
+static bool parse_int_strict(const char *s, int *out) {
+    if (!s || !s[0] || !out) return false;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) return false;
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (errno != 0 || end == s) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != '\0' || v < INT_MIN || v > INT_MAX) return false;
+    *out = (int)v;
+    return true;
+}
+
+static bool parse_bool_arg(const char *s, bool *out) {
+    if (!s || !out) return false;
+    if (strcmp(s, "1") == 0 || strcmp(s, "true") == 0) {
+        *out = true;
+        return true;
+    }
+    if (strcmp(s, "0") == 0 || strcmp(s, "false") == 0) {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+static int parse_int_flag(int argc, const char * const *argv, int start_idx, const char *flag, int fallback, bool *present_invalid) {
+    if (present_invalid) *present_invalid = false;
+    for (int i = start_idx; i < argc; i++) {
+        if (strcmp(argv[i], flag) == 0) {
+            if (i + 1 >= argc) {
+                if (present_invalid) *present_invalid = true;
+                return fallback;
+            }
+            int v = fallback;
+            if (!parse_int_strict(argv[i + 1], &v)) {
+                if (present_invalid) *present_invalid = true;
+                return fallback;
+            }
+            return v;
+        }
     }
     return fallback;
 }
@@ -594,6 +914,7 @@ static int handle_audio_cmds(int argc, const char * const *argv, JsonOut *j) {
         jputs(j, "{\"ok\":false,\"error\":\"coreaudio_read_failed\"}");
         return 1;
     }
+    dev_count = data_size / sizeof(AudioDeviceID);
 
     AudioDeviceID cur_default = get_default_audio_output();
     char default_name[256] = "";
@@ -688,6 +1009,42 @@ static int handle_audio_cmds(int argc, const char * const *argv, JsonOut *j) {
     return 0;
 }
 
+static int match_endpoint_for_display(
+    const AvEndpoint *eps,
+    int ep_count,
+    bool *claimed,
+    uint32_t vendor,
+    uint32_t model,
+    uint32_t serial
+) {
+    /* Pass 0: exact vendor + model + serial match via IOMobileFramebufferShim parent correlation */
+    for (int i = 0; i < ep_count; i++) {
+        if (claimed[i] || strcmp(eps[i].location, "External") != 0 || !eps[i].has_display_attrs) continue;
+        if ((eps[i].vendor_id & 0xFFFF) == (vendor & 0xFFFF) &&
+            (eps[i].product_id & 0xFFFF) == (model & 0xFFFF) &&
+            serial != 0 && eps[i].serial_num == serial) {
+            claimed[i] = true;
+            return i;
+        }
+    }
+    /* Pass 1: vendor + model match */
+    for (int i = 0; i < ep_count; i++) {
+        if (claimed[i] || strcmp(eps[i].location, "External") != 0 || !eps[i].has_display_attrs) continue;
+        if ((eps[i].vendor_id & 0xFFFF) == (vendor & 0xFFFF) &&
+            (eps[i].product_id & 0xFFFF) == (model & 0xFFFF)) {
+            claimed[i] = true;
+            return i;
+        }
+    }
+    /* Pass 2: unclaimed External endpoint fallback */
+    for (int i = 0; i < ep_count; i++) {
+        if (claimed[i] || strcmp(eps[i].location, "External") != 0) continue;
+        claimed[i] = true;
+        return i;
+    }
+    return -1;
+}
+
 static int handle_displays_cmd(int argc, const char * const *argv, JsonOut *j) {
     bool skip_ddc_probe = has_flag(argc, argv, 1, "--no-ddc-probe") || has_flag(argc, argv, 1, "--fast");
     CGDirectDisplayID displays[16];
@@ -699,17 +1056,13 @@ static int handle_displays_cmd(int argc, const char * const *argv, JsonOut *j) {
 
     AvEndpoint eps[MAX_SERVICES];
     int ep_count = enumerate_endpoints(eps, MAX_SERVICES);
-    int ext_svc[MAX_SERVICES];
-    int ext_svc_count = 0;
-    for (int i = 0; i < ep_count; i++) {
-        if (strcmp(eps[i].location, "External") == 0) {
-            ext_svc[ext_svc_count++] = i;
-        }
-    }
+    bool ep_claimed[MAX_SERVICES] = {false};
+    FbDisplayMeta fbs[MAX_SERVICES];
+    int fb_count = enumerate_fb_display_meta(fbs, MAX_SERVICES);
 
     jputs(j, "{\"ok\":true,\"displays\":[");
     bool first = true;
-    int ext_cursor = 0;
+    unsigned out_index = 0;
     for (uint32_t i = 0; i < dcount; i++) {
         CGDirectDisplayID did = displays[i];
         uint32_t vendor = CGDisplayVendorNumber(did);
@@ -719,6 +1072,7 @@ static int handle_displays_cmd(int argc, const char * const *argv, JsonOut *j) {
         bool asleep = CGDisplayIsAsleep(did) != 0;
         bool mirrored = CGDisplayMirrorsDisplay(did) != kCGNullDirectDisplay;
         uint32_t model = CGDisplayModelNumber(did);
+        uint32_t serial = CGDisplaySerialNumber(did);
         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
         size_t pw = mode ? CGDisplayModeGetPixelWidth(mode) : CGDisplayPixelsWide(did);
         size_t ph = mode ? CGDisplayModeGetPixelHeight(mode) : CGDisplayPixelsHigh(did);
@@ -729,11 +1083,13 @@ static int handle_displays_cmd(int argc, const char * const *argv, JsonOut *j) {
         decode_pnp_u32(vendor, pnp);
         bool edid_missing = (!builtin && vendor == 0);
         int svc_idx = -1;
+        bool ddc_probed = false;
         bool ddc_supported = false;
         /* Never probe IOAVService I2C when vendor == 0 (Zero-EDID fallback): concurrent DP AUX traffic corrupts EDID recovery */
-        if (!builtin && !mirrored && !edid_missing && ext_cursor < ext_svc_count) {
-            svc_idx = ext_svc[ext_cursor++];
-            if (!skip_ddc_probe) {
+        if (!builtin && !mirrored && !edid_missing) {
+            svc_idx = match_endpoint_for_display(eps, ep_count, ep_claimed, vendor, model, serial);
+            if (svc_idx >= 0 && !skip_ddc_probe) {
+                ddc_probed = true;
                 DdcHandle av = open_ddc_handle(eps[svc_idx].service);
                 if (av) {
                     uint16_t cur = 0, maxv = 0;
@@ -753,15 +1109,26 @@ static int handle_displays_cmd(int argc, const char * const *argv, JsonOut *j) {
         char name_buf[64];
         if (builtin) {
             snprintf(name_buf, sizeof(name_buf), "Built-in Display");
+        } else if (svc_idx >= 0 && eps[svc_idx].product_name[0]) {
+            snprintf(name_buf, sizeof(name_buf), "%s", eps[svc_idx].product_name);
+        } else if (lookup_fb_product_name(fbs, fb_count, vendor, model, serial, name_buf, sizeof(name_buf))) {
+            /* populated from IOMobileFramebuffer ProductAttributes */
         } else if (pnp[0]) {
             snprintf(name_buf, sizeof(name_buf), "%s %04X", pnp, (unsigned)(model & 0xFFFF));
         } else {
-            snprintf(name_buf, sizeof(name_buf), "External Display %u", (unsigned)i + 1);
+            snprintf(name_buf, sizeof(name_buf), "External Display %u", out_index + 1);
         }
+
+        const char *ddc_supported_json = (svc_idx >= 0 && !ddc_probed)
+            ? "null"
+            : (ddc_supported ? "true" : "false");
+        const char *transport_str = (svc_idx >= 0 && !ddc_probed)
+            ? "ddc-unprobed"
+            : (ddc_supported ? "ddc-native" : "software-gamma");
 
         jputs(j, "{\"id\":");
         jesc(j, id_str);
-        jprintf(j, ",\"index\":%u", (unsigned)i);
+        jprintf(j, ",\"index\":%u", out_index++);
         if (svc_idx >= 0) {
             jprintf(j, ",\"serviceIndex\":%d", svc_idx);
         } else {
@@ -769,18 +1136,22 @@ static int handle_displays_cmd(int argc, const char * const *argv, JsonOut *j) {
         }
         jputs(j, ",\"name\":");
         jesc(j, name_buf);
-        jprintf(j, ",\"vendorHex\":\"%x\",\"modelHex\":\"0x%04X\",\"edidPnp\":", (unsigned)vendor, (unsigned)(model & 0xFFFF));
+        jprintf(j, ",\"vendorHex\":\"0x%04X\",\"modelHex\":\"0x%04X\",\"edidPnp\":",
+                (unsigned)(vendor & 0xFFFF), (unsigned)(model & 0xFFFF));
         jesc(j, pnp[0] ? pnp : "");
-        jprintf(j, ",\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":%.2f,\"aspectRatio\":", pw, ph, hz);
+        jprintf(j, ",\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":", pw, ph);
+        jrefresh_hz(j, hz);
+        jputs(j, ",\"aspectRatio\":");
         jesc(j, derive_aspect_ratio(pw, ph));
-        jprintf(j, ",\"builtin\":%s,\"isMain\":%s,\"asleep\":%s,\"mirrored\":%s,\"edidMissing\":%s,\"ddcSupported\":%s,\"transport\":",
+        jprintf(j, ",\"builtin\":%s,\"isMain\":%s,\"asleep\":%s,\"mirrored\":%s,\"edidMissing\":%s,\"ddcProbed\":%s,\"ddcSupported\":%s,\"transport\":",
                 builtin ? "true" : "false",
                 is_main ? "true" : "false",
                 asleep ? "true" : "false",
                 mirrored ? "true" : "false",
                 edid_missing ? "true" : "false",
-                ddc_supported ? "true" : "false");
-        jesc(j, ddc_supported ? "ddc-native" : "software-gamma");
+                ddc_probed ? "true" : "false",
+                ddc_supported_json);
+        jesc(j, transport_str);
         jputs(j, "}");
     }
     jputs(j, "]}");
@@ -820,11 +1191,12 @@ static int handle_display_cmd(JsonOut *j) {
         if (has_zero_vendor_fallback && !fb_asleep) {
             jprintf(
                 j,
-                "{\"ok\":true,\"asleep\":false,\"physicalCount\":0,\"edidMissing\":true,\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":%.2f,\"mirrored\":false,\"ghostExtendedRisk\":false}",
+                "{\"ok\":true,\"name\":\"External Display\",\"asleep\":false,\"physicalCount\":0,\"edidMissing\":true,\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":",
                 fb_pw,
-                fb_ph,
-                fb_hz
+                fb_ph
             );
+            jrefresh_hz(j, fb_hz);
+            jputs(j, ",\"mirrored\":false,\"ghostExtendedRisk\":false}");
             return 0;
         }
         jputs(j, "{\"ok\":true,\"asleep\":true,\"physicalCount\":0,\"edidMissing\":false,\"mirrored\":false,\"ghostExtendedRisk\":false}");
@@ -859,17 +1231,29 @@ static int handle_display_cmd(JsonOut *j) {
     bool ghost_risk = !asleep && (same_count >= 2 && !mirrored);
     char pnp[4] = "";
     decode_pnp_u32(vendor, pnp);
+    FbDisplayMeta fbs[MAX_SERVICES];
+    int fb_count = enumerate_fb_display_meta(fbs, MAX_SERVICES);
+    uint32_t serial = CGDisplaySerialNumber(primary);
+    char name_buf[64];
+    if (lookup_fb_product_name(fbs, fb_count, vendor, model, serial, name_buf, sizeof(name_buf))) {
+        /* populated from IOMobileFramebuffer ProductAttributes */
+    } else if (pnp[0]) {
+        snprintf(name_buf, sizeof(name_buf), "%s %04X", pnp, (unsigned)(model & 0xFFFF));
+    } else {
+        snprintf(name_buf, sizeof(name_buf), "External Display");
+    }
+    jputs(j, "{\"ok\":true,\"name\":");
+    jesc(j, name_buf);
+    jprintf(j, ",\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":", pw, ph);
+    jrefresh_hz(j, hz);
     jprintf(
         j,
-        "{\"ok\":true,\"pixelWidth\":%zu,\"pixelHeight\":%zu,\"refreshHz\":%.2f,\"asleep\":%s,\"physicalCount\":%d,\"edidMissing\":false,\"mirrored\":%s,\"ghostExtendedRisk\":%s,\"vendorHex\":\"%x\",\"modelHex\":\"0x%04X\",\"edidPnp\":",
-        pw,
-        ph,
-        hz,
+        ",\"asleep\":%s,\"physicalCount\":%d,\"edidMissing\":false,\"mirrored\":%s,\"ghostExtendedRisk\":%s,\"vendorHex\":\"0x%04X\",\"modelHex\":\"0x%04X\",\"edidPnp\":",
         asleep ? "true" : "false",
         same_count,
         mirrored ? "true" : "false",
         ghost_risk ? "true" : "false",
-        (unsigned)vendor,
+        (unsigned)(vendor & 0xFFFF),
         (unsigned)(model & 0xFFFF)
     );
     jesc(j, pnp[0] ? pnp : "");
@@ -927,9 +1311,9 @@ static int handle_mirror_cmd(JsonOut *j) {
             mirrored_count++;
         }
     }
+    /* CGCompleteDisplayConfiguration invalidates cfg on return even on error; do NOT call CGCancelDisplayConfiguration. */
     CGError err = CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
     if (err != kCGErrorSuccess) {
-        CGCancelDisplayConfiguration(cfg);
         jprintf(j, "{\"ok\":false,\"error\":\"cg_complete_failed\",\"code\":%d}", (int)err);
         return 1;
     }
@@ -938,20 +1322,70 @@ static int handle_mirror_cmd(JsonOut *j) {
     return 0;
 }
 
-static CGDirectDisplayID resolve_gamma_target(const char *display_id_str) {
-    if (display_id_str && strncmp(display_id_str, "cg-", 3) == 0) {
-        unsigned long parsed = strtoul(display_id_str + 3, NULL, 10);
-        if (parsed > 0) return (CGDirectDisplayID)parsed;
+static bool resolve_gamma_target(const char *display_id_str, CGDirectDisplayID *out_target) {
+    if (!display_id_str || !display_id_str[0]) {
+        *out_target = CGMainDisplayID();
+        return true;
     }
-    return CGMainDisplayID();
+    if (strncmp(display_id_str, "cg-", 3) != 0) {
+        return false;
+    }
+    errno = 0;
+    char *end = NULL;
+    unsigned long parsed = strtoul(display_id_str + 3, &end, 10);
+    if (errno != 0 || end == display_id_str + 3 || *end != '\0' || parsed == 0 || parsed > UINT32_MAX) {
+        return false;
+    }
+    CGDirectDisplayID wanted = (CGDirectDisplayID)parsed;
+    CGDirectDisplayID displays[16];
+    uint32_t dcount = 0;
+    if (CGGetOnlineDisplayList(16, displays, &dcount) == kCGErrorSuccess) {
+        for (uint32_t i = 0; i < dcount; i++) {
+            if (displays[i] == wanted) {
+                *out_target = wanted;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static int read_live_gamma_pct(CGDirectDisplayID target) {
+    CGGammaValue rmin = 0.0f, rmax = 0.0f, rgam = 0.0f;
+    CGGammaValue gmin = 0.0f, gmax = 0.0f, ggam = 0.0f;
+    CGGammaValue bmin = 0.0f, bmax = 0.0f, bgam = 0.0f;
+    CGError err = CGGetDisplayTransferByFormula(
+        target,
+        &rmin, &rmax, &rgam,
+        &gmin, &gmax, &ggam,
+        &bmin, &bmax, &bgam
+    );
+    if (err == kCGErrorSuccess) {
+        double avg_max = ((double)rmax + (double)gmax + (double)bmax) / 3.0;
+        if (isfinite(avg_max) && avg_max > 0.01) {
+            long long pct = llround(((avg_max - 0.15) / 0.85) * 100.0);
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            return (int)pct;
+        }
+    }
+    return recall_gamma(target);
+}
+
+static CGGammaValue sanitize_gamma_exp(CGGammaValue g) {
+    return (isfinite(g) && g >= 0.2f && g <= 5.0f) ? g : 1.0f;
 }
 
 static int handle_gamma_cmd(int argc, const char * const *argv, JsonOut *j) {
     const char *cmd = argv[0];
     const char *did_str = parse_str_flag(argc, argv, 1, "--display");
-    CGDirectDisplayID target = resolve_gamma_target(did_str);
+    CGDirectDisplayID target = 0;
+    if (!resolve_gamma_target(did_str, &target)) {
+        jputs(j, "{\"ok\":false,\"error\":\"display_not_found\"}");
+        return 1;
+    }
     if (strcmp(cmd, "gamma-get") == 0) {
-        int pct = recall_gamma(target);
+        int pct = read_live_gamma_pct(target);
         jprintf(j, "{\"ok\":true,\"displayId\":\"cg-%u\",\"brightness\":%d,\"transport\":\"software-gamma\"}",
                 (unsigned)target, pct);
         return 0;
@@ -960,15 +1394,33 @@ static int handle_gamma_cmd(int argc, const char * const *argv, JsonOut *j) {
         jputs(j, "{\"ok\":false,\"error\":\"missing_brightness\"}");
         return 2;
     }
-    int pct = atoi(argv[1]);
+    int pct = 0;
+    if (!parse_int_strict(argv[1], &pct)) {
+        jputs(j, "{\"ok\":false,\"error\":\"invalid_brightness\"}");
+        return 2;
+    }
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
     float scale = 0.15f + 0.85f * ((float)pct / 100.0f);
+
+    CGGammaValue rmin = 0.0f, rmax = 1.0f, rgam = 1.0f;
+    CGGammaValue gmin = 0.0f, gmax = 1.0f, ggam = 1.0f;
+    CGGammaValue bmin = 0.0f, bmax = 1.0f, bgam = 1.0f;
+    if (CGGetDisplayTransferByFormula(target, &rmin, &rmax, &rgam, &gmin, &gmax, &ggam, &bmin, &bmax, &bgam) == kCGErrorSuccess) {
+        rgam = sanitize_gamma_exp(rgam);
+        ggam = sanitize_gamma_exp(ggam);
+        bgam = sanitize_gamma_exp(bgam);
+    } else {
+        rgam = 1.0f;
+        ggam = 1.0f;
+        bgam = 1.0f;
+    }
+
     CGError err = CGSetDisplayTransferByFormula(
         target,
-        0.0f, scale, 1.0f,
-        0.0f, scale, 1.0f,
-        0.0f, scale, 1.0f
+        0.0f, scale, rgam,
+        0.0f, scale, ggam,
+        0.0f, scale, bgam
     );
     if (err != kCGErrorSuccess) {
         jprintf(j, "{\"ok\":false,\"error\":\"cg_gamma_failed\",\"code\":%d}", (int)err);
@@ -1001,12 +1453,18 @@ static IOReturn declare_fresh_wake_activity(CFStringRef reason, IOPMAssertionID 
 }
 
 static int run_retrain_display_cmd(int argc, const char * const *argv, JsonOut *j) {
-    int sleep_ms = parse_int_flag(argc, argv, 1, "--sleep-ms", 2400);
+    bool bad_sleep = false;
+    int sleep_ms = parse_int_flag(argc, argv, 1, "--sleep-ms", 2400, &bad_sleep);
+    if (bad_sleep) {
+        jputs(j, "{\"ok\":false,\"error\":\"invalid_sleep_ms\"}");
+        return 2;
+    }
     if (sleep_ms < 1000) sleep_ms = 1000;
     if (sleep_ms > 5000) sleep_ms = 5000;
 
     /* Release our own wake assertion first so pmset displaysleepnow drops DCP link power cleanly */
     release_last_wake_assertion();
+    invalidate_cached_ddc();
 
     pid_t pid = 0;
     char *pmset_argv[] = { (char *)"/usr/bin/pmset", (char *)"displaysleepnow", NULL };
@@ -1016,7 +1474,15 @@ static int run_retrain_display_cmd(int argc, const char * const *argv, JsonOut *
         return 1;
     }
     int status = 0;
-    (void)waitpid(pid, &status, 0);
+    pid_t wrc = -1;
+    do {
+        wrc = waitpid(pid, &status, 0);
+    } while (wrc < 0 && errno == EINTR);
+    if (wrc < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        jprintf(j, "{\"ok\":false,\"error\":\"pmset_failed\",\"status\":%d}",
+                WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+        return 1;
+    }
 
     usleep((useconds_t)sleep_ms * 1000);
 
@@ -1030,50 +1496,312 @@ static int run_retrain_display_cmd(int argc, const char * const *argv, JsonOut *
     return 0;
 }
 
-int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, size_t out_cap) {
-    JsonOut j = { out_buf, out_cap, 0 };
-    if (out_buf && out_cap > 0) out_buf[0] = '\0';
+static int hid_to_macos_keycode(uint16_t hid) {
+    static const int16_t map[256] = {
+        /* 0x00..0x03 */ -1, -1, -1, -1,
+        /* 0x04..0x1D a-z */ 0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+        /* 0x1E..0x27 1-0 */ 18, 19, 20, 21, 23, 22, 26, 28, 25, 29,
+        /* 0x28..0x2F Enter,Esc,Bksp,Tab,Space,-,=,[ */ 36, 53, 51, 48, 49, 27, 24, 33,
+        /* 0x30..0x39 ],\,nonus,;,'`,comma,.,/,Caps */ 30, 42, 42, 41, 39, 50, 43, 47, 44, 57,
+        /* 0x3A..0x45 F1-F12 */ 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
+        /* 0x46..0x52 PrtSc,ScrLk,Pause,Ins,Home,PgUp,Del,End,PgDn,Right,Left,Down,Up */
+        105, 107, 113, 114, 115, 116, 117, 119, 121, 124, 123, 125, 126,
+        /* 0x53..0xDF */
+        [0x53 ... 0xDF] = -1,
+        /* 0xE0..0xE7 LCtrl,LShift,LAlt,LGui,RCtrl,RShift,RAlt,RGui */
+        59, 56, 58, 55, 62, 60, 61, 54,
+        /* 0xE8..0xFF */
+        [0xE8 ... 0xFF] = -1
+    };
+    if (hid < 256) return (int)map[hid];
+    return -1;
+}
 
+static size_t utf8_to_utf16(const char *src, UniChar *dst, size_t max_units) {
+    size_t out = 0;
+    const unsigned char *p = (const unsigned char *)src;
+    while (*p && out < max_units) {
+        uint32_t cp = 0;
+        if (*p < 0x80) {
+            cp = *p++;
+        } else if ((*p & 0xE0) == 0xC0 && p[1]) {
+            cp = ((uint32_t)(p[0] & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F);
+            p += 2;
+        } else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) {
+            cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (uint32_t)(p[2] & 0x3F);
+            p += 3;
+        } else if ((*p & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
+            cp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12)
+               | ((uint32_t)(p[2] & 0x3F) << 6) | (uint32_t)(p[3] & 0x3F);
+            p += 4;
+        } else {
+            p++;
+            continue;
+        }
+        if (cp <= 0xFFFF) {
+            dst[out++] = (UniChar)cp;
+        } else if (out + 1 < max_units) {
+            cp -= 0x10000;
+            dst[out++] = (UniChar)(0xD800 | (cp >> 10));
+            dst[out++] = (UniChar)(0xDC00 | (cp & 0x3FF));
+        }
+    }
+    return out;
+}
+
+static CGPoint current_cursor_point(void) {
+    CGEventRef ev = CGEventCreate(NULL);
+    CGPoint pt = ev ? CGEventGetLocation(ev) : CGPointMake(0, 0);
+    if (ev) CFRelease(ev);
+    return pt;
+}
+
+static uint8_t g_held_mouse_mask = 0;
+
+static void select_mouse_move_event(CGEventType *out_ty, CGMouseButton *out_btn) {
+    if (g_held_mouse_mask & 0x01) {
+        *out_ty = kCGEventLeftMouseDragged;
+        *out_btn = kCGMouseButtonLeft;
+    } else if (g_held_mouse_mask & 0x02) {
+        *out_ty = kCGEventRightMouseDragged;
+        *out_btn = kCGMouseButtonRight;
+    } else if (g_held_mouse_mask & 0x1C) {
+        *out_ty = kCGEventOtherMouseDragged;
+        *out_btn = kCGMouseButtonCenter;
+    } else {
+        *out_ty = kCGEventMouseMoved;
+        *out_btn = kCGMouseButtonLeft;
+    }
+}
+
+static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
+    if (argc < 2) {
+        jputs(j, "{\"ok\":false,\"error\":\"missing_input_subcommand\"}");
+        return 1;
+    }
+    const char *sub = argv[1];
+    if (strcmp(sub, "mouse-rel") == 0 && argc >= 4) {
+        int dx = 0, dy = 0;
+        if (!parse_int_strict(argv[2], &dx) || !parse_int_strict(argv[3], &dy)) {
+            jputs(j, "{\"ok\":false,\"error\":\"invalid_mouse_delta\"}");
+            return 1;
+        }
+        CGPoint pt = current_cursor_point();
+        pt.x += (CGFloat)dx;
+        pt.y += (CGFloat)dy;
+        CGEventType move_ty = kCGEventMouseMoved;
+        CGMouseButton move_btn = kCGMouseButtonLeft;
+        select_mouse_move_event(&move_ty, &move_btn);
+        CGEventRef ev = CGEventCreateMouseEvent(NULL, move_ty, pt, move_btn);
+        if (ev) {
+            CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, dx);
+            CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, dy);
+            CGEventPost(kCGHIDEventTap, ev);
+            CFRelease(ev);
+        }
+        jputs(j, "{\"ok\":true,\"via\":\"macos-cgevent\",\"action\":\"mouse-rel\"}");
+        return 0;
+    }
+    if (strcmp(sub, "mouse-abs") == 0 && argc >= 4) {
+        uint16_t ux = 0, uy = 0;
+        if (!parse_u16_strict(argv[2], &ux) || !parse_u16_strict(argv[3], &uy)) {
+            jputs(j, "{\"ok\":false,\"error\":\"invalid_mouse_abs\"}");
+            return 1;
+        }
+        double nx = (double)ux / 65535.0;
+        double ny = (double)uy / 65535.0;
+        CGRect bounds = CGDisplayBounds(CGMainDisplayID());
+        CGPoint pt = CGPointMake(bounds.origin.x + nx * bounds.size.width, bounds.origin.y + ny * bounds.size.height);
+        CGEventType move_ty = kCGEventMouseMoved;
+        CGMouseButton move_btn = kCGMouseButtonLeft;
+        select_mouse_move_event(&move_ty, &move_btn);
+        CGEventRef ev = CGEventCreateMouseEvent(NULL, move_ty, pt, move_btn);
+        if (ev) {
+            CGEventPost(kCGHIDEventTap, ev);
+            CFRelease(ev);
+        }
+        jputs(j, "{\"ok\":true,\"via\":\"macos-cgevent\",\"action\":\"mouse-abs\"}");
+        return 0;
+    }
+    if (strcmp(sub, "wheel") == 0 && argc >= 4) {
+        int dx = 0, dy = 0;
+        if (!parse_int_strict(argv[2], &dx) || !parse_int_strict(argv[3], &dy)) {
+            jputs(j, "{\"ok\":false,\"error\":\"invalid_wheel_delta\"}");
+            return 1;
+        }
+        CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, (int32_t)dy, (int32_t)dx);
+        if (ev) {
+            CGEventPost(kCGHIDEventTap, ev);
+            CFRelease(ev);
+        }
+        jputs(j, "{\"ok\":true,\"via\":\"macos-cgevent\",\"action\":\"wheel\"}");
+        return 0;
+    }
+    if (strcmp(sub, "mouse-btn") == 0 && argc >= 4) {
+        int btn = 0;
+        bool down = false;
+        if (!parse_int_strict(argv[2], &btn) || btn < 1 || btn > 5 || !parse_bool_arg(argv[3], &down)) {
+            jputs(j, "{\"ok\":false,\"error\":\"invalid_mouse_button\"}");
+            return 1;
+        }
+        uint8_t bit = (uint8_t)(1u << (btn - 1));
+        if (down) g_held_mouse_mask |= bit;
+        else g_held_mouse_mask &= (uint8_t)~bit;
+        CGPoint pt = current_cursor_point();
+        CGMouseButton cgbtn = (btn == 2) ? kCGMouseButtonRight : (btn >= 3) ? kCGMouseButtonCenter : kCGMouseButtonLeft;
+        CGEventType ty = (btn == 2)
+            ? (down ? kCGEventRightMouseDown : kCGEventRightMouseUp)
+            : (btn >= 3)
+                ? (down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp)
+                : (down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp);
+        CGEventRef ev = CGEventCreateMouseEvent(NULL, ty, pt, cgbtn);
+        if (ev) {
+            if (btn >= 4) {
+                CGEventSetIntegerValueField(ev, kCGMouseEventButtonNumber, btn - 1);
+            }
+            CGEventPost(kCGHIDEventTap, ev);
+            CFRelease(ev);
+        }
+        jputs(j, "{\"ok\":true,\"via\":\"macos-cgevent\",\"action\":\"mouse-btn\"}");
+        return 0;
+    }
+    if (strcmp(sub, "key") == 0 && argc >= 5) {
+        uint16_t hid = 0, mods_u16 = 0;
+        bool down = false;
+        if (!parse_u16_strict(argv[2], &hid) || !parse_u16_strict(argv[3], &mods_u16) || mods_u16 > 255 || !parse_bool_arg(argv[4], &down)) {
+            jputs(j, "{\"ok\":false,\"error\":\"invalid_key_args\"}");
+            return 1;
+        }
+        uint8_t mods = (uint8_t)mods_u16;
+        int vk = hid_to_macos_keycode(hid);
+        if (vk < 0) {
+            jputs(j, "{\"ok\":false,\"error\":\"unmapped_hid_code\"}");
+            return 1;
+        }
+        CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)vk, down);
+        if (ev) {
+            CGEventFlags flags = 0;
+            if (mods & 0x11) flags |= kCGEventFlagMaskControl;
+            if (mods & 0x22) flags |= kCGEventFlagMaskShift;
+            if (mods & 0x44) flags |= kCGEventFlagMaskAlternate;
+            if (mods & 0x88) flags |= kCGEventFlagMaskCommand;
+            CGEventSetFlags(ev, flags);
+            CGEventPost(kCGHIDEventTap, ev);
+            CFRelease(ev);
+        }
+        jputs(j, "{\"ok\":true,\"via\":\"macos-cgevent\",\"action\":\"key\"}");
+        return 0;
+    }
+    if (strcmp(sub, "text-utf8") == 0 && argc >= 3) {
+        UniChar units[256];
+        size_t len = utf8_to_utf16(argv[2], units, 256);
+        size_t pos = 0;
+        /* CoreGraphics truncates CGEventKeyboardSetUnicodeString past ~20 UniChars; chunk safely at <=16 without splitting surrogates. */
+        while (pos < len) {
+            size_t chunk = len - pos;
+            if (chunk > 16) chunk = 16;
+            if (chunk > 1 && units[pos + chunk - 1] >= 0xD800 && units[pos + chunk - 1] <= 0xDBFF) {
+                chunk--;
+            }
+            CGEventRef downEv = CGEventCreateKeyboardEvent(NULL, 0, true);
+            CGEventRef upEv = CGEventCreateKeyboardEvent(NULL, 0, false);
+            if (downEv) {
+                CGEventSetFlags(downEv, 0);
+                CGEventKeyboardSetUnicodeString(downEv, (UniCharCount)chunk, units + pos);
+                CGEventPost(kCGHIDEventTap, downEv);
+                CFRelease(downEv);
+            }
+            if (upEv) {
+                CGEventSetFlags(upEv, 0);
+                CGEventKeyboardSetUnicodeString(upEv, (UniCharCount)chunk, units + pos);
+                CGEventPost(kCGHIDEventTap, upEv);
+                CFRelease(upEv);
+            }
+            pos += chunk;
+        }
+        jputs(j, "{\"ok\":true,\"via\":\"macos-cgevent\",\"action\":\"text-utf8\"}");
+        return 0;
+    }
+    if (strcmp(sub, "release-all") == 0) {
+        g_held_mouse_mask = 0;
+        static const CGKeyCode mod_keys[] = {56, 59, 58, 55, 60, 62, 61, 54};
+        for (size_t i = 0; i < sizeof(mod_keys) / sizeof(mod_keys[0]); i++) {
+            CGEventRef ev = CGEventCreateKeyboardEvent(NULL, mod_keys[i], false);
+            if (ev) {
+                CGEventSetFlags(ev, 0);
+                CGEventPost(kCGHIDEventTap, ev);
+                CFRelease(ev);
+            }
+        }
+        CGPoint pt = current_cursor_point();
+        CGEventType up_types[] = {kCGEventLeftMouseUp, kCGEventRightMouseUp, kCGEventOtherMouseUp};
+        CGMouseButton btns[] = {kCGMouseButtonLeft, kCGMouseButtonRight, kCGMouseButtonCenter};
+        for (int i = 0; i < 3; i++) {
+            CGEventRef ev = CGEventCreateMouseEvent(NULL, up_types[i], pt, btns[i]);
+            if (ev) {
+                CGEventPost(kCGHIDEventTap, ev);
+                CFRelease(ev);
+            }
+        }
+        for (int bnum = 3; bnum <= 4; bnum++) {
+            CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventOtherMouseUp, pt, kCGMouseButtonCenter);
+            if (ev) {
+                CGEventSetIntegerValueField(ev, kCGMouseEventButtonNumber, bnum);
+                CGEventPost(kCGHIDEventTap, ev);
+                CFRelease(ev);
+            }
+        }
+        jputs(j, "{\"ok\":true,\"via\":\"macos-cgevent\",\"action\":\"release-all\"}");
+        return 0;
+    }
+    jputs(j, "{\"ok\":false,\"error\":\"unknown_input_command\"}");
+    return 1;
+}
+
+static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, JsonOut *j) {
     if (argc < 1 || !argv || !argv[0]) {
-        jputs(&j, "{\"ok\":false,\"error\":\"missing_command\"}");
+        jputs(j, "{\"ok\":false,\"error\":\"missing_command\"}");
         return 2;
     }
 
     const char *cmd = argv[0];
     if (strcmp(cmd, "audio-devices") == 0 || strcmp(cmd, "audio-set-output") == 0) {
-        return handle_audio_cmds(argc, argv, &j);
+        return handle_audio_cmds(argc, argv, j);
+    }
+    if (strcmp(cmd, "input") == 0) {
+        return handle_input_cmd(argc, argv, j);
     }
     if (strcmp(cmd, "wake") == 0) {
         IOPMAssertionID aid = 0;
         IOReturn st = declare_fresh_wake_activity(CFSTR("PaneDeck display wake"), &aid);
         if (st != kIOReturnSuccess) {
-            jprintf(&j, "{\"ok\":false,\"error\":\"wake_failed\",\"code\":%d}", (int)st);
+            jprintf(j, "{\"ok\":false,\"error\":\"wake_failed\",\"code\":%d}", (int)st);
             return 1;
         }
-        jprintf(&j, "{\"ok\":true,\"assertionId\":%u}", (unsigned)aid);
+        jprintf(j, "{\"ok\":true,\"assertionId\":%u}", (unsigned)aid);
         return 0;
     }
     if (strcmp(cmd, "retrain-display") == 0) {
-        return run_retrain_display_cmd(argc, argv, &j);
+        return run_retrain_display_cmd(argc, argv, j);
     }
     if (strcmp(cmd, "displays") == 0) {
-        return handle_displays_cmd(argc, argv, &j);
+        return handle_displays_cmd(argc, argv, j);
     }
     if (strcmp(cmd, "display") == 0) {
-        return handle_display_cmd(&j);
+        return handle_display_cmd(j);
     }
     if (strcmp(cmd, "mirror") == 0) {
-        return handle_mirror_cmd(&j);
+        return handle_mirror_cmd(j);
     }
     if (strcmp(cmd, "gamma-set") == 0 || strcmp(cmd, "gamma-get") == 0) {
-        return handle_gamma_cmd(argc, argv, &j);
+        return handle_gamma_cmd(argc, argv, j);
     }
 
     AvEndpoint eps[MAX_SERVICES];
     int count = enumerate_endpoints(eps, MAX_SERVICES);
 
     if (strcmp(cmd, "list") == 0) {
-        jputs(&j, "{\"ok\":true,\"endpoints\":[");
+        jputs(j, "{\"ok\":true,\"endpoints\":[");
         for (int i = 0; i < count; i++) {
             bool responsive = false;
             uint16_t input_val = 0, bright = 0, dummy = 0;
@@ -1085,32 +1813,62 @@ int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, s
                 }
                 close_ddc_handle(av);
             }
-            if (i > 0) jputs(&j, ",");
-            jprintf(&j, "{\"index\":%d,\"location\":", i);
-            jesc(&j, eps[i].location);
-            jprintf(&j, ",\"responsive\":%s,\"brightness\":%u,\"input\":%u}",
+            if (i > 0) jputs(j, ",");
+            jprintf(j, "{\"index\":%d,\"location\":", i);
+            jesc(j, eps[i].location);
+            jprintf(j, ",\"responsive\":%s,\"brightness\":%u,\"input\":%u}",
                     responsive ? "true" : "false", bright, input_val);
         }
-        jputs(&j, "]}");
+        jputs(j, "]}");
         release_endpoints(eps, count);
         return 0;
     }
 
-    int req_idx = parse_int_flag(argc, argv, 1, "--service", -1);
+    bool bad_service = false;
+    int req_idx = parse_int_flag(argc, argv, 1, "--service", -1, &bad_service);
+    if (bad_service || (has_flag(argc, argv, 1, "--service") && req_idx < 0)) {
+        jputs(j, "{\"ok\":false,\"error\":\"invalid_service_index\"}");
+        release_endpoints(eps, count);
+        return 2;
+    }
+
+    uint16_t parsed_vcp = 0;
+    uint16_t parsed_val = 0;
+    if (strcmp(cmd, "get") == 0) {
+        if (argc < 2 || !parse_u16_strict(argv[1], &parsed_vcp) || parsed_vcp > 0xFF) {
+            jputs(j, "{\"ok\":false,\"error\":\"invalid_vcp_code\"}");
+            release_endpoints(eps, count);
+            return 2;
+        }
+    } else if (strcmp(cmd, "set") == 0) {
+        if (argc < 2 || !parse_u16_strict(argv[1], &parsed_vcp) || parsed_vcp > 0xFF) {
+            jputs(j, "{\"ok\":false,\"error\":\"invalid_vcp_code\"}");
+            release_endpoints(eps, count);
+            return 2;
+        }
+        if (argc < 3 || !parse_u16_strict(argv[2], &parsed_val)) {
+            jputs(j, "{\"ok\":false,\"error\":\"invalid_vcp_value\"}");
+            release_endpoints(eps, count);
+            return 2;
+        }
+    }
+
     int resolved_idx = -1;
     bool is_fast_status = (strcmp(cmd, "status") == 0 && has_flag(argc, argv, 1, "--fast"));
     bool is_write_cmd = (strcmp(cmd, "set") == 0);
-    bool allow_blind = (strcmp(cmd, "set") == 0 && argc >= 2 && parse_num(argv[1]) == 0xD6);
+    bool allow_blind = (is_write_cmd && parsed_vcp == 0xD6);
     int max_rounds = is_write_cmd ? 4 : (is_fast_status ? 1 : 2);
     CachedVcp60 cached60 = {0};
-    DdcHandle av = open_target_service(eps, count, req_idx, &resolved_idx, allow_blind, max_rounds, &cached60);
+    bool used_cache = false;
+    DdcHandle av = open_target_service(eps, count, req_idx, &resolved_idx, allow_blind, max_rounds, &cached60, &used_cache);
     if (!av) {
-        jputs(&j, "{\"ok\":false,\"error\":\"No responsive external DDC endpoint available\"}");
+        jputs(j, "{\"ok\":false,\"error\":\"No responsive external DDC endpoint available\"}");
         release_endpoints(eps, count);
         return 1;
     }
 
     int rc = 0;
+    bool ddc_comm_failed = false;
     if (strcmp(cmd, "status") == 0) {
         static const uint8_t full_codes[] = {
             0x10, 0x12, 0x14, 0x60, 0x62, 0x86, 0x87, 0x8D,
@@ -1122,7 +1880,7 @@ int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, s
         const uint8_t *codes = is_fast_status ? fast_codes : full_codes;
         size_t code_count = is_fast_status ? sizeof(fast_codes) : sizeof(full_codes);
         int ok_count = 0;
-        jprintf(&j, "{\"ok\":true,\"serviceIndex\":%d,\"values\":{", resolved_idx);
+        jprintf(j, "{\"ok\":true,\"serviceIndex\":%d,\"transport\":\"macos-ddc\",\"values\":{", resolved_idx);
         bool first = true;
         for (size_t i = 0; i < code_count; i++) {
             uint16_t cur = 0, maxv = 0;
@@ -1137,14 +1895,15 @@ int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, s
                 r = ddc_read_vcp(av, codes[i], &cur, &maxv, &vtype, 2);
             }
             if (r == 0) {
-                if (!first) jputs(&j, ",");
+                if (!first) jputs(j, ",");
                 first = false;
                 ok_count++;
-                jprintf(&j, "\"0x%02X\":{\"code\":%u,\"current\":%u,\"max\":%u,\"type\":%u}",
+                jprintf(j, "\"0x%02X\":{\"code\":%u,\"current\":%u,\"max\":%u,\"type\":%u}",
                         codes[i], codes[i], cur, maxv, vtype);
             }
         }
-        jprintf(&j, "},\"responsive\":%s}", ok_count > 0 ? "true" : "false");
+        if (ok_count == 0) ddc_comm_failed = true;
+        jprintf(j, "},\"responsive\":%s}", ok_count > 0 ? "true" : "false");
     } else if (strcmp(cmd, "safe-snapshot") == 0) {
         static const uint8_t safe_codes[] = {
             0x10, 0x12, 0x14, 0x60, 0x62, 0x8D, 0xA5, 0xD6, 0xDC,
@@ -1153,7 +1912,7 @@ int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, s
         };
         size_t code_count = sizeof(safe_codes);
         int ok_count = 0;
-        jprintf(&j, "{\"ok\":true,\"readOnly\":true,\"serviceIndex\":%d,\"probedCount\":%zu,\"values\":{",
+        jprintf(j, "{\"ok\":true,\"readOnly\":true,\"serviceIndex\":%d,\"transport\":\"macos-ddc\",\"probedCount\":%zu,\"values\":{",
                 resolved_idx, code_count);
         bool first = true;
         for (size_t i = 0; i < code_count; i++) {
@@ -1165,38 +1924,41 @@ int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, s
                 ? (cur = cached60.cur, maxv = cached60.maxv, vtype = cached60.vtype, 0)
                 : ddc_read_vcp(av, v, &cur, &maxv, &vtype, 2);
             if (r == 0) {
-                if (!first) jputs(&j, ",");
+                if (!first) jputs(j, ",");
                 first = false;
                 ok_count++;
-                jprintf(&j, "\"0x%02X\":{\"code\":%u,\"current\":%u,\"max\":%u,\"type\":%u}",
+                jprintf(j, "\"0x%02X\":{\"code\":%u,\"current\":%u,\"max\":%u,\"type\":%u}",
                         v, v, cur, maxv, vtype);
             }
         }
-        jprintf(&j, "},\"responsive\":%s}", ok_count > 0 ? "true" : "false");
+        if (ok_count == 0) ddc_comm_failed = true;
+        jprintf(j, "},\"responsive\":%s}", ok_count > 0 ? "true" : "false");
     } else if (strcmp(cmd, "caps") == 0) {
         char caps[8192];
         int len = ddc_read_caps(av, caps, sizeof(caps));
-        jprintf(&j, "{\"ok\":%s,\"serviceIndex\":%d,\"length\":%d,\"capabilities\":",
+        if (len == 0) ddc_comm_failed = true;
+        jprintf(j, "{\"ok\":%s,\"serviceIndex\":%d,\"length\":%d,\"capabilities\":",
                 len > 0 ? "true" : "false", resolved_idx, len);
-        jesc(&j, caps);
-        jputs(&j, "}");
-    } else if (strcmp(cmd, "get") == 0 && argc >= 2) {
-        uint8_t vcp = (uint8_t)parse_num(argv[1]);
+        jesc(j, caps);
+        jputs(j, "}");
+    } else if (strcmp(cmd, "get") == 0) {
+        uint8_t vcp = (uint8_t)parsed_vcp;
         uint16_t cur = 0, maxv = 0;
         uint8_t vtype = 0;
         int r = (vcp == 0x60 && cached60.valid)
             ? (cur = cached60.cur, maxv = cached60.maxv, vtype = cached60.vtype, 0)
             : ddc_read_vcp(av, vcp, &cur, &maxv, &vtype, 3);
         if (r == 0) {
-            jprintf(&j, "{\"ok\":true,\"serviceIndex\":%d,\"vcp\":\"0x%02X\",\"code\":%u,\"current\":%u,\"max\":%u,\"type\":%u}",
+            jprintf(j, "{\"ok\":true,\"serviceIndex\":%d,\"vcp\":\"0x%02X\",\"code\":%u,\"current\":%u,\"max\":%u,\"type\":%u}",
                     resolved_idx, vcp, vcp, cur, maxv, vtype);
         } else {
-            jprintf(&j, "{\"ok\":false,\"serviceIndex\":%d,\"vcp\":\"0x%02X\",\"error\":\"%s\"}",
+            if (r < 0) ddc_comm_failed = true;
+            jprintf(j, "{\"ok\":false,\"serviceIndex\":%d,\"vcp\":\"0x%02X\",\"error\":\"%s\"}",
                     resolved_idx, vcp, r == 1 ? "unsupported" : "no_response");
         }
-    } else if (strcmp(cmd, "set") == 0 && argc >= 3) {
-        uint8_t vcp = (uint8_t)parse_num(argv[1]);
-        uint16_t val = parse_num(argv[2]);
+    } else if (strcmp(cmd, "set") == 0) {
+        uint8_t vcp = (uint8_t)parsed_vcp;
+        uint16_t val = parsed_val;
         int r = ddc_write_vcp(av, vcp, val, 3);
         if (r == 0) {
             uint16_t cur = val, maxv = 0;
@@ -1206,33 +1968,52 @@ int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, s
                 usleep(40000);
                 verified = (ddc_read_vcp(av, vcp, &cur, &maxv, &vtype, 2) == 0);
             }
-            jprintf(&j, "{\"ok\":true,\"serviceIndex\":%d,\"vcp\":\"0x%02X\",\"written\":%u,\"verified\":%s,\"current\":%u,\"max\":%u}",
+            jprintf(j, "{\"ok\":true,\"serviceIndex\":%d,\"vcp\":\"0x%02X\",\"written\":%u,\"verified\":%s,\"current\":%u,\"max\":%u}",
                     resolved_idx, vcp, val, verified ? "true" : "false", cur, maxv);
         } else {
-            jprintf(&j, "{\"ok\":false,\"serviceIndex\":%d,\"vcp\":\"0x%02X\",\"error\":\"write_failed\"}",
+            ddc_comm_failed = true;
+            jprintf(j, "{\"ok\":false,\"serviceIndex\":%d,\"vcp\":\"0x%02X\",\"error\":\"write_failed\"}",
                     resolved_idx, vcp);
         }
     } else if (strcmp(cmd, "scan") == 0) {
-        jprintf(&j, "{\"ok\":true,\"serviceIndex\":%d,\"values\":{", resolved_idx);
+        jprintf(j, "{\"ok\":true,\"serviceIndex\":%d,\"values\":{", resolved_idx);
         bool first = true;
+        int ok_count = 0;
         for (int v = 0; v <= 0xFF; v++) {
             if (v == 0x04 || v == 0x05 || v == 0x06 || v == 0x08 || v == 0x0A || v == 0xB0) continue;
             uint16_t cur = 0, maxv = 0;
             uint8_t vtype = 0;
             if (ddc_read_vcp(av, (uint8_t)v, &cur, &maxv, &vtype, 2) == 0) {
-                if (!first) jputs(&j, ",");
+                if (!first) jputs(j, ",");
                 first = false;
-                jprintf(&j, "\"0x%02X\":{\"code\":%u,\"current\":%u,\"max\":%u,\"type\":%u}",
+                ok_count++;
+                jprintf(j, "\"0x%02X\":{\"code\":%u,\"current\":%u,\"max\":%u,\"type\":%u}",
                         v, v, cur, maxv, vtype);
             }
         }
-        jputs(&j, "}}");
+        if (ok_count == 0) ddc_comm_failed = true;
+        jputs(j, "}}");
     } else {
-        jputs(&j, "{\"ok\":false,\"error\":\"invalid_arguments\"}");
+        jputs(j, "{\"ok\":false,\"error\":\"invalid_arguments\"}");
         rc = 2;
     }
 
-    close_ddc_handle(av);
+    if (ddc_comm_failed && used_cache) {
+        invalidate_cached_ddc();
+    } else if (!g_cached_ddc.valid || g_cached_ddc.handle != av) {
+        close_ddc_handle(av);
+    }
     release_endpoints(eps, count);
+    return rc;
+}
+
+int panedeck_macos_dispatch(int argc, const char * const *argv, char *out_buf, size_t out_cap) {
+    JsonOut j = { out_buf, out_cap, 0, false };
+    if (out_buf && out_cap > 0) out_buf[0] = '\0';
+    int rc = panedeck_macos_dispatch_inner(argc, argv, &j);
+    if (j.overflow && out_buf && out_cap > 0) {
+        snprintf(out_buf, out_cap, "{\"ok\":false,\"error\":\"macos_shim_output_overflow\"}");
+        return 1;
+    }
     return rc;
 }

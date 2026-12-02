@@ -26,16 +26,10 @@ export function ToggleSwitch({
   loading = false,
 }: ToggleSwitchProps) {
   const isBraun = variant === "braun";
-  const braunTrackTone = checked
-    ? tone === "lock"
-      ? "!bg-lock"
-      : "!bg-signal"
-    : "!bg-line";
-  const pillTrackTone = checked
-    ? tone === "signal"
-      ? "!bg-signal"
-      : "!bg-lock"
-    : "!bg-line";
+  const trackVars =
+    tone === "signal"
+      ? "[--switch-control-bg:var(--line)] [--switch-control-bg-hover:var(--line-2)] [--switch-control-bg-pressed:var(--line-2)] [--switch-control-bg-checked:var(--signal)] [--switch-control-bg-checked-hover:color-mix(in_oklab,var(--signal)_88%,var(--ink)_12%)]"
+      : "[--switch-control-bg:var(--line)] [--switch-control-bg-hover:var(--line-2)] [--switch-control-bg-pressed:var(--line-2)] [--switch-control-bg-checked:var(--lock)] [--switch-control-bg-checked-hover:color-mix(in_oklab,var(--lock)_88%,var(--ink)_12%)]";
 
   return (
     <Switch
@@ -43,7 +37,9 @@ export function ToggleSwitch({
       onChange={onCheckedChange}
       aria-label={ariaLabel}
       isDisabled={disabled || loading}
-      className="group relative -my-2.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center focus:outline-none data-[disabled=true]:cursor-not-allowed"
+      className={`group relative -my-2.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center focus:outline-none data-[disabled=true]:cursor-not-allowed ${
+        loading ? "data-[disabled=true]:opacity-100" : ""
+      } ${trackVars}`}
     >
       <Switch.Content
         aria-busy={loading || undefined}
@@ -52,34 +48,30 @@ export function ToggleSwitch({
         <Switch.Control
           className={
             isBraun
-              ? `relative inline-flex h-6 w-11 items-center rounded-[8px] !p-0 transition-colors duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-data-[focus-visible=true]:ring-2 group-data-[focus-visible=true]:ring-signal/60 ${
-                  loading ? "ring-2 ring-signal/65" : "group-data-[disabled=true]:opacity-55"
-                } ${braunTrackTone}`
-              : `relative inline-flex h-6 w-[42px] items-center rounded-full !p-[3px] transition-colors duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-data-[focus-visible=true]:ring-2 group-data-[focus-visible=true]:ring-signal/60 ${
-                  loading ? "ring-2 ring-signal/55" : "group-data-[disabled=true]:opacity-50"
-                } ${pillTrackTone}`
+              ? "relative inline-flex h-6 w-11 items-center rounded-[8px] p-0 transition-colors duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
+              : "relative inline-flex h-6 w-[42px] items-center rounded-full p-[3px] transition-colors duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
           }
         >
           <Switch.Thumb
             className={
               isBraun
-                ? `!m-0 flex h-4 w-4 items-center justify-center rounded-[5px] shadow-xs transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] ${
-                    checked ? "!translate-x-6" : "!translate-x-1"
+                ? `[--switch-thumb-offset:0px] start-0 ms-0 flex h-4 w-4 items-center justify-center rounded-[5px] shadow-xs transition-[translate,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none ${
+                    checked ? "translate-x-6" : "translate-x-1"
                   } ${
                     loading
-                      ? "!bg-bay ring-1 ring-signal/60"
+                      ? "bg-bay opacity-100"
                       : checked
-                        ? "!bg-signal-fg"
-                        : "!bg-ink-2"
+                        ? "bg-signal-fg"
+                        : "bg-ink-2"
                   }`
-                : `!m-0 flex h-[18px] w-[18px] items-center justify-center rounded-full shadow-xs transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] ${
-                    checked ? "!translate-x-[18px]" : "!translate-x-0"
+                : `[--switch-thumb-offset:0px] start-0 ms-0 flex h-[18px] w-[18px] items-center justify-center rounded-full shadow-xs transition-[translate,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none ${
+                    checked ? "translate-x-[18px]" : "translate-x-0"
                   } ${
                     loading
-                      ? "!bg-bay ring-1 ring-signal/60"
+                      ? "bg-bay opacity-100"
                       : checked
-                        ? "!bg-signal-fg"
-                        : "!bg-ink-2"
+                        ? "bg-signal-fg"
+                        : "bg-ink-2"
                   }`
             }
           >

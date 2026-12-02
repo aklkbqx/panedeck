@@ -24,7 +24,7 @@ import {
 export interface PasskeyServiceDeps {
   enabled: boolean;
   passkeysFilePath: string;
-  configuredPublicOrigin: string;
+  getPublicOrigin: () => string;
   getUserHandleHex: () => string;
   isHttpsRequest: (request: Request, peerIp?: string | null) => boolean;
   grantSessionStepUp: (sid: string) => string | null;
@@ -47,7 +47,8 @@ interface PasskeyRuntimeState {
   getPasskeys: () => StoredPasskey[];
   setPasskeys: (next: StoredPasskey[]) => void;
   persist: () => void;
-  challenges: Map<string, PendingChallenge>;
+  loginChallenges: Map<string, PendingChallenge>;
+  authChallenges: Map<string, PendingChallenge>;
 }
 
 function loadPasskeysFromDisk(enabled: boolean, passkeysFilePath: string): StoredPasskey[] {
@@ -93,10 +94,10 @@ async function startPasskeyRegistration(
   peerIp: string | null,
   sid?: string
 ) {
-  pruneChallengesMap(state.challenges);
+  pruneChallengesMap(state.authChallenges);
   const { rpID, expectedOrigins } = resolveRpContext(
     request,
-    state.deps.configuredPublicOrigin,
+    state.deps.getPublicOrigin(),
     state.deps.isHttpsRequest(request, peerIp)
   );
   const options = await generateRegistrationOptions({
@@ -113,7 +114,7 @@ async function startPasskeyRegistration(
     authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
   });
   const challengeId = randomBytes(16).toString("hex");
-  state.challenges.set(challengeId, {
+  state.authChallenges.set(challengeId, {
     challenge: options.challenge,
     purpose: "register",
     sid,
@@ -130,8 +131,8 @@ async function completePasskeyRegistration(
 ): Promise<{ ok: true; passkey: PublicPasskeyView } | { ok: false; error: string }> {
   const { challengeId, response, label, clientIp, sid } = params;
   const { audit } = state.deps;
-  const pending = state.challenges.get(challengeId);
-  state.challenges.delete(challengeId);
+  const pending = state.authChallenges.get(challengeId);
+  state.authChallenges.delete(challengeId);
   if (!pending || pending.purpose !== "register" || pending.expiresAtMs <= Date.now()) {
     audit.record({ kind: "passkey_register", ok: false, clientIp, detail: "expired_challenge" });
     return { ok: false, error: "expired_or_invalid_challenge" };
@@ -197,10 +198,11 @@ async function startPasskeyAuthentication(
   if (passkeys.length === 0) {
     return { ok: false as const, error: "no_passkeys_enrolled" };
   }
-  pruneChallengesMap(state.challenges);
+  const bucket = purpose === "login" ? state.loginChallenges : state.authChallenges;
+  pruneChallengesMap(bucket);
   const { rpID, expectedOrigins } = resolveRpContext(
     request,
-    state.deps.configuredPublicOrigin,
+    state.deps.getPublicOrigin(),
     state.deps.isHttpsRequest(request, peerIp)
   );
   const matching = passkeys.filter((c) => !c.rpId || c.rpId === rpID);
@@ -213,7 +215,7 @@ async function startPasskeyAuthentication(
     allowCredentials: matching.map((c) => ({ id: c.id, transports: c.transports })),
   });
   const challengeId = randomBytes(16).toString("hex");
-  state.challenges.set(challengeId, {
+  bucket.set(challengeId, {
     challenge: options.challenge,
     purpose,
     sid,
@@ -230,8 +232,9 @@ async function completePasskeyAuthentication(
 ) {
   const { challengeId, response, purpose, clientIp, sid } = params;
   const { audit } = state.deps;
-  const pending = state.challenges.get(challengeId);
-  state.challenges.delete(challengeId);
+  const bucket = purpose === "login" ? state.loginChallenges : state.authChallenges;
+  const pending = bucket.get(challengeId);
+  bucket.delete(challengeId);
   if (!pending || pending.purpose !== purpose || pending.expiresAtMs <= Date.now()) {
     audit.record({ kind: `passkey_${purpose}`, ok: false, clientIp, detail: "expired_challenge" });
     return { ok: false as const, error: "expired_or_invalid_challenge" };
@@ -292,7 +295,8 @@ async function completePasskeyAuthentication(
 
 export function createPasskeyService(deps: PasskeyServiceDeps): PasskeyService {
   let passkeys = loadPasskeysFromDisk(deps.enabled, deps.passkeysFilePath);
-  const challenges = new Map<string, PendingChallenge>();
+  const loginChallenges = new Map<string, PendingChallenge>();
+  const authChallenges = new Map<string, PendingChallenge>();
   const persist = () => {
     if (!deps.enabled) return;
     const payload: PasskeyStoreFile = { version: 1, credentials: passkeys };
@@ -305,7 +309,8 @@ export function createPasskeyService(deps: PasskeyServiceDeps): PasskeyService {
       passkeys = next;
     },
     persist,
-    challenges,
+    loginChallenges,
+    authChallenges,
   };
 
   return {

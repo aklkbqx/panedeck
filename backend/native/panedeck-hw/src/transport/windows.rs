@@ -1,16 +1,17 @@
-//! Native Windows display transport: dxva2.dll VCP, Registry EDID, GDI gamma ramp, and wake assertion.
+//! Native Windows display transport: Registry EDID, monitor enumeration, and dispatch to dxva2/GDI/SendInput.
 
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::{Mutex, OnceLock};
 
-use super::{parse_service_flag, parse_str_flag, SAFE_SNAPSHOT_VCP, STATUS_FAST_VCP, STATUS_FULL_VCP};
+use super::parse_service_flag;
+use super::windows_ddc::{dispatch_vcp_cmd, open_target_physical, read_vcp, PhysicalGuard};
+use super::windows_input::{handle_gamma, handle_input};
 use crate::edid::{derive_aspect_ratio, parse_edid, EdidInfo};
-use crate::{hex_byte, is_hard_blocked, json_escape, parse_vcp_code, parse_vcp_u16};
+use crate::json_escape;
 
-type Handle = *mut c_void;
-type Hmonitor = *mut c_void;
-type Hdc = *mut c_void;
+pub(crate) type Handle = *mut c_void;
+pub(crate) type Hmonitor = *mut c_void;
+pub(crate) type Hdc = *mut c_void;
 type Hkey = *mut c_void;
 
 const MONITORINFOF_PRIMARY: u32 = 1;
@@ -22,6 +23,7 @@ const HKEY_LOCAL_MACHINE: Hkey = (-2147483646i32) as isize as Hkey;
 const KEY_READ: u32 = 0x20019;
 const REG_BINARY: u32 = 3;
 const ERROR_SUCCESS: i32 = 0;
+const ERROR_MORE_DATA: i32 = 234;
 const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 0x0000_0001;
 
 #[repr(C)]
@@ -41,14 +43,6 @@ struct MonitorInfoExW {
     rcWork: Rect,
     dwFlags: u32,
     szDevice: [u16; CCHDEVICENAME],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-#[allow(non_snake_case)]
-struct PhysicalMonitor {
-    hPhysicalMonitor: Handle,
-    szPhysicalMonitorDescription: [u16; 128],
 }
 
 #[repr(C)]
@@ -109,43 +103,6 @@ extern "system" {
     ) -> i32;
 }
 
-#[link(name = "dxva2")]
-extern "system" {
-    fn GetNumberOfPhysicalMonitorsFromHMONITOR(h_monitor: Hmonitor, count: *mut u32) -> i32;
-    fn GetPhysicalMonitorsFromHMONITOR(
-        h_monitor: Hmonitor,
-        array_size: u32,
-        array: *mut PhysicalMonitor,
-    ) -> i32;
-    fn DestroyPhysicalMonitors(array_size: u32, array: *const PhysicalMonitor) -> i32;
-    fn GetVCPFeatureAndVCPFeatureReply(
-        h_monitor: Handle,
-        b_vcp_code: u8,
-        pvct: *mut u32,
-        pdw_current: *mut u32,
-        pdw_max: *mut u32,
-    ) -> i32;
-    fn SetVCPFeature(h_monitor: Handle, b_vcp_code: u8, dw_new_value: u32) -> i32;
-    fn GetCapabilitiesStringLength(h_monitor: Handle, pdw_len: *mut u32) -> i32;
-    fn CapabilitiesRequestAndCapabilitiesReply(
-        h_monitor: Handle,
-        psz_ascii_caps: *mut u8,
-        dw_string_length: u32,
-    ) -> i32;
-}
-
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateDCW(
-        pwsz_driver: *const u16,
-        pwsz_device: *const u16,
-        psz_port: *const u16,
-        pdm: *const c_void,
-    ) -> Hdc;
-    fn DeleteDC(hdc: Hdc) -> i32;
-    fn SetDeviceGammaRamp(hdc: Hdc, lp_ramp: *const u16) -> i32;
-}
-
 #[link(name = "advapi32")]
 extern "system" {
     fn RegOpenKeyExW(
@@ -171,18 +128,13 @@ extern "system" {
     fn SetThreadExecutionState(es_flags: u32) -> u32;
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
+pub(crate) fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 fn from_wide(slice: &[u16]) -> String {
     let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
     String::from_utf16_lossy(&slice[..end]).trim().to_string()
-}
-
-fn gamma_map() -> &'static Mutex<Vec<(String, i32)>> {
-    static MAP: OnceLock<Mutex<Vec<(String, i32)>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 pub fn parse_windows_display_interface_id(device_id: &str) -> Option<(String, String)> {
@@ -195,11 +147,7 @@ pub fn parse_windows_display_interface_id(device_id: &str) -> Option<(String, St
     }
     let parts: Vec<&str> = trimmed.split('\\').collect();
     if parts.len() >= 3 && !parts[1].is_empty() && !parts[2].is_empty() {
-        let inst = if parts.len() >= 4 {
-            parts[2..].join("\\")
-        } else {
-            parts[2].to_string()
-        };
+        let inst = if parts.len() >= 4 { parts[2..].join("\\") } else { parts[2].to_string() };
         return Some((parts[1].to_string(), inst));
     }
     None
@@ -207,151 +155,113 @@ pub fn parse_windows_display_interface_id(device_id: &str) -> Option<(String, St
 
 fn read_edid_from_device_id(device_id: &str) -> Option<EdidInfo> {
     let (model, inst) = parse_windows_display_interface_id(device_id)?;
-    let key_path = format!(
-        "SYSTEM\\CurrentControlSet\\Enum\\DISPLAY\\{model}\\{inst}\\Device Parameters"
-    );
+    let key_path = format!("SYSTEM\\CurrentControlSet\\Enum\\DISPLAY\\{model}\\{inst}\\Device Parameters");
     let key_w = to_wide(&key_path);
     let mut hkey: Hkey = ptr::null_mut();
-    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, key_w.as_ptr(), 0, KEY_READ, &mut hkey) }
-        != ERROR_SUCCESS
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, key_w.as_ptr(), 0, KEY_READ, &mut hkey) } != ERROR_SUCCESS
         || hkey.is_null()
     {
         return None;
     }
     let val_w = to_wide("EDID");
     let mut reg_type = REG_BINARY;
-    let mut buf = [0u8; 256];
+    let mut buf = vec![0u8; 512];
     let mut len = buf.len() as u32;
-    let rc = unsafe {
-        RegQueryValueExW(
-            hkey,
-            val_w.as_ptr(),
-            ptr::null_mut(),
-            &mut reg_type,
-            buf.as_mut_ptr(),
-            &mut len,
-        )
+    let mut rc = unsafe {
+        RegQueryValueExW(hkey, val_w.as_ptr(), ptr::null_mut(), &mut reg_type, buf.as_mut_ptr(), &mut len)
     };
+    if rc == ERROR_MORE_DATA && len > 0 && len <= 4096 {
+        buf.resize(len as usize, 0);
+        rc = unsafe {
+            RegQueryValueExW(hkey, val_w.as_ptr(), ptr::null_mut(), &mut reg_type, buf.as_mut_ptr(), &mut len)
+        };
+    }
     unsafe { RegCloseKey(hkey) };
-    if rc == ERROR_SUCCESS && len >= 128 {
+    if rc == ERROR_SUCCESS && len >= 128 && (len as usize) <= buf.len() {
         parse_edid(&buf[..len as usize])
     } else {
         None
     }
 }
 
-struct WinMonitorEntry {
-    index: usize,
-    device_name: String,
-    friendly_name: String,
-    is_main: bool,
-    width: u32,
-    height: u32,
-    refresh_hz: u32,
-    edid: Option<EdidInfo>,
-    hmonitor: Hmonitor,
+pub(crate) struct WinMonitorEntry {
+    pub index: usize,
+    pub device_name: String,
+    pub friendly_name: String,
+    pub is_main: bool,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub edid: Option<EdidInfo>,
+    pub hmonitor: Hmonitor,
 }
 
-extern "system" fn collect_hmon_cb(
-    hmon: Hmonitor,
-    _hdc: Hdc,
-    _rect: *mut Rect,
-    data: isize,
-) -> i32 {
+extern "system" fn collect_hmon_cb(hmon: Hmonitor, _hdc: Hdc, _rect: *mut Rect, data: isize) -> i32 {
     let list = unsafe { &mut *(data as *mut Vec<Hmonitor>) };
     list.push(hmon);
     1
 }
 
-fn enumerate_windows_monitors() -> Vec<WinMonitorEntry> {
-    let mut hmons: Vec<Hmonitor> = Vec::new();
-    unsafe {
-        EnumDisplayMonitors(
-            ptr::null_mut(),
-            ptr::null(),
-            collect_hmon_cb,
-            &mut hmons as *mut Vec<Hmonitor> as isize,
-        );
+fn resolve_edid_and_name(sz_device: *const u16, idx: usize) -> (Option<EdidInfo>, String) {
+    let mut edid = None;
+    let mut friendly_name = String::new();
+    for flags in [EDD_GET_DEVICE_INTERFACE_NAME, 0u32] {
+        if edid.is_some() && !friendly_name.is_empty() {
+            break;
+        }
+        let mut dd: DisplayDeviceW = unsafe { std::mem::zeroed() };
+        dd.cb = std::mem::size_of::<DisplayDeviceW>() as u32;
+        if unsafe { EnumDisplayDevicesW(sz_device, 0, &mut dd, flags) } != 0 {
+            if edid.is_none() {
+                edid = read_edid_from_device_id(&from_wide(&dd.DeviceID));
+            }
+            if friendly_name.is_empty() {
+                friendly_name = edid
+                    .as_ref()
+                    .and_then(|e| e.name.clone())
+                    .unwrap_or_else(|| from_wide(&dd.DeviceString));
+            }
+        }
     }
+    if friendly_name.is_empty() || friendly_name == "Generic PnP Monitor" {
+        friendly_name = edid
+            .as_ref()
+            .map(|e| e.name.clone().unwrap_or_else(|| format!("{} {:04X}", e.pnp_id, e.product_code)))
+            .unwrap_or_else(|| format!("Display {}", idx + 1));
+    }
+    (edid, friendly_name)
+}
+
+pub(crate) fn enumerate_windows_monitors() -> Vec<WinMonitorEntry> {
+    let mut hmons: Vec<Hmonitor> = Vec::new();
+    unsafe { EnumDisplayMonitors(ptr::null_mut(), ptr::null(), collect_hmon_cb, &mut hmons as *mut Vec<Hmonitor> as isize) };
 
     let mut out = Vec::new();
-    for (idx, hmon) in hmons.into_iter().enumerate() {
+    for hmon in hmons {
         let mut mi: MonitorInfoExW = unsafe { std::mem::zeroed() };
         mi.cbSize = std::mem::size_of::<MonitorInfoExW>() as u32;
         if unsafe { GetMonitorInfoW(hmon, &mut mi) } == 0 {
             continue;
         }
-        let dev_name = from_wide(&mi.szDevice);
-        let is_main = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
-
+        let idx = out.len();
         let mut dm: DevModeW = unsafe { std::mem::zeroed() };
         dm.dmSize = std::mem::size_of::<DevModeW>() as u16;
-        let (width, height, refresh_hz) = if unsafe {
-            EnumDisplaySettingsW(mi.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm)
-        } != 0
-        {
-            (dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency)
-        } else {
-            (
-                (mi.rcMonitor.right - mi.rcMonitor.left).max(0) as u32,
-                (mi.rcMonitor.bottom - mi.rcMonitor.top).max(0) as u32,
-                60,
-            )
-        };
-
-        let mut dd: DisplayDeviceW = unsafe { std::mem::zeroed() };
-        dd.cb = std::mem::size_of::<DisplayDeviceW>() as u32;
-        let mut edid = None;
-        let mut friendly_name = String::new();
-        if unsafe {
-            EnumDisplayDevicesW(
-                mi.szDevice.as_ptr(),
-                0,
-                &mut dd,
-                EDD_GET_DEVICE_INTERFACE_NAME,
-            )
-        } != 0
-        {
-            let dev_id = from_wide(&dd.DeviceID);
-            edid = read_edid_from_device_id(&dev_id);
-            friendly_name = edid
-                .as_ref()
-                .and_then(|e| e.name.clone())
-                .unwrap_or_else(|| from_wide(&dd.DeviceString));
-        }
-        if edid.is_none() || friendly_name.is_empty() {
-            let mut dd_legacy: DisplayDeviceW = unsafe { std::mem::zeroed() };
-            dd_legacy.cb = std::mem::size_of::<DisplayDeviceW>() as u32;
-            if unsafe { EnumDisplayDevicesW(mi.szDevice.as_ptr(), 0, &mut dd_legacy, 0) } != 0 {
-                if edid.is_none() {
-                    let legacy_id = from_wide(&dd_legacy.DeviceID);
-                    edid = read_edid_from_device_id(&legacy_id);
-                }
-                if friendly_name.is_empty() {
-                    friendly_name = edid
-                        .as_ref()
-                        .and_then(|e| e.name.clone())
-                        .unwrap_or_else(|| from_wide(&dd_legacy.DeviceString));
-                }
-            }
-        }
-
-        if friendly_name.is_empty() || friendly_name == "Generic PnP Monitor" {
-            if let Some(ref e) = edid {
-                friendly_name = e
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| format!("{} {:04X}", e.pnp_id, e.product_code));
+        let (width, height, refresh_hz) =
+            if unsafe { EnumDisplaySettingsW(mi.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0 {
+                (dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency)
             } else {
-                friendly_name = format!("Display {}", idx + 1);
-            }
-        }
-
+                (
+                    (mi.rcMonitor.right - mi.rcMonitor.left).max(0) as u32,
+                    (mi.rcMonitor.bottom - mi.rcMonitor.top).max(0) as u32,
+                    60,
+                )
+            };
+        let (edid, friendly_name) = resolve_edid_and_name(mi.szDevice.as_ptr(), idx);
         out.push(WinMonitorEntry {
             index: idx,
-            device_name: dev_name,
+            device_name: from_wide(&mi.szDevice),
             friendly_name,
-            is_main,
+            is_main: (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
             width,
             height,
             refresh_hz,
@@ -362,402 +272,117 @@ fn enumerate_windows_monitors() -> Vec<WinMonitorEntry> {
     out
 }
 
-struct PhysicalGuard(Vec<PhysicalMonitor>);
-
-impl PhysicalGuard {
-    fn open_for_hmonitor(hmon: Hmonitor) -> Option<Self> {
-        let mut count: u32 = 0;
-        if unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count) } == 0 || count == 0 {
-            return None;
-        }
-        let mut vec = vec![unsafe { std::mem::zeroed::<PhysicalMonitor>() }; count as usize];
-        if unsafe { GetPhysicalMonitorsFromHMONITOR(hmon, count, vec.as_mut_ptr()) } == 0 {
-            return None;
-        }
-        Some(Self(vec))
-    }
-}
-
-impl Drop for PhysicalGuard {
-    fn drop(&mut self) {
-        if !self.0.is_empty() {
-            unsafe {
-                DestroyPhysicalMonitors(self.0.len() as u32, self.0.as_ptr());
-            }
-        }
-    }
-}
-
-fn read_vcp(handle: Handle, code: u8) -> Option<(u32, u32, u32)> {
-    let mut vtype: u32 = 0;
-    let mut cur: u32 = 0;
-    let mut maxv: u32 = 0;
-    if unsafe { GetVCPFeatureAndVCPFeatureReply(handle, code, &mut vtype, &mut cur, &mut maxv) }
-        != 0
-    {
-        Some((cur, maxv, vtype))
-    } else {
-        None
-    }
-}
-
-fn open_target_physical(
-    monitors: &[WinMonitorEntry],
-    req_service: Option<usize>,
-) -> Option<(usize, PhysicalGuard)> {
-    if let Some(idx) = req_service {
-        let m = monitors.get(idx)?;
-        let g = PhysicalGuard::open_for_hmonitor(m.hmonitor)?;
-        if !g.0.is_empty() {
-            return Some((idx, g));
-        }
-        return None;
-    }
-    for (idx, m) in monitors.iter().enumerate() {
-        if let Some(g) = PhysicalGuard::open_for_hmonitor(m.hmonitor) {
-            if let Some(pm) = g.0.first() {
-                if read_vcp(pm.hPhysicalMonitor, 0x60).is_some()
-                    || read_vcp(pm.hPhysicalMonitor, 0x10).is_some()
-                {
-                    return Some((idx, g));
-                }
-            }
-        }
-    }
-    for (idx, m) in monitors.iter().enumerate() {
-        if let Some(g) = PhysicalGuard::open_for_hmonitor(m.hmonitor) {
-            if !g.0.is_empty() {
-                return Some((idx, g));
-            }
-        }
-    }
-    None
-}
-
-fn handle_gamma(args: &[String]) -> String {
-    let monitors = enumerate_windows_monitors();
-    let display_arg = parse_str_flag(args, "--display");
-    let target_idx = display_arg
-        .and_then(|s| s.strip_prefix("win-"))
-        .and_then(|n| n.parse::<usize>().ok())
-        .or_else(|| monitors.iter().position(|m| m.is_main))
-        .unwrap_or(0);
-    let dev_name = monitors
-        .get(target_idx)
-        .map(|m| m.device_name.as_str())
-        .unwrap_or("\\\\.\\DISPLAY1");
-    let id_str = format!("win-{target_idx}");
-
-    if args.first().map(|s| s.as_str()) == Some("gamma-get") {
-        let pct = gamma_map()
-            .lock()
-            .ok()
-            .and_then(|m| m.iter().find(|(k, _)| k == &id_str).map(|(_, v)| *v))
-            .unwrap_or(100);
-        return format!(
-            "{{\"ok\":true,\"displayId\":{},\"brightness\":{},\"transport\":\"software-gamma\"}}",
-            json_escape(&id_str),
-            pct
-        );
-    }
-
-    let Some(pct) = args.get(1).and_then(|s| s.parse::<i32>().ok()) else {
-        return "{\"ok\":false,\"error\":\"missing_brightness\"}".to_string();
-    };
-    let clamped = pct.clamp(0, 100);
-    let scale = 0.15f64 + 0.85f64 * (clamped as f64 / 100.0);
-    let mut ramp = [0u16; 256 * 3];
-    for i in 0..256 {
-        let val = ((i as f64 / 255.0) * 65535.0 * scale).round().clamp(0.0, 65535.0) as u16;
-        ramp[i] = val;
-        ramp[256 + i] = val;
-        ramp[512 + i] = val;
-    }
-
-    let driver_w = to_wide("DISPLAY");
-    let dev_w = to_wide(dev_name);
-    let hdc = unsafe { CreateDCW(driver_w.as_ptr(), dev_w.as_ptr(), ptr::null(), ptr::null()) };
-    if hdc.is_null() {
-        return "{\"ok\":false,\"error\":\"gdi_createdc_failed\"}".to_string();
-    }
-    let ok = unsafe { SetDeviceGammaRamp(hdc, ramp.as_ptr()) } != 0;
-    unsafe { DeleteDC(hdc) };
-    if !ok {
-        return "{\"ok\":false,\"error\":\"gdi_gamma_failed\"}".to_string();
-    }
-    if let Ok(mut map) = gamma_map().lock() {
-        if let Some(entry) = map.iter_mut().find(|(k, _)| k == &id_str) {
-            entry.1 = clamped;
-        } else {
-            map.push((id_str.clone(), clamped));
-        }
-    }
-    format!(
-        "{{\"ok\":true,\"displayId\":{},\"brightness\":{},\"transport\":\"software-gamma\"}}",
-        json_escape(&id_str),
-        clamped
-    )
-}
-
-pub fn dispatch(args: &[String]) -> String {
-    let cmd = args.first().map(|s| s.as_str()).unwrap_or("");
-    let no_ddc_probe = args.iter().any(|a| a == "--no-ddc-probe" || a == "--fast");
-    if cmd == "wake" {
-        unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
-        return "{\"ok\":true,\"via\":\"windows-exec-state\"}".to_string();
-    }
-    if cmd == "gamma-set" || cmd == "gamma-get" {
-        return handle_gamma(args);
-    }
-
-    let monitors = enumerate_windows_monitors();
-
-    if cmd == "displays" {
-        let mut items = Vec::new();
-        for m in &monitors {
+fn format_displays_json(monitors: &[WinMonitorEntry], no_ddc_probe: bool) -> String {
+    let items: Vec<String> = monitors
+        .iter()
+        .map(|m| {
             let pnp = m.edid.as_ref().map(|e| e.pnp_id.clone()).unwrap_or_default();
-            let model_hex = m
-                .edid
-                .as_ref()
-                .map(|e| format!("0x{:04X}", e.product_code))
-                .unwrap_or_else(|| "0x0000".to_string());
+            let model_hex = m.edid.as_ref().map(|e| format!("0x{:04X}", e.product_code)).unwrap_or_else(|| "0x0000".to_string());
+            let ddc_probed = !no_ddc_probe;
             let mut ddc_ok = false;
-            if !no_ddc_probe {
+            if ddc_probed {
                 if let Some(g) = PhysicalGuard::open_for_hmonitor(m.hmonitor) {
-                    if let Some(pm) = g.0.first() {
-                        ddc_ok = read_vcp(pm.hPhysicalMonitor, 0x10).is_some()
-                            || read_vcp(pm.hPhysicalMonitor, 0x60).is_some();
+                    for pm in &g.0 {
+                        if read_vcp(pm.hPhysicalMonitor, 0x10).is_some()
+                            || read_vcp(pm.hPhysicalMonitor, 0x60).is_some()
+                        {
+                            ddc_ok = true;
+                            break;
+                        }
                     }
                 }
             }
-            let aspect = derive_aspect_ratio(m.width, m.height);
+            let ddc_supported_json = if ddc_probed {
+                if ddc_ok { "true" } else { "false" }
+            } else {
+                "null"
+            };
+            let transport_str = if !ddc_probed {
+                "ddc-unprobed"
+            } else if ddc_ok {
+                "windows-dxva2"
+            } else {
+                "software-gamma"
+            };
             let id = format!("win-{}", m.index);
-            items.push(format!(
-                "{{\"id\":{},\"index\":{},\"serviceIndex\":{},\"name\":{},\"edidPnp\":{},\"modelHex\":{},\"pixelWidth\":{},\"pixelHeight\":{},\"refreshHz\":{},\"aspectRatio\":{},\"builtin\":false,\"isMain\":{},\"asleep\":false,\"mirrored\":false,\"ddcSupported\":{},\"transport\":{}}}",
-                json_escape(&id),
-                m.index,
-                m.index,
-                json_escape(&m.friendly_name),
-                json_escape(&pnp),
-                json_escape(&model_hex),
-                m.width,
-                m.height,
-                m.refresh_hz,
-                json_escape(aspect),
-                m.is_main,
-                ddc_ok,
-                json_escape(if ddc_ok { "windows-dxva2" } else { "software-gamma" })
-            ));
-        }
-        return format!("{{\"ok\":true,\"displays\":[{}]}}", items.join(","));
-    }
+            format!(
+                "{{\"id\":{},\"index\":{},\"serviceIndex\":{},\"name\":{},\"edidPnp\":{},\"modelHex\":{},\"pixelWidth\":{},\"pixelHeight\":{},\"refreshHz\":{},\"aspectRatio\":{},\"builtin\":false,\"isMain\":{},\"asleep\":false,\"mirrored\":false,\"ddcProbed\":{},\"ddcSupported\":{},\"transport\":{}}}",
+                json_escape(&id), m.index, m.index, json_escape(&m.friendly_name), json_escape(&pnp),
+                json_escape(&model_hex), m.width, m.height, m.refresh_hz,
+                json_escape(derive_aspect_ratio(m.width, m.height)), m.is_main, ddc_probed, ddc_supported_json,
+                json_escape(transport_str)
+            )
+        })
+        .collect();
+    format!("{{\"ok\":true,\"displays\":[{}]}}", items.join(","))
+}
 
-    if cmd == "display" {
-        let primary = monitors
-            .iter()
-            .find(|m| m.is_main)
-            .or_else(|| monitors.first());
-        let Some(m) = primary else {
-            return "{\"ok\":true,\"asleep\":true,\"physicalCount\":0,\"mirrored\":false,\"ghostExtendedRisk\":false}".to_string();
-        };
-        let pnp = m.edid.as_ref().map(|e| e.pnp_id.as_str()).unwrap_or("");
-        let model_hex = m
-            .edid
-            .as_ref()
-            .map(|e| format!("0x{:04X}", e.product_code))
-            .unwrap_or_else(|| "0x0000".to_string());
-        return format!(
-            "{{\"ok\":true,\"name\":{},\"pixelWidth\":{},\"pixelHeight\":{},\"refreshHz\":{},\"asleep\":false,\"physicalCount\":{},\"mirrored\":false,\"ghostExtendedRisk\":false,\"edidPnp\":{},\"modelHex\":{}}}",
-            json_escape(&m.friendly_name),
-            m.width,
-            m.height,
-            m.refresh_hz,
-            monitors.len(),
-            json_escape(pnp),
-            json_escape(&model_hex)
-        );
-    }
+fn format_primary_display_json(monitors: &[WinMonitorEntry]) -> String {
+    let primary = monitors.iter().find(|m| m.is_main).or_else(|| monitors.first());
+    let Some(m) = primary else {
+        return "{\"ok\":true,\"asleep\":true,\"physicalCount\":0,\"mirrored\":false,\"ghostExtendedRisk\":false}".to_string();
+    };
+    let pnp = m.edid.as_ref().map(|e| e.pnp_id.as_str()).unwrap_or("");
+    let model_hex = m.edid.as_ref().map(|e| format!("0x{:04X}", e.product_code)).unwrap_or_else(|| "0x0000".to_string());
+    format!(
+        "{{\"ok\":true,\"name\":{},\"pixelWidth\":{},\"pixelHeight\":{},\"refreshHz\":{},\"asleep\":false,\"physicalCount\":{},\"mirrored\":false,\"ghostExtendedRisk\":false,\"edidPnp\":{},\"modelHex\":{}}}",
+        json_escape(&m.friendly_name), m.width, m.height, m.refresh_hz, monitors.len(), json_escape(pnp), json_escape(&model_hex)
+    )
+}
 
-    if cmd == "list" {
-        let mut eps = Vec::new();
-        for m in &monitors {
-            let mut responsive = false;
-            let mut bright = 0u32;
-            let mut input_val = 0u32;
+fn format_endpoints_list_json(monitors: &[WinMonitorEntry]) -> String {
+    let eps: Vec<String> = monitors
+        .iter()
+        .map(|m| {
+            let (mut responsive, mut bright, mut input_val) = (false, 0u32, 0u32);
             if let Some(g) = PhysicalGuard::open_for_hmonitor(m.hmonitor) {
-                if let Some(pm) = g.0.first() {
+                for pm in &g.0 {
                     if let Some((b, _, _)) = read_vcp(pm.hPhysicalMonitor, 0x10) {
                         responsive = true;
                         bright = b;
                         if let Some((iv, _, _)) = read_vcp(pm.hPhysicalMonitor, 0x60) {
                             input_val = iv;
                         }
+                        break;
                     }
                 }
             }
-            eps.push(format!(
+            format!(
                 "{{\"index\":{},\"location\":{},\"responsive\":{},\"brightness\":{},\"input\":{}}}",
-                m.index,
-                json_escape(&m.friendly_name),
-                responsive,
-                bright,
-                input_val
-            ));
-        }
-        return format!("{{\"ok\":true,\"endpoints\":[{}]}}", eps.join(","));
-    }
+                m.index, json_escape(&m.friendly_name), responsive, bright, input_val
+            )
+        })
+        .collect();
+    format!("{{\"ok\":true,\"endpoints\":[{}]}}", eps.join(","))
+}
 
-    let req_idx = parse_service_flag(args);
-    let Some((resolved_idx, guard)) = open_target_physical(&monitors, req_idx) else {
-        return "{\"ok\":false,\"error\":\"No responsive external DDC endpoint available\"}"
-            .to_string();
-    };
-    let handle = guard.0[0].hPhysicalMonitor;
-
+pub fn dispatch(args: &[String]) -> String {
+    let cmd = args.first().map(|s| s.as_str()).unwrap_or("");
+    let no_ddc_probe = args.iter().any(|a| a == "--no-ddc-probe" || a == "--fast");
     match cmd {
-        "status" | "safe-snapshot" => {
-            let codes = if cmd == "safe-snapshot" {
-                SAFE_SNAPSHOT_VCP
-            } else if args.iter().any(|a| a == "--fast") {
-                STATUS_FAST_VCP
-            } else {
-                STATUS_FULL_VCP
-            };
-            let mut entries = Vec::new();
-            for &c in codes {
-                if is_hard_blocked(c) {
-                    continue;
-                }
-                if let Some((cur, maxv, vtype)) = read_vcp(handle, c) {
-                    entries.push(format!(
-                        "{}:{{\"code\":{},\"current\":{},\"max\":{},\"type\":{}}}",
-                        json_escape(&hex_byte(c)),
-                        c,
-                        cur,
-                        maxv,
-                        vtype
-                    ));
-                }
-            }
-            let responsive = !entries.is_empty();
-            format!(
-                "{{\"ok\":true,\"serviceIndex\":{},\"transport\":\"windows-dxva2\",\"responsive\":{},\"values\":{{{}}}}}",
-                resolved_idx,
-                responsive,
-                entries.join(",")
-            )
+        "wake" => {
+            unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
+            return "{\"ok\":true,\"via\":\"windows-exec-state\"}".to_string();
         }
-        "get" => {
-            let Some(code) = args.get(1).and_then(|s| parse_vcp_code(s)) else {
-                return "{\"ok\":false,\"error\":\"invalid_vcp_code\"}".to_string();
-            };
-            if let Some((cur, maxv, vtype)) = read_vcp(handle, code) {
-                format!(
-                    "{{\"ok\":true,\"serviceIndex\":{},\"vcp\":{},\"code\":{},\"current\":{},\"max\":{},\"type\":{}}}",
-                    resolved_idx,
-                    json_escape(&hex_byte(code)),
-                    code,
-                    cur,
-                    maxv,
-                    vtype
-                )
-            } else {
-                format!(
-                    "{{\"ok\":false,\"serviceIndex\":{},\"vcp\":{},\"error\":\"no_response\"}}",
-                    resolved_idx,
-                    json_escape(&hex_byte(code))
-                )
-            }
-        }
-        "set" => {
-            let Some(code) = args.get(1).and_then(|s| parse_vcp_code(s)) else {
-                return "{\"ok\":false,\"error\":\"invalid_vcp_code\"}".to_string();
-            };
-            if is_hard_blocked(code) {
-                return format!(
-                    "{{\"ok\":false,\"error\":\"blocked_factory_reset_vcp\",\"code\":{}}}",
-                    json_escape(&hex_byte(code))
-                );
-            }
-            let Some(val) = args.get(2).and_then(|s| parse_vcp_u16(s)) else {
-                return "{\"ok\":false,\"error\":\"invalid_vcp_value\"}".to_string();
-            };
-            if unsafe { SetVCPFeature(handle, code, val as u32) } == 0 {
-                return format!(
-                    "{{\"ok\":false,\"serviceIndex\":{},\"vcp\":{},\"error\":\"write_failed\"}}",
-                    resolved_idx,
-                    json_escape(&hex_byte(code))
-                );
-            }
-            let (verified, cur, maxv) = if code != 0xD6 && code != 0x60 {
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                read_vcp(handle, code)
-                    .map(|(c, m, _)| (true, c, m))
-                    .unwrap_or((false, val as u32, 0))
-            } else {
-                (false, val as u32, 0)
-            };
-            format!(
-                "{{\"ok\":true,\"serviceIndex\":{},\"vcp\":{},\"written\":{},\"verified\":{},\"current\":{},\"max\":{}}}",
-                resolved_idx,
-                json_escape(&hex_byte(code)),
-                val,
-                verified,
-                cur,
-                maxv
-            )
-        }
-        "caps" => {
-            let mut len: u32 = 0;
-            if unsafe { GetCapabilitiesStringLength(handle, &mut len) } == 0 || len == 0 {
-                return format!(
-                    "{{\"ok\":false,\"serviceIndex\":{},\"length\":0,\"capabilities\":\"\"}}",
-                    resolved_idx
-                );
-            }
-            let mut buf = vec![0u8; len as usize + 1];
-            if unsafe { CapabilitiesRequestAndCapabilitiesReply(handle, buf.as_mut_ptr(), len) } == 0
-            {
-                return format!(
-                    "{{\"ok\":false,\"serviceIndex\":{},\"length\":0,\"capabilities\":\"\"}}",
-                    resolved_idx
-                );
-            }
-            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-            let caps = String::from_utf8_lossy(&buf[..end]).to_string();
-            format!(
-                "{{\"ok\":true,\"serviceIndex\":{},\"length\":{},\"capabilities\":{}}}",
-                resolved_idx,
-                caps.len(),
-                json_escape(&caps)
-            )
-        }
-        "scan" => {
-            let mut entries = Vec::new();
-            for code in 0u8..=255u8 {
-                if is_hard_blocked(code) {
-                    continue;
-                }
-                if let Some((cur, maxv, vtype)) = read_vcp(handle, code) {
-                    entries.push(format!(
-                        "{}:{{\"code\":{},\"current\":{},\"max\":{},\"type\":{}}}",
-                        json_escape(&hex_byte(code)),
-                        code,
-                        cur,
-                        maxv,
-                        vtype
-                    ));
-                }
-            }
-            format!(
-                "{{\"ok\":true,\"serviceIndex\":{},\"values\":{{{}}}}}",
-                resolved_idx,
-                entries.join(",")
-            )
-        }
-        "mirror" => "{\"ok\":true,\"mirrored\":false,\"reason\":\"not_applicable_windows\"}".to_string(),
-        _ => "{\"ok\":false,\"error\":\"invalid_arguments\"}".to_string(),
+        "gamma-set" | "gamma-get" => return handle_gamma(args),
+        "input" => return handle_input(args),
+        "mirror" => return "{\"ok\":true,\"mirrored\":false,\"reason\":\"not_applicable_windows\"}".to_string(),
+        "retrain-display" => return "{\"ok\":false,\"error\":\"retrain_not_supported_windows\"}".to_string(),
+        _ => {}
     }
+
+    let monitors = enumerate_windows_monitors();
+    match cmd {
+        "displays" => return format_displays_json(&monitors, no_ddc_probe),
+        "display" => return format_primary_display_json(&monitors),
+        "list" => return format_endpoints_list_json(&monitors),
+        _ => {}
+    }
+
+    let Some((resolved_idx, guard, pm_idx)) = open_target_physical(&monitors, parse_service_flag(args)) else {
+        return "{\"ok\":false,\"error\":\"No responsive external DDC endpoint available\"}".to_string();
+    };
+    dispatch_vcp_cmd(cmd, args, resolved_idx, guard.0[pm_idx].hPhysicalMonitor)
 }
 
 #[cfg(test)]

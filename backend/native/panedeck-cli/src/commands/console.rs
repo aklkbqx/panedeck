@@ -1,11 +1,12 @@
-use serde_json::{json, Value};
+use serde_json::json;
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 
 use crate::commands::emit_json;
-use crate::config::{find_workspace_root, resolve_base_url, resolve_public_url};
-use crate::http::{self, SseMessage};
+use crate::config::{
+    find_standalone_server_bin, find_workspace_root, resolve_base_url, resolve_public_url_for,
+};
+use crate::http;
+use crate::transport::decode::resolve_direct_mode_config;
 use crate::transport::{normalize_mode_id, PaneDeckClient, TransportMode};
 use crate::ui::table::{gauge, status_pill, Table};
 use crate::ui::theme::{format_input_value, StylePalette};
@@ -63,12 +64,25 @@ pub fn cmd_status(
             .map(|h| format!(" @ {h}Hz"))
             .unwrap_or_default();
         let ddc_ok = snap.ddc.ok && snap.ddc.responsive.unwrap_or(true);
+        let software_gamma = !ddc_ok
+            && snap
+                .displays
+                .first()
+                .map(|d| !d.ddc_supported && d.transport == "software-gamma")
+                .unwrap_or(false);
+        let ddc_pill = if ddc_ok {
+            palette.emerald("DDC Online")
+        } else if software_gamma {
+            palette.amber("Software Gamma")
+        } else {
+            palette.muted("DDC Silent")
+        };
         println!(
             "  {}  {}  ({})  {}",
             palette.muted("Monitor   "),
             palette.bold(name),
             palette.muted(&format!("{res}{hz}")),
-            status_pill(ddc_ok, "DDC Online", "DDC Silent", palette)
+            ddc_pill
         );
     }
 
@@ -204,7 +218,18 @@ pub fn cmd_mode(
         }
         return Ok(());
     };
-    let canonical = normalize_mode_id(raw)?;
+    let canonical = match normalize_mode_id(raw) {
+        Ok(id) => id.to_string(),
+        Err(err) => {
+            if !matches!(client.mode(), TransportMode::Daemon { .. })
+                && resolve_direct_mode_config(raw.trim()).input_vcp.is_some()
+            {
+                raw.trim().to_string()
+            } else {
+                return Err(err);
+            }
+        }
+    };
     if dry_run {
         let preview = json!({
             "ok": true,
@@ -220,14 +245,16 @@ pub fn cmd_mode(
         }
         return Ok(());
     }
-    let res = client.switch_mode(canonical, sync)?;
+    let res = client.switch_mode(&canonical, sync)?;
     if json_out {
         emit_json(&res);
+    } else if let Some(msg) = res.get("message").and_then(|v| v.as_str()) {
+        println!("{} {msg}", palette.emerald("✓"));
     } else {
         println!(
             "{} Mode switched to {}",
             palette.emerald("✓"),
-            palette.bold_amber(canonical)
+            palette.bold_amber(&canonical)
         );
     }
     Ok(())
@@ -238,14 +265,14 @@ pub fn cmd_open(client: &PaneDeckClient, json_out: bool) -> Result<(), String> {
         .base_url()
         .map(ToString::to_string)
         .unwrap_or_else(|| resolve_base_url(None));
-    let public_url = resolve_public_url(&base_url);
+    let public_url = resolve_public_url_for(&base_url, client.is_explicit_url());
     let pair = client.create_pair_code()?;
     let formatted = pair
         .get("formatted")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "missing_pair_code_in_response".to_string())?;
     let ttl = pair.get("ttlSeconds").and_then(|v| v.as_u64()).unwrap_or(180);
-    let url = format!("{public_url}/#pair={}", encode_uri_component(formatted));
+    let url = format!("{public_url}/#pair={}", http::percent_encode(formatted));
 
     if json_out {
         emit_json(&json!({
@@ -258,23 +285,32 @@ pub fn cmd_open(client: &PaneDeckClient, json_out: bool) -> Result<(), String> {
     }
 
     println!("Opening {public_url} with a single-use pairing session ({ttl}s)...");
-    open_url_in_browser(&url);
+    open_url_in_browser(&url)?;
     Ok(())
 }
 
 pub fn cmd_demo(extra: &[String]) -> Result<(), String> {
     let root = find_workspace_root().ok_or_else(|| {
-        "Unable to locate PaneDeck backend workspace for `panedeck demo`; run from the repository root or set PANEDECK_ROOT.".to_string()
+        "Unable to locate PaneDeck backend workspace or standalone bundle for `panedeck demo`; set PANEDECK_ROOT.".to_string()
     })?;
-    let entry = root.join("backend").join("src").join("index.ts");
-    let status = Command::new("bun")
-        .arg("run")
-        .arg(entry)
-        .arg("--demo")
-        .args(extra)
-        .current_dir(&root)
-        .status()
-        .map_err(|e| format!("failed_to_launch_bun_demo: {e}"))?;
+    let status = if let Some(server_bin) = find_standalone_server_bin(&root) {
+        Command::new(server_bin)
+            .arg("--demo")
+            .args(extra)
+            .current_dir(&root)
+            .status()
+            .map_err(|e| format!("failed_to_launch_standalone_demo: {e}"))?
+    } else {
+        let entry = root.join("backend").join("src").join("index.ts");
+        Command::new("bun")
+            .arg("run")
+            .arg(entry)
+            .arg("--demo")
+            .args(extra)
+            .current_dir(&root)
+            .status()
+            .map_err(|e| format!("failed_to_launch_bun_demo: {e}"))?
+    };
     if status.success() {
         Ok(())
     } else {
@@ -282,130 +318,63 @@ pub fn cmd_demo(extra: &[String]) -> Result<(), String> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn cmd_logs(
-    client: &PaneDeckClient,
-    level: Option<&str>,
-    category: Option<&str>,
-    search: Option<&str>,
-    limit: usize,
-    follow: bool,
-    clear: bool,
-    json_out: bool,
-    palette: &StylePalette,
-) -> Result<(), String> {
-    if clear {
-        let res = client.clear_logs()?;
-        if json_out {
-            emit_json(&res);
-        } else {
-            println!("{} Cleared PaneDeck event logs.", palette.emerald("✓"));
+pub fn validate_browser_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("browser_url_must_use_http_or_https".to_string());
+    }
+    let bytes = trimmed.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b <= 0x20
+            || b == 0x7F
+            || matches!(b, b'&' | b'|' | b'^' | b'<' | b'>' | b'"' | b'\'' | b'`' | b';')
+        {
+            return Err("browser_url_contains_disallowed_characters".to_string());
         }
-        return Ok(());
-    }
-
-    let (entries, stats) = client.fetch_logs(level, category, search, limit)?;
-    if json_out && !follow {
-        emit_json(&json!({
-            "ok": true,
-            "entries": entries,
-            "stats": stats,
-        }));
-        return Ok(());
-    }
-
-    let print_entry = |e: &crate::transport::LogEntry| {
-        if json_out {
-            if let Ok(line) = serde_json::to_string(e) {
-                println!("{line}");
-            }
-            return;
-        }
-        let lvl = match e.level.as_str() {
-            "error" => palette.crimson(&format!("{:<5}", e.level)),
-            "warn" => palette.orange(&format!("{:<5}", e.level)),
-            "debug" => palette.muted(&format!("{:<5}", e.level)),
-            _ => palette.emerald(&format!("{:<5}", e.level)),
-        };
-        let ts_short = e.ts.get(11..19).unwrap_or(e.ts.as_str());
-        let dur = e
-            .duration_ms
-            .map(|ms| format!(" ({ms}ms)"))
-            .unwrap_or_default();
-        println!(
-            "  {}  {}  {:<11}  {}{}",
-            palette.muted(ts_short),
-            lvl,
-            palette.sky(&e.category),
-            e.message,
-            palette.muted(&dur)
-        );
-    };
-
-    for e in entries.iter().rev() {
-        print_entry(e);
-    }
-
-    if !follow {
-        return Ok(());
-    }
-
-    let base_url = client
-        .base_url()
-        .ok_or_else(|| "Live SSE log streaming requires a running PaneDeck daemon.".to_string())?
-        .to_string();
-    let token = client.token().map(ToString::to_string);
-    let stop = Arc::new(AtomicBool::new(false));
-    let rx = http::spawn_sse_listener(base_url, token, stop);
-
-    while let Ok(msg) = rx.recv() {
-        if let SseMessage::Event { event, data } = msg {
-            if event == "log_entry" {
-                if let Ok(val) = serde_json::from_str::<Value>(&data) {
-                    if let Ok(entry) = serde_json::from_value::<crate::transport::LogEntry>(val) {
-                        print_entry(&entry);
-                        continue;
-                    }
-                }
-            }
-            if !json_out && event != "connected" {
-                println!("  {} {} {}", palette.muted("sse"), palette.sky(&event), data);
-            }
+        // Allow RFC 3986 `%XX` percent escapes, reject bare `%` / `%VAR%` Windows cmd expansion.
+        if b == b'%'
+            && !(i + 2 < bytes.len()
+                && bytes[i + 1].is_ascii_hexdigit()
+                && bytes[i + 2].is_ascii_hexdigit())
+        {
+            return Err("browser_url_contains_disallowed_characters".to_string());
         }
     }
     Ok(())
 }
 
-pub fn encode_uri_component(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
+fn open_url_in_browser(url: &str) -> Result<(), String> {
+    validate_browser_url(url)?;
+    #[cfg(target_os = "macos")]
+    let ok = Command::new("open").arg(url).status().map(|s| s.success()).unwrap_or(false);
+    #[cfg(target_os = "linux")]
+    let ok = Command::new("xdg-open").arg(url).status().map(|s| s.success()).unwrap_or(false);
+    #[cfg(target_os = "windows")]
+    let ok = Command::new("cmd.exe")
+        .args(["/c", "start", "", &url.replace('%', "^%")])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let ok = false;
+    if !ok {
+        println!("Open: {url}");
     }
-    out
+    Ok(())
 }
 
-fn open_url_in_browser(url: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = Command::new("open").arg(url).status();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = Command::new("xdg-open").arg(url).status();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let ok = Command::new("cmd.exe")
-            .args(["/c", "start", "", url])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            println!("Open: {url}");
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_browser_urls_against_shell_metacharacters() {
+        assert!(validate_browser_url("http://127.0.0.1:3190/#pair=ABCD-EFGH-JKLM").is_ok());
+        assert!(validate_browser_url("https://panedeck.example/path%20ok/#pair=AB%2DCD").is_ok());
+        assert!(validate_browser_url("javascript:alert(1)").is_err());
+        assert!(validate_browser_url("http://127.0.0.1:3190/#pair=A&calc.exe").is_err());
+        assert!(validate_browser_url("http://127.0.0.1:3190/#pair=A%PATH%").is_err());
+        assert!(validate_browser_url("http://127.0.0.1:3190/\r\nfoo").is_err());
     }
 }

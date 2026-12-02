@@ -5,6 +5,8 @@ import {
   subscribeRealtime,
   type AudioStatus,
   type DisplaySummary,
+  type HostRuntimeStatus,
+  type HostWakeProgressEvent,
   type KvmStatus,
   type LogEntry,
   type ModeInputDiagnostics,
@@ -15,6 +17,7 @@ import {
   type RealtimeTransport,
   type UsbHubStatus,
 } from "../lib/api";
+import { emitRemoteRealtimeEvent } from "../state/remote-telemetry-store";
 import { normalizeVcpKey, type VcpStore } from "../state/vcp-store";
 
 export interface ActiveSyncToast {
@@ -210,6 +213,102 @@ function handleSyncStatusEvent(payload: Record<string, unknown>, b: ConsoleRealt
   }
 }
 
+function handleHostWakeProgressEvent(
+  payload: Record<string, unknown>,
+  b: ConsoleRealtimeBindings
+) {
+  const ev = payload as Partial<HostWakeProgressEvent>;
+  if (!ev.hostId || !ev.stage) return;
+  const hostId = ev.hostId;
+  const stage = ev.stage;
+
+  b.setState((prev) => {
+    if (!prev) return prev;
+    const prevMap = prev.hostsStatus ?? {};
+    const existing = prevMap[hostId];
+    const hostCfg = prev.config.hosts.find((h) => h.id === hostId);
+    const nextPower =
+      stage === "agent_ready" || stage === "remote_ready"
+        ? "online"
+        : stage === "sending_magic" || stage === "probing_network"
+          ? "waking"
+          : existing?.powerState === "waking"
+            ? "offline"
+            : (existing?.powerState ?? "offline");
+
+    const updated: HostRuntimeStatus = existing
+      ? {
+          ...existing,
+          powerState: nextPower,
+          wakeStage: stage,
+          wakeId: ev.wakeId ?? existing.wakeId,
+          wakeAttempt: ev.attempt ?? existing.wakeAttempt,
+          wakeMaxAttempts: ev.maxAttempts ?? existing.wakeMaxAttempts,
+          wakeElapsedMs: ev.elapsedMs ?? existing.wakeElapsedMs,
+          wakeVia: ev.via ?? existing.wakeVia,
+          wakeError: stage === "failed" ? (ev.error ?? existing.wakeError) : undefined,
+          wakeRecoveryHint:
+            stage === "failed" ? (ev.recoveryHint ?? existing.wakeRecoveryHint) : undefined,
+          agentReachable:
+            stage === "agent_ready" || stage === "remote_ready"
+              ? true
+              : existing.agentReachable,
+          remoteReady: stage === "remote_ready" ? true : existing.remoteReady,
+          checkedAt: new Date().toISOString(),
+        }
+      : {
+          hostId,
+          powerState: nextPower,
+          wakeStage: stage,
+          wakeId: ev.wakeId,
+          wakeAttempt: ev.attempt,
+          wakeMaxAttempts: ev.maxAttempts,
+          wakeElapsedMs: ev.elapsedMs,
+          wakeVia: ev.via,
+          wakeError: stage === "failed" ? ev.error : undefined,
+          wakeRecoveryHint: stage === "failed" ? ev.recoveryHint : undefined,
+          networkReachable: stage === "agent_ready" || stage === "remote_ready",
+          agentReachable: stage === "agent_ready" || stage === "remote_ready",
+          remoteReady: stage === "remote_ready",
+          remoteProvider: hostCfg?.remote?.provider ?? prev.config.modules.remoteProvider ?? "none",
+          capabilities: hostCfg?.powerCapabilities ?? [],
+          checkedAt: new Date().toISOString(),
+        };
+
+    return {
+      ...prev,
+      hostsStatus: {
+        ...prevMap,
+        [hostId]: updated,
+      },
+    };
+  });
+
+  emitRemoteRealtimeEvent("host_wake_progress", payload);
+}
+
+function handleHostStatusChangedEvent(
+  payload: Record<string, unknown>,
+  b: ConsoleRealtimeBindings
+) {
+  const hostId = typeof payload.hostId === "string" ? payload.hostId : null;
+  const status = payload.status as HostRuntimeStatus | undefined;
+  if (hostId && status && typeof status === "object") {
+    b.setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            hostsStatus: {
+              ...prev.hostsStatus,
+              [hostId]: status,
+            },
+          }
+        : prev
+    );
+  }
+  emitRemoteRealtimeEvent("host_status_changed", payload);
+}
+
 function dispatchRealtimeEvent(
   eventType: string,
   payload: Record<string, unknown>,
@@ -218,6 +317,18 @@ function dispatchRealtimeEvent(
 ) {
   if (eventType === "session_revoked") {
     b.onSessionRevoked?.(typeof payload.reason === "string" ? payload.reason : undefined);
+    return;
+  }
+  if (eventType === "host_wake_progress") {
+    handleHostWakeProgressEvent(payload, b);
+    return;
+  }
+  if (eventType === "host_status_changed") {
+    handleHostStatusChangedEvent(payload, b);
+    return;
+  }
+  if (eventType === "remote_sessions_changed") {
+    emitRemoteRealtimeEvent("remote_sessions_changed", payload);
     return;
   }
   if (eventType === "state_snapshot" && payload.state && typeof payload.state === "object") {

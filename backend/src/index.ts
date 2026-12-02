@@ -6,7 +6,7 @@ import { createApp } from "./app";
 import { createAudioController } from "./audio";
 import { createConfigStore } from "./config";
 import { createNativeDdcRunner, inspectDisplaySummary } from "./ddc";
-import { createDemoDeps } from "./demo";
+import { createDemoDeps, createDemoPowerManager } from "./demo";
 import { createKvmController, createPbpWatcher } from "./kvm";
 import { SystemLogger } from "./logger";
 import { createRemotePrimaryDeps, resolveEffectivePrimaryRelay } from "./remote-primary";
@@ -67,7 +67,18 @@ if (isAgent) {
   let beginPbpTransition: (() => void) | null = null;
   let endPbpTransition: ((inPbp?: boolean) => void) | null = null;
   let emitRealtimeStateChanged: ((reason: string) => void) | null = null;
-  let shutdownRealtime: (() => void) | null = null;
+  let emitRealtimeEvent: ((eventType: string, payload: Record<string, unknown>) => void) | null = null;
+  let shutdownRealtime: (() => void | Promise<void>) | null = null;
+
+  const demoPowerManager = demo
+    ? createDemoPowerManager({
+        getConfig: () => store.read(),
+        emitEvent: (eventType, payload) => emitRealtimeEvent?.(eventType, payload),
+        logger,
+        ddc,
+        discoverPeers: demo.peerDiscoverer!,
+      })
+    : undefined;
 
   const app = createApp({
     port,
@@ -76,6 +87,7 @@ if (isAgent) {
     ddc,
     kvm,
     audio,
+    ...(demoPowerManager ? { powerManager: demoPowerManager } : {}),
     ...(remotePrimary
       ? {
           runtimeMode: "hub" as const,
@@ -103,6 +115,7 @@ if (isAgent) {
     onModeTransitionEnd: (mode, ok) => endPbpTransition?.(ok ? mode === "split" : undefined),
     onAppReady: (hooks) => {
       emitRealtimeStateChanged = hooks.emitStateChanged;
+      emitRealtimeEvent = hooks.emitEvent ?? null;
       shutdownRealtime = hooks.shutdownRealtime;
     },
   });
@@ -160,7 +173,7 @@ if (isAgent) {
     if (draining) return;
     draining = true;
     pbpWatcher?.stop();
-    shutdownRealtime?.();
+    await Promise.resolve(shutdownRealtime?.());
     ddc.close?.();
     if (demoCfgPath) rmSync(demoCfgPath, { force: true });
     console.log("Draining PaneDeck backend...");

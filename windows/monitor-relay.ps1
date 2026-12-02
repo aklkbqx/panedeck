@@ -18,6 +18,7 @@ param(
   [string]$Token = "",
   [string]$TokenFile = "",
   [switch]$AllowInsecureNoToken,
+  [switch]$AllowPower,
   [string]$DeskflowTaskName = "Deskflow-Client-Interactive",
   [string]$AudioTaskName = "SonoBus-Audio-Sender",
   [string]$AudioReceiverTaskName = "SonoBus-Audio-Receiver"
@@ -63,6 +64,12 @@ public static class PaneDeckWinNative {
 
     [DllImport("user32.dll")]
     private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool LockWorkStation();
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    public static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);
 
     [DllImport("dxva2.dll", SetLastError = true)]
     private static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint pdwNumberOfPhysicalMonitors);
@@ -492,6 +499,111 @@ function Get-AudioSnapshot {
   }
 }
 
+function Normalize-ValidWolMac([string]$raw) {
+  if (-not $raw) { return $null }
+  $t = $raw.Trim()
+  if ($t -notmatch '^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$') { return $null }
+  $canon = $t.Replace('-', ':').ToUpperInvariant()
+  if ($canon -eq '00:00:00:00:00:00' -or $canon -eq 'FF:FF:FF:FF:FF:FF') { return $null }
+  $firstByte = [Convert]::ToInt32($canon.Substring(0, 2), 16)
+  if (($firstByte -band 1) -eq 1) { return $null } # Reject multicast MAC
+  return $canon
+}
+
+function Normalize-ValidBroadcastIpv4([string]$raw) {
+  if (-not $raw -or -not $raw.Trim()) { return "255.255.255.255" }
+  $t = $raw.Trim()
+  if ($t -eq "255.255.255.255") { return $t }
+  if ($t -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { return $null }
+  $ip = $null
+  if (-not [System.Net.IPAddress]::TryParse($t, [ref]$ip)) { return $null }
+  if ($ip.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { return $null }
+  $b = $ip.GetAddressBytes()
+  if ($b[0] -eq 10) { return $t }
+  if ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) { return $t }
+  if ($b[0] -eq 192 -and $b[1] -eq 168) { return $t }
+  return $null
+}
+
+function Test-LocalTcpPort([int]$TargetPort, [int]$TimeoutMs = 180) {
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $iar = $client.BeginConnect("127.0.0.1", $TargetPort, $null, $null)
+    if ($iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
+      $client.EndConnect($iar)
+      return $true
+    }
+    return $false
+  } catch {
+    return $false
+  } finally {
+    $client.Dispose()
+  }
+}
+
+function Get-LocalMacInventory {
+  $list = @()
+  try {
+    foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+      if ($ni.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+      if ($ni.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
+      $phys = $ni.GetPhysicalAddress().GetAddressBytes()
+      if ($phys.Length -ne 6) { continue }
+      $macStr = ($phys | ForEach-Object { $_.ToString("X2") }) -join ":"
+      $canonMac = Normalize-ValidWolMac $macStr
+      if (-not $canonMac) { continue }
+      foreach ($ua in $ni.GetIPProperties().UnicastAddresses) {
+        if ($ua.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
+        $b = $ua.Address.GetAddressBytes()
+        $isPriv = ($b[0] -eq 10) -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168) -or ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127)
+        if (-not $isPriv) { continue }
+        $bcast = "$($b[0]).$($b[1]).$($b[2]).255"
+        if ($ua.IPv4Mask) {
+          $mb = $ua.IPv4Mask.GetAddressBytes()
+          if ($mb.Length -eq 4) {
+            $bcast = "$(($b[0] -bor (255 -bxor $mb[0]))).$(($b[1] -bor (255 -bxor $mb[1]))).$(($b[2] -bor (255 -bxor $mb[2]))).$(($b[3] -bor (255 -bxor $mb[3])))"
+          }
+        }
+        $safeBcast = Normalize-ValidBroadcastIpv4 $bcast
+        $list += @{
+          iface     = $ni.Name
+          ip        = $ua.Address.IPAddressToString
+          mac       = $canonMac
+          broadcast = if ($safeBcast) { $safeBcast } else { "255.255.255.255" }
+        }
+      }
+    }
+  } catch { }
+  return $list
+}
+
+function Send-MagicPacketBurst([string]$Mac, [string]$BroadcastIp, [int]$WolPort, [int]$Burst) {
+  $hexParts = $Mac -split ':'
+  $macBytes = New-Object byte[] 6
+  for ($i = 0; $i -lt 6; $i++) { $macBytes[$i] = [Convert]::ToByte($hexParts[$i], 16) }
+  $pkt = New-Object byte[] 102
+  for ($i = 0; $i -lt 6; $i++) { $pkt[$i] = 0xFF }
+  for ($r = 0; $r -lt 16; $r++) {
+    [Array]::Copy($macBytes, 0, $pkt, 6 + ($r * 6), 6)
+  }
+  $udp = New-Object System.Net.Sockets.UdpClient
+  try {
+    $udp.EnableBroadcast = $true
+    $targets = @($BroadcastIp)
+    if ($BroadcastIp -ne "255.255.255.255") { $targets += "255.255.255.255" }
+    $delays = @(0, 150, 200, 250, 300)
+    for ($b = 0; $b -lt $Burst; $b++) {
+      if ($delays[$b] -gt 0) { Start-Sleep -Milliseconds $delays[$b] }
+      foreach ($t in $targets) {
+        $ep = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Parse($t), $WolPort)
+        [void]$udp.Send($pkt, $pkt.Length, $ep)
+      }
+    }
+  } finally {
+    $udp.Close()
+  }
+}
+
 $blockedCodes = @(4, 5, 6, 8, 10, 176)
 
 $listener = New-Object System.Net.HttpListener
@@ -532,12 +644,87 @@ while ($listener.IsListening) {
     $path = $req.Url.AbsolutePath
 
     if ($method -eq "GET" -and $path -eq "/health") {
+      $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
+      if ($AllowPower) { $caps += "power" }
       Write-Json $resp 200 @{
         ok           = $true
         host         = $env:COMPUTERNAME
         os           = "windows"
-        version      = "3.3.0"
-        capabilities = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional")
+        version      = "3.5.0"
+        capabilities = $caps
+      }
+      continue
+    }
+
+    if ($method -eq "GET" -and $path -eq "/remote/health") {
+      $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
+      $powerCaps = @()
+      if ($AllowPower) {
+        $caps += "power"
+        $powerCaps = @("lock", "sleep", "reboot", "shutdown")
+      }
+      $streamUp = (Test-LocalTcpPort 47984) -or (Test-LocalTcpPort 47989) -or (Test-LocalTcpPort 3389)
+      $logonUi = Get-Process -Name "LogonUI" -ErrorAction SilentlyContinue | Select-Object -First 1
+      Write-Json $resp 200 @{
+        ok                = $true
+        host              = $env:COMPUTERNAME
+        os                = "windows"
+        version           = "3.5.0"
+        capabilities      = $caps
+        macAddresses      = @(Get-LocalMacInventory)
+        powerCapabilities = $powerCaps
+        remoteReady       = [bool]$streamUp
+        lockScreenActive  = ($null -ne $logonUi)
+      }
+      continue
+    }
+
+    if ($method -eq "POST" -and $path -eq "/wol") {
+      $body = Read-JsonBody $req
+      $mac = Normalize-ValidWolMac "$($body.mac)"
+      if (-not $mac) {
+        Write-Json $resp 400 @{ ok = $false; error = "invalid_mac" }
+        continue
+      }
+      $bcast = Normalize-ValidBroadcastIpv4 "$($body.broadcast)"
+      if (-not $bcast) {
+        Write-Json $resp 400 @{ ok = $false; error = "invalid_broadcast_ip" }
+        continue
+      }
+      $wolPort = if ($null -ne $body.port) { [int]$body.port } else { 9 }
+      if ($wolPort -ne 7 -and $wolPort -ne 9) {
+        Write-Json $resp 400 @{ ok = $false; error = "invalid_wol_port" }
+        continue
+      }
+      $burst = if ($null -ne $body.burst) { [Math]::Max(1, [Math]::Min(5, [int]$body.burst)) } else { 3 }
+      Send-MagicPacketBurst -Mac $mac -BroadcastIp $bcast -WolPort $wolPort -Burst $burst
+      Write-Json $resp 200 @{ ok = $true; via = "windows-relay-wol"; mac = $mac; broadcast = $bcast; port = $wolPort; burst = $burst }
+      continue
+    }
+
+    if ($method -eq "POST" -and $path -eq "/power") {
+      if (-not $AllowPower) {
+        Write-Json $resp 403 @{ ok = $false; error = "power_disabled" }
+        continue
+      }
+      $body = Read-JsonBody $req
+      $act = "$($body.action)".Trim().ToLowerInvariant()
+      if ($act -notin @("lock", "sleep", "reboot", "shutdown")) {
+        Write-Json $resp 400 @{ ok = $false; error = "invalid_power_action" }
+        continue
+      }
+      $delaySec = if ($null -ne $body.delaySec) { [Math]::Max(0, [Math]::Min(30, [int]$body.delaySec)) } else { 1 }
+      Write-Json $resp 200 @{ ok = $true; action = $act; delaySec = $delaySec; scheduled = $true }
+      if ($act -eq "lock") {
+        if ($delaySec -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(150, $delaySec * 1000)) }
+        [void][PaneDeckWinNative]::LockWorkStation()
+      } elseif ($act -eq "sleep") {
+        Start-Sleep -Milliseconds ([Math]::Max(250, $delaySec * 1000))
+        [void][PaneDeckWinNative]::SetSuspendState($false, $false, $false)
+      } elseif ($act -eq "reboot") {
+        Start-Process -FilePath "shutdown.exe" -ArgumentList @("/r", "/t", "$delaySec") -WindowStyle Hidden
+      } elseif ($act -eq "shutdown") {
+        Start-Process -FilePath "shutdown.exe" -ArgumentList @("/s", "/t", "$delaySec") -WindowStyle Hidden
       }
       continue
     }

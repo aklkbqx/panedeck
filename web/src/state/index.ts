@@ -24,7 +24,27 @@ export {
   type MobileTab,
   type SettingsTab,
 } from "./ConsoleNavContext";
-export { ConsoleProviders } from "./ConsoleProviders";
+export {
+  ConsoleRemoteProvider,
+  useConsoleRemote,
+  type ActiveRemoteSessionSummary,
+  type ConsoleRemoteContextValue,
+  type RemoteInputMode,
+  type RemoteLifecycleStatus,
+  type RemoteQualityProfile,
+  type WakeProgressInfo,
+} from "./ConsoleRemoteContext";
+export {
+  AppShellProviders,
+  AuthenticatedConsoleProviders,
+  ConsoleProviders,
+} from "./ConsoleProviders";
+export {
+  emitRemoteRealtimeEvent,
+  resetRemoteTelemetry,
+  updateRemoteTelemetry,
+  useRemoteTelemetry,
+} from "./remote-telemetry-store";
 export {
   ConsoleTelemetryProvider,
   useConsoleTelemetry,

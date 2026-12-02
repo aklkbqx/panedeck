@@ -29,6 +29,7 @@ interface GlassPaneProps {
   clickable: boolean;
   disabled: boolean;
   compact: boolean;
+  switchAriaLabel?: string;
   onSelectPane?: () => void;
 }
 
@@ -46,6 +47,7 @@ function GlassPane({
   clickable,
   disabled,
   compact,
+  switchAriaLabel,
   onSelectPane,
 }: GlassPaneProps) {
   const dotColor =
@@ -67,11 +69,11 @@ function GlassPane({
       >
         <span className="inline-flex min-w-0 items-center gap-2">
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotColor}`} />
-          <span className="truncate font-mono text-[10.5px] tracking-[0.06em] text-white/60 uppercase">
+          <span className="truncate font-mono text-[11.5px] text-white/65">
             {portLabel}
           </span>
         </span>
-        <span className="shrink-0 font-mono text-[10.5px] tracking-[0.03em] text-white/45 tabular-nums">
+        <span className="shrink-0 font-mono text-[11.5px] text-white/65 tabular-nums">
           {subMeta}
         </span>
       </motion.div>
@@ -89,7 +91,7 @@ function GlassPane({
         >
           {hostLabel}
         </div>
-        <div className="max-w-full truncate font-mono text-[11px] text-white/55 tabular-nums sm:text-[11.5px]">
+        <div className="max-w-full truncate font-mono text-[11px] text-white/60 tabular-nums sm:text-[11.5px]">
           {resolutionText}
         </div>
       </motion.div>
@@ -112,7 +114,7 @@ function GlassPane({
         transition={SPRING_STAGE}
         disabled={disabled}
         onClick={onSelectPane}
-        aria-label={`${hostLabel} (${portLabel})`}
+        aria-label={switchAriaLabel ?? `${hostLabel} (${portLabel})`}
         className={`${sharedClass} disabled:cursor-not-allowed`}
       >
         {body}
@@ -210,6 +212,7 @@ export function MonitorScreenGlass({
       clickable={isSplit && Boolean(onActivateMode)}
       disabled={isBusy}
       compact={compact}
+      switchAriaLabel={t("stage.switchToHost", { host: macLabel, port: macPortLabel })}
       onSelectPane={onActivateMode ? () => onActivateMode("mac") : undefined}
     />
   );
@@ -230,6 +233,7 @@ export function MonitorScreenGlass({
       clickable={isSplit && Boolean(onActivateMode)}
       disabled={isBusy}
       compact={compact}
+      switchAriaLabel={t("stage.switchToHost", { host: winLabel, port: winPortLabel })}
       onSelectPane={onActivateMode ? () => onActivateMode("windows") : undefined}
     />
   );
@@ -308,7 +312,7 @@ export function MonitorScreenGlass({
       {/* Authentic Standby Overlay when Display is Asleep */}
       {asleep && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/35">
-          <span className="inline-flex items-center gap-2 rounded-[8px] bg-[#0c0e12]/90 px-3 py-1 font-mono text-[10.5px] tracking-[0.06em] text-[#d99b52] uppercase">
+          <span className="inline-flex items-center gap-2 rounded-[8px] bg-[#0c0e12]/90 px-3 py-1 font-mono text-[11.5px] text-[#d99b52]">
             <span className="status-pulse h-1.5 w-1.5 rounded-full bg-[#d99b52]" />
             <span>{t("deck.standby")}</span>
           </span>

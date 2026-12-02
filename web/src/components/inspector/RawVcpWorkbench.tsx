@@ -58,7 +58,7 @@ export function RawVcpWorkbench({
                     onRawCodeChange(code);
                     onRawValChange(v ? String(v.current) : "0");
                   }}
-                  className="h-auto min-h-0 rounded-[6px] px-2 py-1 font-mono text-[11px] font-normal text-ink-2 tabular-nums hover:text-ink"
+                  className="min-h-[28px] rounded-[7px] px-2.5 py-1 font-mono text-[11px] font-normal text-ink-2 tabular-nums hover:text-ink"
                 >
                   {code}={v ? v.current : "--"}
                 </ActionButton>

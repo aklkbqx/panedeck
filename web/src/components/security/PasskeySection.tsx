@@ -40,11 +40,12 @@ export function PasskeySection({
 }: PasskeySectionProps) {
   const { t, locale } = useI18n();
   const [copied, setCopied] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col gap-2">
       {passkeys.length === 0 ? (
-        <div className="flex items-center justify-between gap-3 border-b border-line py-3">
+        <div className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/55 px-3.5 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <ShieldCheck className="h-[18px] w-[18px] shrink-0 text-ink" />
             <div className="min-w-0">
@@ -59,10 +60,11 @@ export function PasskeySection({
       ) : (
         passkeys.map((pk) => {
           const deleting = busy === `pk:del:${pk.id}`;
+          const isConfirming = confirmDeleteId === pk.id;
           return (
             <div
               key={pk.id}
-              className="flex items-center justify-between gap-3 border-b border-line py-3"
+              className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/55 px-3.5 py-3"
             >
               <div className="flex min-w-0 items-center gap-3">
                 <ShieldCheck className="h-[18px] w-[18px] shrink-0 text-ink" />
@@ -78,19 +80,48 @@ export function PasskeySection({
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <span className="text-[12.5px] font-medium text-lock">{t("security.active")}</span>
-                <ActionButton
-                  variant="ghost"
-                  size="sm"
-                  iconOnly
-                  disabled={busy !== null}
-                  loading={deleting}
-                  onClick={() => onDeletePasskey(pk.id)}
-                  className="h-10 w-10 rounded-[6px] text-ink-3 hover:[--button-bg:var(--fault-dim)] hover:text-fault lg:h-8 lg:w-8"
-                  aria-label={`Delete ${pk.label}`}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </ActionButton>
+                {!isConfirming && (
+                  <span className="text-[12.5px] font-medium text-lock">{t("security.active")}</span>
+                )}
+                {isConfirming ? (
+                  <div className="flex items-center gap-1.5">
+                    <ActionButton
+                      variant="fault"
+                      size="sm"
+                      disabled={busy !== null}
+                      loading={deleting}
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        onDeletePasskey(pk.id);
+                      }}
+                      className="min-h-[36px] px-2.5 text-[12px]"
+                    >
+                      {t("security.confirmDelete")}
+                    </ActionButton>
+                    <ActionButton
+                      variant="well"
+                      size="sm"
+                      disabled={busy !== null}
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="min-h-[36px] px-2.5 text-[12px]"
+                    >
+                      {t("security.cancel")}
+                    </ActionButton>
+                  </div>
+                ) : (
+                  <ActionButton
+                    variant="fault-ghost"
+                    size="sm"
+                    iconOnly
+                    disabled={busy !== null}
+                    loading={deleting}
+                    onClick={() => setConfirmDeleteId(pk.id)}
+                    className="h-10 w-10 rounded-[8px] text-ink-3 lg:h-8 lg:w-8"
+                    aria-label={`Delete ${pk.label}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </ActionButton>
+                )}
               </div>
             </div>
           );
@@ -140,7 +171,7 @@ export function PasskeySection({
             transition={COLLAPSE_TRANSITION}
             className="overflow-hidden"
           >
-            <div className="mt-3 flex flex-col items-center gap-3 rounded-[12px] border border-line bg-bay/80 p-3.5 sm:flex-row">
+            <div className="mt-3 flex flex-col items-center gap-3 rounded-[12px] bg-bay/80 p-3.5 sm:flex-row">
               <QrSvg text={pairData.url} size={128} label="PaneDeck Pairing QR Code" />
               <div className="flex min-w-0 flex-1 flex-col gap-1.5 text-center sm:text-left">
                 <div className="select-all font-mono text-[16px] font-medium tracking-wider text-signal">

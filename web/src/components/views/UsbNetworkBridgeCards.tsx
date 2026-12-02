@@ -50,8 +50,9 @@ export function UsbHubCard({
       {onRouteUsb && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-chassis/65 px-3 py-2.5">
           <span className="text-[12.5px] text-ink-2">{t("bridges.usbTitle")}</span>
-          <div className="inline-flex h-9 items-center gap-1 rounded-[9px] bg-well p-0.5">
+          <div role="group" aria-label={t("bridges.usbTitle")} className="inline-flex h-9 items-center gap-1 rounded-[9px] bg-well p-0.5">
             <ActionButton
+              aria-pressed={hubOnMac}
               variant={busyAction === "usb:mac" ? "signal-soft" : hubOnMac ? "bay" : "ghost"}
               size="xs"
               disabled={Boolean(busyAction)}
@@ -66,6 +67,7 @@ export function UsbHubCard({
               <span>{t("bridges.usbMac")}</span>
             </ActionButton>
             <ActionButton
+              aria-pressed={!hubOnMac}
               variant={busyAction === "usb:windows" ? "signal-soft" : !hubOnMac ? "bay" : "ghost"}
               size="xs"
               disabled={Boolean(busyAction)}
@@ -113,8 +115,8 @@ export function NetworkEndpointsCard({ state }: { state: MonitorStatePayload | n
   const urls = state?.urls;
   const allUrls = [
     ...(urls?.publicHost ? [{ label: t("kvmLab.configuredOrigin"), url: urls.publicHost }] : []),
-    ...(urls?.lan ?? []).map((u) => ({ label: "Local LAN", url: u })),
-    ...(urls?.zerotier ?? []).map((u) => ({ label: "Overlay VPN", url: u })),
+    ...(urls?.lan ?? []).map((u) => ({ label: t("kvmLab.localLan"), url: u })),
+    ...(urls?.zerotier ?? []).map((u) => ({ label: t("kvmLab.overlayVpn"), url: u })),
   ];
 
   if (allUrls.length === 0) return null;
@@ -136,9 +138,9 @@ export function NetworkEndpointsCard({ state }: { state: MonitorStatePayload | n
         <Globe className="h-4 w-4 text-ink-2" />
         <h2 className="text-[15px] font-medium text-ink">{t("kvmLab.networkEndpoints")}</h2>
       </div>
-      <div className="divide-y divide-line/35 rounded-[10px] bg-chassis/65 px-3.5">
+      <div className="flex flex-col gap-1.5">
         {allUrls.map((entry) => (
-          <div key={entry.url} className="flex items-center justify-between gap-2 py-2.5">
+          <div key={entry.url} className="flex items-center justify-between gap-2 rounded-[10px] bg-chassis/65 px-3.5 py-2.5">
             <div className="min-w-0">
               <div className="text-[11px] text-ink-3">{entry.label}</div>
               <div className="truncate font-mono text-xs text-ink">{entry.url}</div>
@@ -149,7 +151,7 @@ export function NetworkEndpointsCard({ state }: { state: MonitorStatePayload | n
               iconOnly
               onClick={() => void copyUrl(entry.url)}
               className="shrink-0 rounded-md text-ink-2 hover:text-ink"
-              aria-label={`Copy ${entry.url}`}
+              aria-label={t("kvmLab.copyUrlAria", { url: entry.url })}
             >
               <AnimatePresence mode="wait" initial={false}>
                 {copiedUrl === entry.url ? (

@@ -17,7 +17,9 @@ import {
   cancelPhase2,
   createModeVcpDispatcher,
   createWakeGuard,
+  isMonitorGenStale,
   monitorKeyFor,
+  nextMonitorGen,
   registerPhase2Controller,
   type ModeId,
   type ModeStepEntry,
@@ -51,7 +53,7 @@ async function coordinateSplitMode(rc: RunContext) {
     splitP1 = await runSplitPhase1({
       ctx: rc.ctx, config: rc.config, startedAt: rc.startedAt, myGen: rc.myGen,
       isStale: rc.isStale, wake: rc.wake, dispatcher: rc.phase1Dispatcher,
-      timings: rc.timings, steps: rc.steps, set: rc.set,
+      timings: rc.timings, steps: rc.steps, set: rc.set, serviceIndex: rc.opts.serviceIndex,
     });
   } finally {
     rc.releaseLock();
@@ -76,7 +78,12 @@ async function coordinateSplitMode(rc: RunContext) {
   });
 
   if (!rc.waitForSync) {
-    void phase2Promise.catch(() => undefined);
+    void phase2Promise.catch((err) => {
+      rc.ctx.logger.error("mode", "mode.sync_error", `Split Phase 2 sync failed: ${String(err instanceof Error ? err.message : err)}`, {
+        ok: false,
+        meta: { mode: "split", syncId: rc.myGen },
+      });
+    });
     rc.ctx.emitEvent("state_changed", { reason: "mode_phase1", mode: "split", ok: true });
     return buildSplitPhase1FastResponse(splitP1, {
       myGen: rc.myGen, syncTargets: policy.syncTargets, usedRelay: rc.phase1Dispatcher.usedRelay(),
@@ -84,6 +91,7 @@ async function coordinateSplitMode(rc: RunContext) {
     });
   }
   const p2 = await phase2Promise;
+  if (!p2) return staleAbortPayload("split", rc.myGen, rc.startedAt, rc.timings, rc.steps);
   return buildSplitSyncResponse(splitP1, p2, {
     myGen: rc.myGen, startedAt: rc.startedAt, usedRelay: rc.phase1Dispatcher.usedRelay(),
     timings: rc.timings, steps: rc.steps,
@@ -96,7 +104,7 @@ async function coordinateSingleMode(rc: RunContext, modeId: SingleModeId, target
     singleP1 = await runSinglePhase1({
       ctx: rc.ctx, config: rc.config, modeId, targetInput, startedAt: rc.startedAt,
       myGen: rc.myGen, isStale: rc.isStale, wake: rc.wake, dispatcher: rc.phase1Dispatcher,
-      timings: rc.timings, steps: rc.steps, set: rc.set,
+      timings: rc.timings, steps: rc.steps, set: rc.set, serviceIndex: rc.opts.serviceIndex,
     });
   } finally {
     rc.releaseLock();
@@ -117,13 +125,19 @@ async function coordinateSingleMode(rc: RunContext, modeId: SingleModeId, target
   const phase2Promise = runSinglePhase2({
     ctx: rc.ctx, config: rc.config, modeId,
     usbVcpConfigured: singleP1.usbVcpConfigured, usbVcpSent: singleP1.usbVcpSent,
-    usbCodeNum: singleP1.usbCodeNum, myGen: rc.myGen, monitorKey: rc.monitorKey,
+    usbCodeNum: singleP1.usbCodeNum, deferredPicturePresets: singleP1.deferredPicturePresets,
+    myGen: rc.myGen, monitorKey: rc.monitorKey,
     phase1DisplayMs: singleP1.phase1DisplayMs, isStale: p2Stale, controller: p2Ctrl,
     wake: rc.wake, dispatcher: p2Dispatcher, policy, timings: rc.timings,
   });
 
   if (!rc.waitForSync) {
-    void phase2Promise.catch(() => undefined);
+    void phase2Promise.catch((err) => {
+      rc.ctx.logger.error("mode", "mode.sync_error", `${modeId} Phase 2 sync failed: ${String(err instanceof Error ? err.message : err)}`, {
+        ok: false,
+        meta: { mode: modeId, syncId: rc.myGen },
+      });
+    });
     rc.ctx.emitEvent("state_changed", { reason: "mode_phase1", mode: modeId, ok: true });
     return buildSinglePhase1FastResponse(modeId, singleP1, {
       myGen: rc.myGen, syncTargets: policy.syncTargets, usedRelay: rc.phase1Dispatcher.usedRelay(),
@@ -131,6 +145,7 @@ async function coordinateSingleMode(rc: RunContext, modeId: SingleModeId, target
     });
   }
   const p2 = await phase2Promise;
+  if (!p2) return staleAbortPayload(modeId, rc.myGen, rc.startedAt, rc.timings, rc.steps);
   return buildSingleSyncResponse(modeId, singleP1, p2, {
     myGen: rc.myGen, startedAt: rc.startedAt, usedRelay: rc.phase1Dispatcher.usedRelay(),
     timings: rc.timings, steps: rc.steps,
@@ -166,8 +181,8 @@ export async function executeModeSwitch(
   ctx.invalidateDdcCache();
   invalidateStateProbeCaches(ctx.runtime);
 
-  const myGen = ++ctx.runtime.transitionGen;
-  const isStale = () => myGen !== ctx.runtime.transitionGen;
+  const myGen = nextMonitorGen(ctx.runtime, monitorKey);
+  const isStale = () => isMonitorGenStale(ctx.runtime, monitorKey, myGen);
   cancelPhase2(ctx.runtime, monitorKey);
 
   let transitionSucceeded = false;

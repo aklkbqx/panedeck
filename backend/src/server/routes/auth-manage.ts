@@ -249,6 +249,7 @@ function handleRevokeSession(
     return { ok: false as const, error: "session_not_found" };
   }
   realtimeHub.closeBySid(sid, "session_revoked");
+  void ctx.remoteController.killBySid(sid, "session_revoked");
   auth.audit.record({ kind: "session_revoke", ok: true, clientIp, sidPrefix: sid.slice(0, 8) });
   if (isSelf) {
     applySetCookies(set.headers, buildLogoutCookies(request, peerIp));
@@ -263,6 +264,7 @@ function handleLogout(ctx: AppContext, request: Request, set: RouteSetLike, serv
   if (authCtx.session) {
     auth.revokeSession(authCtx.session.sid);
     realtimeHub.closeBySid(authCtx.session.sid, "session_revoked");
+    void ctx.remoteController.killBySid(authCtx.session.sid, "logout");
     auth.audit.record({
       kind: "logout",
       ok: true,
@@ -291,6 +293,7 @@ function handleLogoutOthers(
   if (stepErr) return stepErr;
   const revoked = auth.revokeOtherSessions(authCtx.session.sid);
   realtimeHub.closeExceptSid(authCtx.session.sid, "session_revoked");
+  void ctx.remoteController.killExceptSid(authCtx.session.sid, "logout_others");
   auth.audit.record({
     kind: "logout_others",
     ok: true,
@@ -314,6 +317,7 @@ function handleLogoutAll(
   if (stepErr) return stepErr;
   const revoked = auth.revokeAllSessions();
   realtimeHub.closeAllSessions("session_revoked");
+  void ctx.remoteController.killAll("logout_all");
   auth.audit.record({
     kind: "logout_all",
     ok: true,
@@ -337,8 +341,19 @@ function handleTokenRotate(
   const stepErr = requireStepUp(authCtx, set);
   if (stepErr) return stepErr;
   auth.rotateToken(clientIp, authCtx.session?.sid.slice(0, 8));
+  const revokedTokenSids = auth.revokeSessionsByMethod("token", authCtx.session?.sid);
+  for (const sid of revokedTokenSids) {
+    realtimeHub.closeBySid(sid, "token_rotated");
+    void ctx.remoteController.killBySid(sid, "token_rotated");
+  }
   realtimeHub.closeBearerClients("token_rotated");
-  return { ok: true as const, rotated: true };
+  void ctx.remoteController.killBearerSessions("token_rotated");
+  return {
+    ok: true as const,
+    rotated: true,
+    revokedTokenSessions: revokedTokenSids.length,
+    ...(auth.isTokenEnvOverridden() ? { envOverrideWarning: true } : {}),
+  };
 }
 
 const SET_PIN_BODY = t.Object({ pin: t.String({ minLength: 6, maxLength: 8 }) }, { additionalProperties: false });

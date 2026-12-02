@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DANGEROUS_VCP_CODES, REPO_ROOT, parseIntStrict, toHexByte } from "./config";
 
 export interface ProfileInputSpec {
@@ -206,8 +206,16 @@ function collectYamlFiles(dir: string): string[] {
   return results.sort();
 }
 
+const PROFILES_CACHE_TTL_MS = 30_000;
+const profilesCache = new Map<string, { at: number; profiles: MonitorProfile[] }>();
+
 export function loadCommunityProfiles(profilesDir = join(REPO_ROOT, "profiles")): MonitorProfile[] {
-  const files = collectYamlFiles(profilesDir);
+  const key = resolve(profilesDir);
+  const hit = profilesCache.get(key);
+  if (hit && Date.now() - hit.at < PROFILES_CACHE_TTL_MS) {
+    return hit.profiles.map((p) => ({ ...p, inputs: p.inputs.map((i) => ({ ...i })) }));
+  }
+  const files = collectYamlFiles(key);
   const loaded: MonitorProfile[] = [];
   for (const file of files) {
     try {
@@ -216,7 +224,9 @@ export function loadCommunityProfiles(profilesDir = join(REPO_ROOT, "profiles"))
       // skip malformed profile file
     }
   }
-  return loaded;
+  if (profilesCache.size > 16) profilesCache.clear();
+  profilesCache.set(key, { at: Date.now(), profiles: loaded });
+  return loaded.map((p) => ({ ...p, inputs: p.inputs.map((i) => ({ ...i })) }));
 }
 
 /**

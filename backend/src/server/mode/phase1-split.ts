@@ -7,6 +7,7 @@ import type { ModeStepEntry, ModeVcpDispatcher, ModeWakeGuard } from "./vcp-disp
 export interface SplitPhase1Input {
   ctx: AppContext;
   config: MonitorConfig;
+  serviceIndex?: number;
   startedAt: number;
   myGen: number;
   isStale: () => boolean;
@@ -45,15 +46,25 @@ async function ensureSplitUsbAndInput(
   const usbBefore = await ctx.checkUsb();
   if (input.isStale()) return { usbBounced, inputOk: false };
 
+  const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
+  const preferPeerHint =
+    !isSecondary &&
+    ctx.isPeerRelayConfigured(config) &&
+    (ctx.isLocalDdcSilentFast(config) || ctx.isLocalDdcQuiet());
+
   if (!usbBefore.hubAttachedToMac && typeof bounceVcp === "number" && bounceVcp !== targetInput) {
     ctx.emitProgress("mode:split", "usb_bounce", startedAt);
-    const bounceStep = await dispatcher.runStep("0x60", bounceVcp, false);
+    const bounceStep = await dispatcher.runStep("0x60", bounceVcp, preferPeerHint);
     if (bounceStep.ok && !input.isStale()) {
       usbBounced = true;
       await dispatcher.waitUntil(700, 320, 14, async () => (await ctx.checkUsb()).hubAttachedToMac);
     }
     if (input.isStale()) return { usbBounced, inputOk: false };
-    const dpStep = await dispatcher.runStep("0x60", targetInput, false);
+    const dpStep = await dispatcher.runStep(
+      "0x60",
+      targetInput,
+      !isSecondary && ctx.isPeerRelayConfigured(config) && bounceStep.via === "windows-relay" && ctx.isLocalDdcSilentFast(config)
+    );
     inputOk = dpStep.ok;
     if (dpStep.ok && !input.isStale()) {
       if (wake.isHeld()) await ctx.ddc.run(["wake"]);
@@ -62,16 +73,21 @@ async function ensureSplitUsbAndInput(
     return { usbBounced, inputOk };
   }
 
-  const probe = await ctx.readBestVcp(config, "0x60", { timeoutMs: 900 });
+  const probe = await ctx.readBestVcp(config, "0x60", {
+    timeoutMs: 900,
+    ...(typeof input.serviceIndex === "number" ? { serviceIndex: input.serviceIndex } : {}),
+  });
   if (input.isStale()) return { usbBounced, inputOk: false };
   const curIn = typeof probe.current === "number" ? probe.current : null;
   if (!usbBefore.hubAttachedToMac || !probe.ok || (curIn !== null && curIn !== targetInput)) {
     ctx.emitProgress("mode:split", "switching_input", startedAt);
     const preferPeer =
+      !isSecondary &&
       (!probe.ok ||
         probe.via === "windows-relay" ||
         curIn === config.modes.windows.inputVcp ||
-        ctx.isLocalDdcSilentFast(config)) &&
+        ctx.isLocalDdcSilentFast(config) ||
+        ctx.isLocalDdcQuiet()) &&
       ctx.isPeerRelayConfigured(config);
     const dpStep = await dispatcher.runStep("0x60", targetInput, preferPeer);
     inputOk = dpStep.ok;
@@ -99,10 +115,15 @@ async function enablePbpIfNeeded(
   let pbpVcpSent = false;
   if (!isStale() && !displayBefore.pbpDetected && config.split.pbpOnVcp && config.split.pbpOnValue !== null) {
     ctx.emitProgress("mode:split", "enabling_pbp", startedAt);
+    const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
+    const preferPeerPbp =
+      !isSecondary &&
+      ctx.isPeerRelayConfigured(config) &&
+      ctx.isLocalDdcSilentFast(config);
     const pbpStep = await dispatcher.runStep(
       config.split.pbpOnVcp,
       config.split.pbpOnValue,
-      ctx.isLocalDdcSilentFast(config)
+      preferPeerPbp
     );
     pbpVcpSent = pbpStep.ok;
     if (pbpStep.ok && !isStale()) {
@@ -113,12 +134,24 @@ async function enablePbpIfNeeded(
   return { displayBefore, pbpVcpSent };
 }
 
+const DEFAULT_SPLIT_SUBTITLES = new Set([
+  "",
+  "Primary Left · Peer Right + LAN KVM",
+  "Peer Left · Primary Right + LAN KVM",
+  "Mac Left · Windows Right + Deskflow",
+  "Windows Left · Mac Right + Deskflow",
+]);
+
 async function syncPhysicalSplitLayout(
   ctx: AppContext,
-  config: MonitorConfig
+  config: MonitorConfig,
+  serviceIndex?: number
 ): Promise<MonitorConfig["split"]> {
   let activeSplit = config.split;
-  const post60 = await ctx.readBestVcp(config, "0x60", { timeoutMs: 900 });
+  const post60 = await ctx.readBestVcp(config, "0x60", {
+    timeoutMs: 900,
+    ...(typeof serviceIndex === "number" ? { serviceIndex } : {}),
+  });
   const leftInput = typeof post60.current === "number" ? post60.current : null;
   const physicalLayout =
     leftInput === config.modes.windows.inputVcp
@@ -129,15 +162,19 @@ async function syncPhysicalSplitLayout(
         ? "mac-left"
         : null;
   if (physicalLayout && physicalLayout !== activeSplit.layout) {
-    const synced = ctx.store.patch({
-      split: {
-        ...activeSplit,
-        layout: physicalLayout,
-        subtitle:
-          physicalLayout === "mac-left"
-            ? "Primary Left · Peer Right + LAN KVM"
-            : "Peer Left · Primary Right + LAN KVM",
-      },
+    const synced = ctx.store.update((latest) => {
+      const keepCustomSubtitle = !DEFAULT_SPLIT_SUBTITLES.has((latest.split.subtitle ?? "").trim());
+      return {
+        split: {
+          ...latest.split,
+          layout: physicalLayout,
+          subtitle: keepCustomSubtitle
+            ? latest.split.subtitle
+            : physicalLayout === "mac-left"
+              ? "Primary Left · Peer Right + LAN KVM"
+              : "Peer Left · Primary Right + LAN KVM",
+        },
+      };
     });
     activeSplit = synced.split;
   }
@@ -169,8 +206,6 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
   });
 
   ctx.emitProgress("mode:split", "checking_usb", startedAt);
-  ctx.kvm.clearManualOverride();
-  ctx.audio.clearManualOverride();
 
   if (!(await prepareSplitPrimaryDisplay(input))) return aborted();
 
@@ -197,7 +232,7 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
   if (mirroredFixed && !(await dispatcher.waitFor(400))) return aborted();
   if (isStale()) return aborted();
 
-  const activeSplit = await syncPhysicalSplitLayout(ctx, config);
+  const activeSplit = await syncPhysicalSplitLayout(ctx, config, input.serviceIndex);
   const displayAfterPhase1 = await ctx.checkDisplay();
   if (isStale()) return aborted();
 
@@ -208,6 +243,8 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
   timings.phase1DisplayMs = phase1DisplayMs;
 
   if (splitDisplayOk) {
+    ctx.kvm.clearManualOverride();
+    ctx.audio.clearManualOverride();
     ctx.runtime.lastConfirmedMode = "split";
     notifyTransition();
   }

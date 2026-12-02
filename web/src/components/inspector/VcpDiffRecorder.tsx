@@ -59,13 +59,13 @@ export function VcpDiffRecorder({
         <p className="text-[12.5px] leading-[1.55] text-ink-3">{t("inspector.blocklistTitle")}</p>
       </div>
 
-      <div className="flex flex-col">
+      <div className="flex flex-col gap-1.5">
         <button
           type="button"
           disabled={scanning}
           aria-busy={scanningStep === "snapA" || undefined}
           onClick={onSnapA}
-          className="tactile flex items-center justify-between gap-3 py-3 text-left hover:opacity-90 disabled:opacity-60"
+          className="tactile flex cursor-pointer items-center justify-between gap-3 rounded-[10px] bg-bay px-3.5 py-3 text-left transition-colors hover:bg-keycap-hover disabled:cursor-not-allowed disabled:opacity-60"
         >
           <div className="min-w-0">
             <div className="text-[13px] font-medium text-ink">{t("inspector.step1")}</div>
@@ -90,7 +90,7 @@ export function VcpDiffRecorder({
           </span>
         </button>
 
-        <div className="flex items-center justify-between gap-3 py-3">
+        <div className="flex items-center justify-between gap-3 rounded-[10px] bg-chassis/45 px-3.5 py-3">
           <div className="min-w-0">
             <div className="text-[13px] font-medium text-ink">{t("inspector.step2")}</div>
             <div className="text-[12px] text-ink-3">{t("inspectorUi.step2Hint")}</div>
@@ -105,7 +105,7 @@ export function VcpDiffRecorder({
           disabled={scanning || !snapA}
           aria-busy={scanningStep === "snapB" || undefined}
           onClick={onSnapB}
-          className="tactile flex items-center justify-between gap-3 py-3 text-left hover:opacity-90 disabled:opacity-60"
+          className="tactile flex cursor-pointer items-center justify-between gap-3 rounded-[10px] bg-bay px-3.5 py-3 text-left transition-colors hover:bg-keycap-hover disabled:cursor-not-allowed disabled:opacity-60"
         >
           <div className="min-w-0">
             <div className="text-[13px] font-medium text-ink">{t("inspector.step3")}</div>
@@ -136,7 +136,7 @@ export function VcpDiffRecorder({
               href={githubIssueUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="tactile inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 font-mono text-[11px] text-signal hover:bg-bay"
+              className="tactile inline-flex min-h-[28px] items-center gap-1 rounded-[7px] px-2 py-1 font-mono text-[11.5px] text-signal hover:bg-bay"
             >
               <ExternalLink className="h-3 w-3" />
               <span>{t("inspector.contributeBtn")}</span>
@@ -145,7 +145,7 @@ export function VcpDiffRecorder({
               variant="ghost"
               size="xs"
               onClick={onDownloadYaml}
-              className="h-auto min-h-0 gap-1 rounded-[6px] px-1.5 py-0.5 font-mono text-[11px] text-ink-3 hover:text-ink"
+              className="min-h-[28px] gap-1 rounded-[7px] px-2 py-1 font-mono text-[11.5px] text-ink-3 hover:text-ink"
             >
               <Download className="h-3 w-3" />
               <span>.yaml</span>

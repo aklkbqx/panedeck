@@ -1,6 +1,11 @@
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import { getDeskflowPaths, type SplitModeConfig } from "./config";
+import {
+  getDeskflowPaths,
+  normalizeAllowedPeerUrl,
+  type PeerRelayConfig,
+  type SplitModeConfig,
+} from "./config";
 
 export const DESKFLOW_SWITCH_DELAY_MS = 80;
 export const DESKFLOW_SWITCH_CORNER_PX = 24;
@@ -291,9 +296,88 @@ export function probeTcp(host: string, port: number, timeoutMs = 220): Promise<b
 
 const hostProbeCache = new Map<string, { ok: boolean; checkedAt: number }>();
 const HOST_PROBE_TTL_MS = 2000;
+const MAX_HOST_PROBE_CACHE = 128;
+
+export type NetstatExecFn = (
+  cmd: string[],
+  timeoutMs?: number
+) => Promise<{ code: number; stdout: string; stderr: string }>;
+
+const NETSTAT_SNAPSHOT_TTL_MS = 500;
+const netstatSnapshotCache = new WeakMap<
+  NetstatExecFn,
+  Map<"tcp" | "udp", { stdout: string; at: number }>
+>();
+
+/** Clears cached netstat/ss output for an executor after local bridge start/stop mutations. */
+export function invalidateNetstatSnapshotCache(exec: NetstatExecFn): void {
+  netstatSnapshotCache.delete(exec);
+}
+
+/** Resolves effective peer hostname from explicit config or enabled Peer Relay URL. */
+export function resolvePeerHostFromConfig(
+  configuredHost: string | undefined,
+  peerRelay?: PeerRelayConfig
+): string {
+  const direct = configuredHost?.trim() ?? "";
+  if (direct) return direct;
+  if (peerRelay?.enabled) {
+    const safeUrl = normalizeAllowedPeerUrl(peerRelay.windowsUrl);
+    if (safeUrl) {
+      try {
+        return new URL(safeUrl).hostname;
+      } catch {
+        // Malformed peer relay URL cannot supply a hostname; treat as empty
+        return "";
+      }
+    }
+  }
+  return "";
+}
 
 /**
- * Fast passive LAN probe across one or more TCP ports concurrently with 2s cache.
+ * Captures local TCP or UDP socket table output, preferring `ss` on Linux and `netstat` on macOS/BSD/Windows.
+ * Supports optional 500ms per-executor caching for concurrent status polls.
+ */
+export async function readNetstatSnapshot(
+  exec: NetstatExecFn,
+  proto: "tcp" | "udp",
+  opts?: { useCache?: boolean }
+): Promise<string | null> {
+  if (opts?.useCache) {
+    const byProto = netstatSnapshotCache.get(exec);
+    const cached = byProto?.get(proto);
+    if (cached && Date.now() - cached.at < NETSTAT_SNAPSHOT_TTL_MS) {
+      return cached.stdout;
+    }
+  }
+
+  const ssCmd = proto === "tcp" ? ["ss", "-Htan"] : ["ss", "-Huan"];
+  const netstatCmd = ["netstat", "-an", "-p", proto];
+  const cmds = process.platform === "linux" ? [ssCmd, netstatCmd] : [netstatCmd, ssCmd];
+
+  let stdout: string | null = null;
+  for (const cmd of cmds) {
+    const res = await exec(cmd, 2000);
+    if (res.code === 0 && res.stdout) {
+      stdout = res.stdout;
+      break;
+    }
+  }
+
+  if (stdout !== null && opts?.useCache) {
+    let byProto = netstatSnapshotCache.get(exec);
+    if (!byProto) {
+      byProto = new Map();
+      netstatSnapshotCache.set(exec, byProto);
+    }
+    byProto.set(proto, { stdout, at: Date.now() });
+  }
+  return stdout;
+}
+
+/**
+ * Fast passive LAN probe across one or more TCP ports concurrently with bounded 2s cache.
  * NEVER triggers Wake-on-LAN.
  */
 export async function probeHostOnline(
@@ -304,8 +388,9 @@ export async function probeHostOnline(
   const cleanHost = host.trim();
   if (!cleanHost) return false;
   const key = `${cleanHost}:${ports.join(",")}`;
+  const now = Date.now();
   const cached = hostProbeCache.get(key);
-  if (cached && Date.now() - cached.checkedAt < HOST_PROBE_TTL_MS) {
+  if (cached && now - cached.checkedAt < HOST_PROBE_TTL_MS) {
     return cached.ok;
   }
   const ok = await new Promise<boolean>((resolve) => {
@@ -331,6 +416,15 @@ export async function probeHostOnline(
       });
     }
   });
+  if (!hostProbeCache.has(key) && hostProbeCache.size >= MAX_HOST_PROBE_CACHE) {
+    for (const [k, v] of hostProbeCache.entries()) {
+      if (now - v.checkedAt >= HOST_PROBE_TTL_MS) hostProbeCache.delete(k);
+    }
+    if (hostProbeCache.size >= MAX_HOST_PROBE_CACHE) {
+      const oldest = hostProbeCache.keys().next().value;
+      if (oldest !== undefined) hostProbeCache.delete(oldest);
+    }
+  }
   hostProbeCache.set(key, { ok, checkedAt: Date.now() });
   return ok;
 }

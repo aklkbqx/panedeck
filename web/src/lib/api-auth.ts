@@ -27,6 +27,7 @@ export interface AuthStatusPayload {
   pinUpdatedAt?: string;
   autoUnlockEligible?: boolean;
   autoUnlockScope?: "localhost" | "lan" | null;
+  manualLocked?: boolean;
   publicHttpsUrl?: string;
   pairingEnabled: boolean;
   stepUpActive?: boolean;

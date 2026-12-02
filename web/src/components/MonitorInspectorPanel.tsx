@@ -28,10 +28,10 @@ export function MonitorInspectorPanel({
     <div className="flex flex-col gap-4">
       {onBack && (
         <ActionButton
-          variant="ghost"
+          variant="plain"
           size="xs"
           onClick={onBack}
-          className="group self-start px-1 py-0.5 text-[13px] hover:[--button-bg:transparent]"
+          className="group self-start px-1 py-0.5 text-[13px]"
         >
           <ArrowLeft className="h-4 w-4 transition-transform duration-150 ease-out group-hover:-translate-x-0.5" />
           <span>{t("inspectorUi.back")}</span>
@@ -39,7 +39,7 @@ export function MonitorInspectorPanel({
       )}
 
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(340px,1fr)]">
-        <section className="flex min-w-0 flex-col gap-4" aria-labelledby="inspector-heading">
+        <section className="flex min-w-0 flex-col gap-4" aria-labelledby={!hideHeader ? "inspector-heading" : undefined}>
           {!hideHeader && (
             <div className="flex flex-col gap-1">
               <h2 id="inspector-heading" className="text-[24px] font-medium tracking-tight text-ink">

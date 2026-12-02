@@ -4,14 +4,14 @@ use std::net::IpAddr;
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
     let ab = a.as_bytes();
     let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
+    let max_len = ab.len().max(bb.len());
+    let mut diff: usize = ab.len() ^ bb.len();
+    for i in 0..max_len {
+        let x = ab.get(i).copied().unwrap_or(0) as usize;
+        let y = bb.get(i).copied().unwrap_or(0) as usize;
+        diff |= std::hint::black_box(x ^ y);
     }
-    let mut diff: u8 = 0;
-    for i in 0..ab.len() {
-        diff |= ab[i] ^ bb[i];
-    }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 /// Restricts relay access to loopback, RFC1918 LAN, RFC6598 CGNAT/Tailscale, and link-local IPs.

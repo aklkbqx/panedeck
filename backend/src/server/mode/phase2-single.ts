@@ -5,7 +5,7 @@ import type { KvmStatus } from "../../kvm";
 import type { LogLevel } from "../../logger";
 import type { ModeInputDiagnostics } from "../context";
 import { buildKvmActionOpts, buildWindowsPhase2Diagnostics } from "./diagnostics";
-import type { SingleModeId } from "./phase1-single";
+import { collectModePictureSteps, type SingleModeId } from "./phase1-single";
 import {
   ensurePrimaryDisplayHealthy,
   finalizePhase2,
@@ -45,7 +45,7 @@ interface SingleBridgeState {
 }
 
 async function syncMacPhase2(
-  params: Phase2SharedParams,
+  params: Phase2SharedParams & { deferredPicturePresets?: boolean },
   phase2StartedAt: number,
   state: SingleBridgeState,
   relayErrors: string[]
@@ -81,6 +81,12 @@ async function syncMacPhase2(
 
   if (!isStale()) {
     await ensurePrimaryDisplayHealthy(ctx, "mac", wake, dispatcher, isStale);
+  }
+  if (!isStale() && params.deferredPicturePresets) {
+    for (const [vcpHex, val] of collectModePictureSteps(config, "mac")) {
+      if (isStale()) break;
+      await dispatcher.runStep(vcpHex, val, false, { respectQuietWindow: true });
+    }
   }
   if (!isStale() && !(await ctx.checkUsb()).hubAttachedToMac) {
     await dispatcher.waitUntil(250, 350, 18, async () => (await ctx.checkUsb()).hubAttachedToMac);
@@ -215,11 +221,13 @@ export async function runSinglePhase2(
     usbVcpConfigured: boolean;
     usbVcpSent: boolean;
     usbCodeNum: number | null;
+    deferredPicturePresets?: boolean;
   }
 ): Promise<SinglePhase2Result | null> {
   const { ctx, config, modeId, myGen, monitorKey, phase1DisplayMs, isStale, controller, wake, timings } = params;
   const phase2StartedAt = Date.now();
   const relayErrors: string[] = [];
+  let completedOk = false;
   const state: SingleBridgeState = {
     deskflowStopped: false, deskflowFallback: false, deskflowClientConnected: false,
     audioActive: false, audioStopped: false, audioState: "stopped", usbVcpSent: params.usbVcpSent,
@@ -239,7 +247,11 @@ export async function runSinglePhase2(
     }
 
     const [finalUsb, kvmStatus, audioStatus] = await Promise.all([
-      ctx.checkUsb(), ctx.kvm.getStatus(config.split), ctx.audio.getStatus(config.audio),
+      ctx.checkUsb(),
+      config.modules.kvmProvider !== "deskflow"
+        ? ctx.kvm.getStatus(config.split, config.modules.kvmProvider)
+        : ctx.kvm.getStatus(config.split),
+      ctx.audio.getStatus(config.audio),
     ]);
     if (isStale()) return null;
 
@@ -280,6 +292,7 @@ export async function runSinglePhase2(
     );
     ctx.emitEvent("state_changed", { reason: "mode_sync", mode: modeId, ok: true });
 
+    completedOk = true;
     return {
       phase2SyncMs, moved, finalUsb, kvmStatus, audioStatus,
       deskflowStopped: state.deskflowStopped, deskflowFallback: state.deskflowFallback,
@@ -289,6 +302,6 @@ export async function runSinglePhase2(
       usbLockedReason: state.usbLockedReason, inputDiagnostics,
     };
   } finally {
-    finalizePhase2(ctx, modeId, myGen, monitorKey, controller, wake, isStale);
+    finalizePhase2(ctx, modeId, myGen, monitorKey, controller, wake, isStale, completedOk);
   }
 }

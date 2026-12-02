@@ -19,6 +19,8 @@ Replaces joystick monitor OSDs with native OS DDC/CI transports on macOS (Apple 
 - **Safety-first VCP guardrails:** Unconditionally blocks writes to factory-reset MCCS registers (`0x04–0x0A`, `0xB0`) before hitting the display bus, both locally and over peer relays.
 - **Single binary CLI + 2-pane TUI (`panedeck`):** Attaches over HTTP+SSE when the daemon is running, or falls back directly to in-process `panedeck-hw` when the daemon is stopped (`--json`, `--dry-run`, `NO_COLOR`, `--sim`).
 - **Multi-monitor & Split PBP workstation orchestration:** Coordinates per-bus brightness/contrast/volume, **Sync All Brightness**, calibrated gamma fallback for built-in panels, hardware PBP split presets, USB-C hub bounce, Deskflow / Input Leap KVM, and host audio output.
+- **3-Tier Wake-on-LAN & Multi-Host Power:** Dispatches magic packets via an awake LAN peer relay, dedicated L2 micro-relay (`panedeck-hw relay --wol-only`), or native Hub UDP broadcast (`RFC1918` directed broadcast / `255.255.255.255`), tracks Wake-and-Wait stages over SSE (`sending_magic` → `probing_network` → `agent_ready` → `remote_ready`), and provides Step-Up-protected `lock`, `sleep`, `reboot`, and `shutdown`.
+- **Mobile-First Web Remote Control & Touchpad:** Supports pluggable streaming (`apollo-webrtc`, `sunshine-webrtc`, `guacd-rdp-vnc`, `ironrdp-sidecar`, `touchpad-only`, `ipkvm`), Virtual Display auto-fit + 32:9 region jump pills, Trackpad & Direct-Touch modes with magnifying loupe, zero-copy WebCodecs `OffscreenCanvas` fallback (`WSS`), explicit `64 KB` UTF-8 clipboard sync, and optional physical monitor dimming (`0x10 → 0%`).
 - **LAN Web Console & Peer Relay:** Pairs mobile or secondary workstation browsers via 60-bit single-use QR codes (`panedeck pair`) + WebAuthn Passkeys, and discovers secondary desktop relays over `_panedeck-peer._tcp.local.` mDNS.
 
 ## Web Console & Browser Demo
@@ -87,6 +89,10 @@ panedeck brightness +10 --service 0     # adjust DDC/CI brightness (+/- or 0..10
 panedeck input dp                       # switch monitor input (dp|usbc|hdmi1|hdmi2)
 panedeck kvm swap                       # swap PBP left/right hosts and KVM layout
 panedeck vcp dump --service 0           # inspect safe VCP registers
+panedeck wake peer [--wait]             # wake host via 3-tier WoL + monitor probes
+panedeck power peer lock                # send lock | sleep | reboot | shutdown
+panedeck remote status                  # view hosts, WoL readiness & active streams
+panedeck remote kill-all                # immediately terminate all remote sessions
 panedeck completion zsh > _panedeck     # shell completions (bash, zsh, fish, pwsh)
 ```
 
@@ -101,13 +107,15 @@ flowchart LR
   CLI -.->|Direct Fallback| HW["panedeck-hw (0-dep Rust)"]
   API -->|"IPC / Blocklist (0x04-0x0A, 0xB0)"| HW
   API -->|mDNS + Token| RELAY["Peer Workstation (panedeck-hw relay)"]
+  API -->|3-Tier WoL + Power| HOST["Hosts (Agent / --wol-only)"]
+  UI <-->|"WSS /api/remote/signal + WebRTC"| GW["Out-of-Process Remote Gateway"]
   HW -->|"IOAVService / IOI2C / dxva2 / i2c-dev"| MON["Monitors + CC0 Profiles"]
   RELAY --> MON
 ```
 
 ## Documentation & Verification
 
-- [Installation & Service Setup](docs/INSTALL.md)
+- [Installation & Service Setup](docs/INSTALL.md) & [Self-Hosting Examples](docs/examples/docker-compose.hub.yml)
 - [Hardware Compatibility & Monitor Profiles](docs/COMPATIBILITY.md)
 - [Architecture Overview](docs/ARCHITECTURE.md) & [Roadmap](docs/ROADMAP.md)
 - [Contributing Monitor Profiles](CONTRIBUTING.md) & [Security Policy](SECURITY.md)

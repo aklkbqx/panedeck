@@ -1,7 +1,8 @@
 import { Elysia, t } from "elysia";
 import { APP_VERSION } from "../../config";
+import { createSlidingRateLimiter, type SlidingRateLimiter } from "../../remote/ticket-store";
 import type { AppContext } from "../context";
-import type { WsSocketLike } from "../realtime-hub";
+import { WS_CLOSE_SESSION_REVOKED, type WsSocketLike } from "../realtime-hub";
 import type { StateBroadcaster } from "../state-broadcaster";
 import { handleStateQuery } from "./telemetry-state";
 
@@ -16,7 +17,19 @@ interface WsUpgradeMeta {
   viaBearer: boolean;
 }
 
+interface WsConnRuntimeMeta {
+  sid?: string;
+  viaBearer: boolean;
+  stateLimiter: SlidingRateLimiter;
+}
+
 const MAX_WS_SERVICE_INDEX = 7;
+const MAX_WS_PAYLOAD_BYTES = 4_096;
+const WS_UPGRADE_RATE_LIMIT = 30;
+const WS_UPGRADE_RATE_WINDOW_MS = 60_000;
+const MAX_WS_PER_SID = 8;
+const WS_STATE_REQ_RATE_LIMIT = 12;
+const WS_STATE_REQ_WINDOW_MS = 10_000;
 
 export function parseWsServiceParam(raw: string | null): number | null {
   if (!raw || !/^\d+$/.test(raw)) return null;
@@ -25,12 +38,21 @@ export function parseWsServiceParam(raw: string | null): number | null {
   return n;
 }
 
+function countActiveSocketsForSid(ctx: AppContext, sid: string): number {
+  let count = 0;
+  for (const meta of ctx.realtimeHub.wsClients.values()) {
+    if (!meta.viaBearer && meta.sid === sid) count++;
+  }
+  return count;
+}
+
 function guardWsUpgrade(
   ctx: AppContext,
   request: Request,
   set: { status?: number | string; headers: Record<string, string | number> },
   server: Parameters<AppContext["resolvePeerIp"]>[1],
-  upgradeMeta: WeakMap<Request, WsUpgradeMeta>
+  upgradeMeta: WeakMap<Request, WsUpgradeMeta>,
+  upgradeLimiter: SlidingRateLimiter
 ) {
   const reqUrl = new URL(request.url);
   if (reqUrl.searchParams.has("token")) {
@@ -48,10 +70,18 @@ function guardWsUpgrade(
     return { ok: false, error: "cross_site_blocked" };
   }
 
+  const peerIp = ctx.resolvePeerIp(request, server);
+  const clientIp = ctx.auth.extractClientIp(request, peerIp);
+  const rl = upgradeLimiter.consume(clientIp || "unknown");
+  if (!rl.allowed) {
+    set.status = 429;
+    set.headers["Retry-After"] = String(rl.retryAfterSec);
+    return { ok: false, error: "rate_limited" };
+  }
+
   let sid: string | undefined;
   let viaBearer = false;
   if (ctx.auth.enabled) {
-    const peerIp = ctx.resolvePeerIp(request, server);
     const authCtx = ctx.auth.authenticateRequest(request, peerIp);
     if (authCtx.rateLimited) {
       set.status = 429;
@@ -62,8 +92,16 @@ function guardWsUpgrade(
       set.status = 401;
       return { ok: false, error: "unauthorized" };
     }
+    if (!authCtx.viaBearer && !origin) {
+      set.status = 403;
+      return { ok: false, error: "origin_required" };
+    }
     sid = authCtx.session?.sid;
     viaBearer = authCtx.viaBearer;
+    if (!viaBearer && sid && countActiveSocketsForSid(ctx, sid) >= MAX_WS_PER_SID) {
+      set.status = 429;
+      return { ok: false, error: "too_many_session_ws_clients" };
+    }
   }
 
   upgradeMeta.set(request, {
@@ -74,14 +112,38 @@ function guardWsUpgrade(
   return undefined;
 }
 
-async function handleWsMessage(ctx: AppContext, raw: WsSocketLike, msg: WsClientMessage) {
+function isCookieSessionStillActive(ctx: AppContext, connMeta: WsConnRuntimeMeta | undefined): boolean {
+  if (!ctx.auth.enabled || !connMeta || connMeta.viaBearer || !connMeta.sid) return true;
+  return ctx.auth.listSessions(connMeta.sid).some((s) => s.current);
+}
+
+async function handleWsMessage(
+  ctx: AppContext,
+  raw: WsSocketLike,
+  msg: WsClientMessage,
+  connMeta: WsConnRuntimeMeta | undefined
+) {
   const { realtimeHub } = ctx;
+  if (!isCookieSessionStillActive(ctx, connMeta)) {
+    realtimeHub.removeWsClient(raw);
+    try {
+      raw.close(WS_CLOSE_SESSION_REVOKED, "session_expired");
+    } catch {
+      // ignore already-closed socket
+    }
+    return;
+  }
+
   if (msg.type === "ping") {
     realtimeHub.touchWsPong(raw);
     realtimeHub.sendToSocket(raw, "pong", {
       ...(typeof msg.ts === "number" ? { ts: msg.ts } : {}),
       serverTs: Date.now(),
     });
+    return;
+  }
+  if (connMeta && !connMeta.stateLimiter.consume("state").allowed) {
+    realtimeHub.sendToSocket(raw, "error", { error: "rate_limited" });
     return;
   }
   if (msg.type === "subscribe") {
@@ -109,8 +171,15 @@ async function handleWsMessage(ctx: AppContext, raw: WsSocketLike, msg: WsClient
 export function createWsRoutes(ctx: AppContext, stateBroadcaster: StateBroadcaster) {
   const { realtimeHub } = ctx;
   const upgradeMeta = new WeakMap<Request, WsUpgradeMeta>();
+  const connMetaMap = new WeakMap<WsSocketLike, WsConnRuntimeMeta>();
+  const upgradeLimiter = createSlidingRateLimiter(
+    WS_UPGRADE_RATE_LIMIT,
+    WS_UPGRADE_RATE_WINDOW_MS,
+    () => Date.now()
+  );
 
   return new Elysia({ prefix: "/api" }).ws("/ws", {
+    maxPayloadLength: MAX_WS_PAYLOAD_BYTES,
     body: t.Union([
       t.Object({ type: t.Literal("ping"), ts: t.Optional(t.Number()) }),
       t.Object({
@@ -124,13 +193,17 @@ export function createWsRoutes(ctx: AppContext, stateBroadcaster: StateBroadcast
       }),
     ]),
     beforeHandle({ request, set, server }) {
-      return guardWsUpgrade(ctx, request, set, server, upgradeMeta);
+      return guardWsUpgrade(ctx, request, set, server, upgradeMeta, upgradeLimiter);
     },
     open(ws) {
       const raw = ws.raw as unknown as WsSocketLike;
       const req = (ws.data as { request?: Request } | undefined)?.request;
       const meta = req ? upgradeMeta.get(req) : undefined;
       if (req) upgradeMeta.delete(req);
+      if (ctx.auth.enabled && !meta) {
+        ws.close(WS_CLOSE_SESSION_REVOKED, "missing_upgrade_meta");
+        return;
+      }
       const serviceIndex =
         meta?.serviceIndex ??
         (req ? parseWsServiceParam(new URL(req.url).searchParams.get("service")) : null);
@@ -145,6 +218,15 @@ export function createWsRoutes(ctx: AppContext, stateBroadcaster: StateBroadcast
         ws.close(1008, "too_many_ws_clients");
         return;
       }
+      connMetaMap.set(raw, {
+        sid: meta?.sid,
+        viaBearer: Boolean(meta?.viaBearer),
+        stateLimiter: createSlidingRateLimiter(
+          WS_STATE_REQ_RATE_LIMIT,
+          WS_STATE_REQ_WINDOW_MS,
+          () => Date.now()
+        ),
+      });
       realtimeHub.sendToSocket(raw, "connected", {
         service: "panedeck",
         version: APP_VERSION,
@@ -161,10 +243,21 @@ export function createWsRoutes(ctx: AppContext, stateBroadcaster: StateBroadcast
         .catch(() => undefined);
     },
     async message(ws, msg) {
-      await handleWsMessage(ctx, ws.raw as unknown as WsSocketLike, msg);
+      const raw = ws.raw as unknown as WsSocketLike;
+      try {
+        await handleWsMessage(ctx, raw, msg, connMetaMap.get(raw));
+      } catch (err) {
+        ctx.logger.warn(
+          "http",
+          "ws.message_error",
+          `WS message handler error: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
     },
     close(ws) {
-      realtimeHub.removeWsClient(ws.raw as unknown as WsSocketLike);
+      const raw = ws.raw as unknown as WsSocketLike;
+      connMetaMap.delete(raw);
+      realtimeHub.removeWsClient(raw);
       stateBroadcaster.syncRunningState();
     },
   });

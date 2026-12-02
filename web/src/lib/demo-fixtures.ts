@@ -194,6 +194,137 @@ const DEMO_PRESETS: PublicMonitorConfig["presets"] = [
   },
 ];
 
+const DEMO_MODULES: PublicMonitorConfig["modules"] = {
+  pbp: true,
+  kvm: true,
+  kvmProvider: "deskflow",
+  audio: true,
+  audioProvider: "native-os",
+  peerRelay: false,
+  wol: true,
+  remote: true,
+  remoteProvider: "apollo-webrtc",
+};
+
+function createDemoDisplays(): PublicMonitorConfig["displays"] {
+  return [
+    {
+      id: "sim-phl-0",
+      name: "PHL 499P9",
+      profileId: "philips-499p9h",
+      preferSoftwareDimming: false,
+      serviceIndex: 0,
+    },
+    {
+      id: "sim-del-1",
+      name: "DELL U2723QE",
+      profileId: "generic-mccs",
+      preferSoftwareDimming: false,
+      serviceIndex: 1,
+    },
+  ];
+}
+
+function createDemoHosts(): PublicMonitorConfig["hosts"] {
+  return [
+    {
+      id: "primary",
+      label: "Primary Host",
+      os: "macos",
+      role: "primary",
+      inputVcp: 15,
+      ip: "192.168.1.10",
+      peerUrl: "http://192.168.1.10:3850",
+      wolMac: "AA:BB:CC:DD:EE:01",
+      broadcastIp: "192.168.1.255",
+      wolPort: 9,
+      wakeProbePorts: [3850, 47984, 5900],
+      powerCapabilities: ["wol", "lock", "sleep", "reboot", "touchpad", "remote"],
+      remote: {
+        enabled: true,
+        provider: "sunshine-webrtc",
+        port: 47984,
+        virtualDisplay: false,
+        dimPhysicalMonitor: false,
+        preferredCodec: "hevc",
+        maxFps: 60,
+        audioEnabled: true,
+      },
+    },
+    {
+      id: "peer",
+      label: "Peer Workstation",
+      os: "windows",
+      role: "peer",
+      inputVcp: 17,
+      ip: "192.168.1.25",
+      peerUrl: "http://192.168.1.25:3850",
+      wolMac: "AA:BB:CC:DD:EE:02",
+      broadcastIp: "192.168.1.255",
+      wolPort: 9,
+      wakeProbePorts: [3850, 47984, 3389],
+      powerCapabilities: ["wol", "lock", "sleep", "reboot", "shutdown", "touchpad", "remote"],
+      remote: {
+        enabled: true,
+        provider: "apollo-webrtc",
+        port: 47984,
+        virtualDisplay: true,
+        dimPhysicalMonitor: false,
+        preferredCodec: "hevc",
+        maxFps: 60,
+        audioEnabled: true,
+      },
+    },
+  ];
+}
+
+function createDemoScenes(): PublicMonitorConfig["scenes"] {
+  return [
+    {
+      id: "mac",
+      label: "Primary Full",
+      subtitle: "DisplayPort 32:9",
+      kind: "single-host",
+      primaryHostId: "primary",
+      pbpEnabled: false,
+    },
+    {
+      id: "split",
+      label: "Split PBP",
+      subtitle: "50:50 Dual Host + KVM",
+      kind: "split-pbp",
+      primaryHostId: "primary",
+      secondaryHostId: "peer",
+      pbpEnabled: true,
+    },
+    {
+      id: "windows",
+      label: "Peer Full",
+      subtitle: "HDMI 1 Workstation",
+      kind: "single-host",
+      primaryHostId: "peer",
+      pbpEnabled: false,
+    },
+  ];
+}
+
+function createDemoAudioConfig(outputDevice: string): PublicMonitorConfig["audio"] {
+  return {
+    autoManageWithMode: true,
+    audioOnWindowsMode: true,
+    restoreMonitorAudioOnOff: true,
+    windowsSshAlias: "peer",
+    windowsHost: "192.0.2.25",
+    serverPort: 10999,
+    macUdpPort: 10997,
+    windowsUdpPort: 10996,
+    outputDevice,
+    serverLabel: "dev.panedeck.aooserver",
+    receiverLabel: "dev.panedeck.audio-receiver",
+    windowsTaskName: "PaneDeck-Audio-Sender",
+  };
+}
+
 export function createInitialDemoConfig(outputDevice: string): PublicMonitorConfig {
   return {
     schemaVersion: 2,
@@ -203,78 +334,14 @@ export function createInitialDemoConfig(outputDevice: string): PublicMonitorConf
     profileId: "philips-499p9h",
     setupCompleted: true,
     authAccess: { autoUnlockLocalhost: true, autoUnlockLan: false },
-    modules: {
-      pbp: true,
-      kvm: true,
-      kvmProvider: "deskflow",
-      audio: true,
-      audioProvider: "native-os",
-      peerRelay: false,
-    },
+    modules: { ...DEMO_MODULES },
     usbHubBinding: { vidPid: "0424:2734", label: "Monitor USB 3.2 Hub (Sim)" },
-    displays: [
-      {
-        id: "sim-phl-0",
-        name: "PHL 499P9",
-        profileId: "philips-499p9h",
-        preferSoftwareDimming: false,
-        serviceIndex: 0,
-      },
-      {
-        id: "sim-del-1",
-        name: "DELL U2723QE",
-        profileId: "generic-mccs",
-        preferSoftwareDimming: false,
-        serviceIndex: 1,
-      },
-    ],
-    hosts: [
-      { id: "primary", label: "Primary Host", os: "macos", role: "primary", inputVcp: 15 },
-      { id: "peer", label: "Peer Workstation", os: "windows", role: "peer", inputVcp: 17 },
-    ],
-    scenes: [
-      {
-        id: "mac",
-        label: "Primary Full",
-        subtitle: "DisplayPort 32:9",
-        kind: "single-host",
-        primaryHostId: "primary",
-        pbpEnabled: false,
-      },
-      {
-        id: "split",
-        label: "Split PBP",
-        subtitle: "50:50 Dual Host + KVM",
-        kind: "split-pbp",
-        primaryHostId: "primary",
-        secondaryHostId: "peer",
-        pbpEnabled: true,
-      },
-      {
-        id: "windows",
-        label: "Peer Full",
-        subtitle: "HDMI 1 Workstation",
-        kind: "single-host",
-        primaryHostId: "peer",
-        pbpEnabled: false,
-      },
-    ],
+    displays: createDemoDisplays(),
+    hosts: createDemoHosts(),
+    scenes: createDemoScenes(),
     modes: { mac: { ...DEMO_MODES.mac }, windows: { ...DEMO_MODES.windows } },
     split: { ...DEMO_SPLIT },
-    audio: {
-      autoManageWithMode: true,
-      audioOnWindowsMode: true,
-      restoreMonitorAudioOnOff: true,
-      windowsSshAlias: "peer",
-      windowsHost: "192.0.2.25",
-      serverPort: 10999,
-      macUdpPort: 10997,
-      windowsUdpPort: 10996,
-      outputDevice,
-      serverLabel: "dev.panedeck.aooserver",
-      receiverLabel: "dev.panedeck.audio-receiver",
-      windowsTaskName: "PaneDeck-Audio-Sender",
-    },
+    audio: createDemoAudioConfig(outputDevice),
     peerRelay: { enabled: false, windowsUrl: "", hasToken: false },
     primaryRelay: { enabled: false, url: "", hasToken: false },
     inputs: DEMO_INPUTS.map((i) => ({ ...i })),

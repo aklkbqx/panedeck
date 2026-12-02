@@ -44,8 +44,8 @@ export function SelectField({
   const isInline = variant === "inline";
 
   const triggerClass = isInline
-    ? "group tactile inline-flex min-h-[40px] w-auto cursor-pointer items-center gap-1 rounded-[6px] bg-transparent px-2 font-mono text-[13px] font-medium text-ink-2 shadow-none outline-none hover:bg-well hover:text-ink focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-50 data-[open=true]:bg-well data-[open=true]:text-signal lg:h-7 lg:min-h-0 lg:px-1.5"
-    : "group tactile inline-flex h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] bg-bay px-3 text-left text-[13px] text-ink shadow-none outline-none hover:bg-keycap-hover focus-visible:ring-2 focus-visible:ring-signal/60 disabled:opacity-45 data-[open=true]:bg-keycap-hover data-[open=true]:ring-1 data-[open=true]:ring-signal/55";
+    ? "group tactile inline-flex min-h-[40px] w-auto cursor-pointer items-center gap-1 rounded-[6px] bg-transparent px-2 font-mono text-[13px] font-medium text-ink-2 shadow-none outline-none hover:bg-well hover:text-ink disabled:opacity-50 data-[open=true]:bg-well data-[open=true]:text-signal lg:h-7 lg:min-h-0 lg:px-1.5"
+    : "group tactile inline-flex h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] bg-bay px-3 text-left text-[13px] text-ink shadow-none outline-none hover:bg-keycap-hover disabled:opacity-45 data-[open=true]:bg-keycap-hover";
 
   return (
     <Select
@@ -64,7 +64,7 @@ export function SelectField({
         <Label className="text-[12px] font-medium text-ink-3">{label}</Label>
       )}
       <Select.Trigger
-        aria-label={ariaLabel ?? label}
+        aria-label={!label || isInline ? (ariaLabel ?? label) : undefined}
         aria-busy={loading || undefined}
         className={triggerClass}
       >
@@ -78,7 +78,7 @@ export function SelectField({
       <Select.Popover
         offset={6}
         placement={isInline ? "bottom end" : "bottom start"}
-        className="max-h-60 min-w-[max(140px,var(--trigger-width))] overflow-hidden rounded-[12px] border border-transparent bg-bay p-1 text-ink shadow-(--popover-shadow)"
+        className="max-h-60 min-w-[max(140px,var(--trigger-width))] overflow-hidden rounded-[12px] border-0 bg-bay p-1 text-ink shadow-(--popover-shadow)"
       >
         <ListBox className="panedeck-scroll max-h-56 overflow-y-auto p-0 pr-1 outline-none">
           {options.map((opt) => {
@@ -88,7 +88,7 @@ export function SelectField({
                 key={itemVal}
                 id={itemVal}
                 textValue={opt.label}
-                className="relative flex cursor-pointer items-center justify-between gap-2.5 rounded-[8px] px-2.5 py-2 text-[13px] text-ink-2 outline-none transition-colors duration-100 select-none data-[focused=true]:bg-well data-[focused=true]:text-ink data-[hovered=true]:bg-well data-[hovered=true]:text-ink data-[selected=true]:font-medium data-[selected=true]:text-ink"
+                className="relative flex cursor-pointer items-center justify-between gap-2.5 rounded-[8px] py-2 ps-2.5 pe-8 text-[13px] text-ink-2 outline-none transition-colors duration-100 select-none data-[focused=true]:bg-well data-[focused=true]:text-ink data-[hovered=true]:bg-well data-[hovered=true]:text-ink data-[selected=true]:font-medium data-[selected=true]:text-ink"
               >
                 <span className="truncate">{opt.label}</span>
                 <ListBox.ItemIndicator className="shrink-0 text-signal">

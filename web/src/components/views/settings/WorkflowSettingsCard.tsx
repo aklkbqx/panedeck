@@ -3,6 +3,7 @@ import type {
   AudioProvider,
   KvmProvider,
   PublicMonitorConfig,
+  RemoteProvider,
   SplitLayout,
   UsbHubStatus,
 } from "../../../lib/api";
@@ -32,7 +33,7 @@ export function WorkflowSettingsCard({
   return (
     <div className="flex flex-col gap-5">
       <SettingSection title={t("modules.sectionTitle")} accent="signal">
-        <div className="divide-y divide-line/60">
+        <div className="flex flex-col gap-1">
           <SettingToggleRow
             title={t("modules.pbp")}
             description={t("modules.pbpDesc")}
@@ -81,6 +82,37 @@ export function WorkflowSettingsCard({
               />
             </div>
           )}
+          <SettingToggleRow
+            title={t("modules.wol")}
+            description={t("modules.wolDesc")}
+            checked={form.modWol}
+            onCheckedChange={form.setModWol}
+            tone="lock"
+          />
+          <SettingToggleRow
+            title={t("modules.remote")}
+            description={t("modules.remoteDesc")}
+            checked={form.modRemote}
+            onCheckedChange={form.setModRemote}
+            tone="signal"
+          />
+          {form.modRemote && (
+            <div className="py-2.5">
+              <SelectField
+                label={t("modules.remoteProvider")}
+                value={form.remoteProvider}
+                onValueChange={(v) => form.setRemoteProvider(v as RemoteProvider)}
+                options={[
+                  { value: "apollo-webrtc", label: t("remote.providerApollo") },
+                  { value: "sunshine-webrtc", label: t("remote.providerSunshine") },
+                  { value: "guacd-rdp-vnc", label: t("remote.providerGuacd") },
+                  { value: "ironrdp-sidecar", label: t("remote.providerIronrdp") },
+                  { value: "touchpad-only", label: t("remote.providerTouchpad") },
+                  { value: "ipkvm", label: t("remote.providerIpkvm") },
+                ]}
+              />
+            </div>
+          )}
         </div>
       </SettingSection>
 
@@ -93,7 +125,7 @@ export function WorkflowSettingsCard({
             options={form.layoutOptions}
           />
         </div>
-        <div className="divide-y divide-line/60">
+        <div className="flex flex-col gap-1">
           <SettingToggleRow
             title={t("settingsDlg.autoStartKvmTitle")}
             description={t("settingsDlg.autoStartKvmDesc")}
@@ -129,19 +161,19 @@ export function WorkflowSettingsCard({
             subtitle={t("settingsDlg.pbpVcpSub")}
           >
             <div className="grid grid-cols-2 gap-2.5">
-              <FieldInput mono value={form.pbpOnVcp} onChange={(e) => form.setPbpOnVcp(e.target.value)} placeholder="PBP On VCP (0xA5)" />
-              <FieldInput mono value={form.pbpOnValue} onChange={(e) => form.setPbpOnValue(e.target.value)} placeholder="Value (512)" />
-              <FieldInput mono value={form.pbpOffVcp} onChange={(e) => form.setPbpOffVcp(e.target.value)} placeholder="PBP Off VCP" />
-              <FieldInput mono value={form.pbpOffValue} onChange={(e) => form.setPbpOffValue(e.target.value)} placeholder="Value (0)" />
-              <FieldInput mono value={form.pbpSwapVcp} onChange={(e) => form.setPbpSwapVcp(e.target.value)} placeholder="PBP Swap VCP" />
-              <FieldInput mono value={form.pbpSwapValue} onChange={(e) => form.setPbpSwapValue(e.target.value)} placeholder="Value (1)" />
+              <FieldInput label={t("settingsDlg.pbpOnVcp")} mono value={form.pbpOnVcp} onChange={(e) => form.setPbpOnVcp(e.target.value)} placeholder="0xA5" />
+              <FieldInput label={t("settingsDlg.pbpOnVal")} mono value={form.pbpOnValue} onChange={(e) => form.setPbpOnValue(e.target.value)} placeholder="512" />
+              <FieldInput label={t("settingsDlg.pbpOffVcp")} mono value={form.pbpOffVcp} onChange={(e) => form.setPbpOffVcp(e.target.value)} placeholder="0xA5" />
+              <FieldInput label={t("settingsDlg.pbpOffVal")} mono value={form.pbpOffValue} onChange={(e) => form.setPbpOffValue(e.target.value)} placeholder="0" />
+              <FieldInput label={t("settingsDlg.pbpSwapVcp")} mono value={form.pbpSwapVcp} onChange={(e) => form.setPbpSwapVcp(e.target.value)} placeholder="0xF6" />
+              <FieldInput label={t("settingsDlg.pbpSwapVal")} mono value={form.pbpSwapValue} onChange={(e) => form.setPbpSwapValue(e.target.value)} placeholder="1" />
             </div>
           </CollapsibleRow>
         </div>
       </SettingSection>
 
       <SettingSection title={t("settingsDlg.audioSection")} accent="lock">
-        <div className="divide-y divide-line/60">
+        <div className="flex flex-col gap-1">
           <SettingToggleRow
             title={t("settingsDlg.audioSyncTitle")}
             description={t("settingsDlg.audioSyncDesc")}

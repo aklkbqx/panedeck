@@ -19,8 +19,15 @@ import {
   type PublicMonitorConfig,
   type PublicPasskeyView,
   type PublicSessionView,
+  type RemoteSessionView,
 } from "../../lib/api";
+import {
+  deleteRemoteSession,
+  fetchRemoteSessions,
+  postKillAllRemoteSessions,
+} from "../../lib/api-remote";
 import { classifyWebAuthnError } from "../../lib/webauthn-error";
+import { subscribeRemoteRealtimeEvent } from "../../state/remote-telemetry-store";
 import type { PairQrData } from "./PasskeySection";
 
 function defaultPasskeyLabel(): string {
@@ -58,6 +65,7 @@ export function useSecurityData({
   const [pinUpdatedAt, setPinUpdatedAt] = useState<string | undefined>(undefined);
   const [savingAccess, setSavingAccess] = useState<"localhost" | "lan" | null>(null);
   const [sessions, setSessions] = useState<PublicSessionView[]>([]);
+  const [remoteSessions, setRemoteSessions] = useState<RemoteSessionView[]>([]);
   const [audit, setAudit] = useState<AuthAuditEntry[]>([]);
   const [label, setLabel] = useState(defaultPasskeyLabel);
   const [busy, setBusy] = useState<string | null>(null);
@@ -65,10 +73,11 @@ export function useSecurityData({
   const [pairSecLeft, setPairSecLeft] = useState(0);
 
   const loadAll = useCallback(async () => {
-    const [pkRes, sessRes, audRes] = await Promise.all([
+    const [pkRes, sessRes, audRes, remRes] = await Promise.all([
       fetchPasskeys(),
       fetchSessions(),
       fetchAuthAudit(),
+      fetchRemoteSessions().catch(() => ({ ok: false, sessions: undefined })),
     ]);
     if (pkRes.ok && pkRes.passkeys) {
       setPasskeys(pkRes.passkeys);
@@ -81,6 +90,7 @@ export function useSecurityData({
       onPinChanged?.(hasPin);
     }
     if (sessRes.ok && sessRes.sessions) setSessions(sessRes.sessions);
+    if (remRes.ok && Array.isArray(remRes.sessions)) setRemoteSessions(remRes.sessions);
     if (audRes.ok && audRes.events) setAudit(audRes.events);
     setLoadingInitial(false);
   }, [onPasskeyCountChanged, onPinChanged]);
@@ -88,6 +98,17 @@ export function useSecurityData({
   useEffect(() => {
     if (active) void loadAll();
   }, [active, loadAll]);
+
+  useEffect(() => {
+    if (!active) return;
+    return subscribeRemoteRealtimeEvent((eventType) => {
+      if (eventType === "remote_sessions_changed") {
+        void fetchRemoteSessions().then((res) => {
+          if (res.ok && Array.isArray(res.sessions)) setRemoteSessions(res.sessions);
+        });
+      }
+    });
+  }, [active]);
 
   useEffect(() => {
     if (!pairData) return;
@@ -236,6 +257,26 @@ export function useSecurityData({
     } else toast.error(t("security.settingFailed"));
   };
 
+  const handleDisconnectRemote = async (sessionId: string) => {
+    setBusy(`rem:${sessionId}`);
+    const res = await deleteRemoteSession(sessionId);
+    setBusy(null);
+    if (res.ok) {
+      toast.info(t("security.remoteDisconnected"));
+      setRemoteSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    }
+  };
+
+  const handleKillAllRemote = async () => {
+    setBusy("rem:all");
+    const res = await postKillAllRemoteSessions();
+    setBusy(null);
+    if (res.ok) {
+      toast.info(t("security.remoteKilledAll"));
+      setRemoteSessions([]);
+    }
+  };
+
   return {
     loadingInitial,
     passkeys,
@@ -244,6 +285,7 @@ export function useSecurityData({
     pinUpdatedAt,
     savingAccess,
     sessions,
+    remoteSessions,
     audit,
     label,
     setLabel,
@@ -258,5 +300,7 @@ export function useSecurityData({
     handleSavePin,
     handleRemovePin,
     handleToggleAccess,
+    handleDisconnectRemote,
+    handleKillAllRemote,
   };
 }

@@ -6,7 +6,6 @@ import { EASE_OUT } from "../../lib/motion";
 import { useConsoleNav } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { SelectField } from "../ui/SelectField";
-import { StatusChip } from "../ui/StatusChip";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
 
 interface BridgeQuickStripProps {
@@ -54,7 +53,7 @@ function KvmQuickRow({
         : "bg-ink-4";
 
   return (
-    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5 transition-colors hover:bg-well">
+    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5">
       <div className="flex min-w-0 items-center gap-2.5">
         <MousePointer2 className="h-4 w-4 shrink-0 text-ink-2" />
         <div className="min-w-0">
@@ -73,6 +72,7 @@ function KvmQuickRow({
 
       <ToggleSwitch
         variant="braun"
+        tone={running && connected ? "lock" : "signal"}
         checked={running}
         disabled={disabled}
         loading={loading}
@@ -124,7 +124,7 @@ function AudioQuickRow({
 
     const fallbackDevice = audio?.outputDevice || "System Default";
     return (
-      <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5 transition-colors hover:bg-well">
+      <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <Headphones className="h-4 w-4 shrink-0 text-ink-2" />
           <div className="min-w-0">
@@ -162,7 +162,7 @@ function AudioQuickRow({
       : "bg-ink-4";
 
   return (
-    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5 transition-colors hover:bg-well">
+    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5">
       <div className="flex min-w-0 items-center gap-2.5">
         <Headphones className="h-4 w-4 shrink-0 text-ink-2" />
         <div className="min-w-0">
@@ -186,6 +186,7 @@ function AudioQuickRow({
 
       <ToggleSwitch
         variant="braun"
+        tone={audioStreaming ? "lock" : "signal"}
         checked={audioActive}
         disabled={disabled}
         loading={loading}
@@ -217,8 +218,6 @@ export function BridgeQuickStrip({
   const isBusy = busyAction !== null;
   const modules = state?.config.modules;
   const layout = state?.config.split?.layout ?? "mac-left";
-  const pbpEnabled = modules?.pbp !== false;
-  const splitAutoKvm = Boolean(state?.config.split?.autoStartDeskflowOnSplit);
 
   const kvmRunning = Boolean(state?.kvm?.serverRunning);
   const kvmConnected = Boolean(state?.kvm?.windowsClientConnected);
@@ -278,19 +277,12 @@ export function BridgeQuickStrip({
       className="flex flex-col gap-2.5 pt-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <h3
-            id="bridges-quick-heading"
-            className="truncate text-[14px] font-medium tracking-tight text-ink sm:text-[15px]"
-          >
-            {t("bridges.title")}
-          </h3>
-          {pbpEnabled && (
-            <StatusChip tone="neutral" size="xs" className="hidden border-transparent sm:inline-flex">
-              {splitAutoKvm ? t("mode.splitWithKvm") : t("mode.splitAudioOnly")}
-            </StatusChip>
-          )}
-        </div>
+        <h3
+          id="bridges-quick-heading"
+          className="min-w-0 truncate text-[14px] font-medium tracking-tight text-ink sm:text-[15px]"
+        >
+          {t("bridges.title")}
+        </h3>
 
         <div className="flex items-center gap-1.5">
           <AnimatePresence>
@@ -321,7 +313,7 @@ export function BridgeQuickStrip({
             variant="ghost"
             size="xs"
             onClick={() => setActiveView("bridges")}
-            aria-label={t("bridges.title")}
+            aria-label={`USB · LAN — ${t("bridges.title")}`}
             className="group h-8 min-h-[32px] gap-1 rounded-[7px] px-2 text-[12px] text-ink-3 hover:text-ink"
           >
             <span className="font-mono text-[11px]">USB · LAN</span>

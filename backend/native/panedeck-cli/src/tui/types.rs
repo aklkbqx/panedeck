@@ -1,0 +1,209 @@
+use ratatui::layout::Rect;
+use std::time::Instant;
+
+#[derive(Debug, Clone)]
+pub struct PendingSlider {
+    pub slider: PictureSlider,
+    pub value: u16,
+    pub service_idx: Option<usize>,
+    pub display_id: Option<String>,
+    pub ddc_supported: bool,
+    pub updated_at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TuiView {
+    Console,
+    Hosts,
+    VcpInspector,
+    Logs,
+    Doctor,
+}
+
+impl TuiView {
+    #[cfg(test)]
+    pub const ALL: [TuiView; 5] = [
+        Self::Console,
+        Self::Hosts,
+        Self::VcpInspector,
+        Self::Logs,
+        Self::Doctor,
+    ];
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Console => Self::Hosts,
+            Self::Hosts => Self::VcpInspector,
+            Self::VcpInspector => Self::Logs,
+            Self::Logs => Self::Doctor,
+            Self::Doctor => Self::Console,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Console => Self::Doctor,
+            Self::Hosts => Self::Console,
+            Self::VcpInspector => Self::Hosts,
+            Self::Logs => Self::VcpInspector,
+            Self::Doctor => Self::Logs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureSlider {
+    Brightness,
+    Contrast,
+    Speaker,
+}
+
+impl PictureSlider {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Brightness => Self::Contrast,
+            Self::Contrast => Self::Speaker,
+            Self::Speaker => Self::Brightness,
+        }
+    }
+
+    pub fn vcp_code(self) -> u8 {
+        match self {
+            Self::Brightness => 0x10,
+            Self::Contrast => 0x12,
+            Self::Speaker => 0x62,
+        }
+    }
+
+    pub fn vcp_key(self) -> &'static str {
+        match self {
+            Self::Brightness => "0x10",
+            Self::Contrast => "0x12",
+            Self::Speaker => "0x62",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Brightness => "Brightness",
+            Self::Contrast => "Contrast",
+            Self::Speaker => "Speaker",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFilter {
+    All,
+    WarnPlus,
+    ErrorOnly,
+}
+
+impl LogFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::WarnPlus,
+            Self::WarnPlus => Self::ErrorOnly,
+            Self::ErrorOnly => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "ALL",
+            Self::WarnPlus => "WARN+",
+            Self::ErrorOnly => "ERROR",
+        }
+    }
+
+    pub fn matches(self, level: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::WarnPlus => matches!(level, "warn" | "error"),
+            Self::ErrorOnly => level == "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostsSubPane {
+    Hosts,
+    Sessions,
+    Relays,
+}
+
+impl HostsSubPane {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Hosts => Self::Sessions,
+            Self::Sessions => Self::Relays,
+            Self::Relays => Self::Hosts,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Hosts => Self::Relays,
+            Self::Sessions => Self::Hosts,
+            Self::Relays => Self::Sessions,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfirmAction {
+    LockHost(String),
+    SleepHost(String),
+    KillSession(String),
+    KillAllSessions,
+}
+
+impl ConfirmAction {
+    pub fn summary(&self) -> String {
+        match self {
+            Self::LockHost(id) => format!("Lock host '{id}'?"),
+            Self::SleepHost(id) => format!("Put host '{id}' to sleep?"),
+            Self::KillSession(id) => format!("Disconnect remote session '{id}'?"),
+            Self::KillAllSessions => "Terminate ALL active remote sessions?".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TuiAction {
+    Quit,
+    Refresh { full: bool },
+    RefreshVcp,
+    RefreshDoctor,
+    RefreshHosts,
+    SwitchMode(&'static str),
+    AdjustSlider { slider: PictureSlider, delta: i16 },
+    CycleInput,
+    SwapPbp,
+    ToggleUsb,
+    ToggleKvm,
+    ToggleAudio,
+    WakeSelectedHost,
+    PowerHost { host_id: String, action: &'static str },
+    KillSession { session_id: String },
+    KillAllSessions,
+    MirrorRepair,
+    DiscoverPeers,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct LayoutHitMap {
+    pub tab_rects: Vec<(TuiView, Rect)>,
+    pub mode_chip_rects: Vec<(&'static str, Rect)>,
+    pub display_list_rect: Option<Rect>,
+    pub slider_rects: Vec<(PictureSlider, Rect)>,
+}
+
+impl LayoutHitMap {
+    pub fn clear(&mut self) {
+        self.tab_rects.clear();
+        self.mode_chip_rects.clear();
+        self.display_list_rect = None;
+        self.slider_rects.clear();
+    }
+}

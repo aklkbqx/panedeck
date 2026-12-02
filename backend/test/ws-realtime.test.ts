@@ -237,6 +237,72 @@ describe("Live Elysia /api/ws Zero-Trust & Realtime Sync", () => {
       expect(messages.some((m) => m.type === "state_snapshot")).toBe(true);
       expect(messages.some((m) => m.type === "pong" && m.payload.ts === 12345)).toBe(true);
       expect(messages.some((m) => m.type === "vcp_confirmed" && m.payload.value === 88)).toBe(true);
+
+      // 5. Cookie-authenticated WS upgrade WITHOUT Origin header MUST be rejected (403 origin_required)
+      const wsUpgradeHeaders = {
+        Upgrade: "websocket",
+        Connection: "Upgrade",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "Sec-WebSocket-Version": "13",
+      };
+      const noOriginRes = await fetch(`${baseHttp}/api/ws`, {
+        headers: { ...wsUpgradeHeaders, Cookie: cookieHeader },
+      });
+      expect(noOriginRes.status).toBe(403);
+      expect(((await noOriginRes.json()) as { error?: string }).error).toBe("origin_required");
+
+      // 6. Per-SID cap (8 sockets per cookie session -> 9th rejected with 429) & per-socket state rate limit
+      const capSockets: WebSocket[] = [];
+      try {
+        for (let i = 0; i < 8; i++) {
+          const s = new WebSocket(`${baseWs}/api/ws`, {
+            headers: { Cookie: cookieHeader, Origin: baseHttp },
+          } as unknown as string[]);
+          await new Promise<void>((resolve, reject) => {
+            s.onopen = () => resolve();
+            s.onerror = (e) => reject(e);
+          });
+          capSockets.push(s);
+        }
+        const ninthRes = await fetch(`${baseHttp}/api/ws`, {
+          headers: { ...wsUpgradeHeaders, Cookie: cookieHeader, Origin: baseHttp },
+        });
+        expect(ninthRes.status).toBe(429);
+        expect(((await ninthRes.json()) as { error?: string }).error).toBe("too_many_session_ws_clients");
+
+        // Burst request_state past 12/10s receives error: rate_limited
+        const rateErrors: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        const firstSock = capSockets[0]!;
+        const rateTimeout = AbortSignal.timeout(3000);
+        await Promise.race([
+          new Promise<void>((resolve) => {
+            firstSock.onmessage = (ev) => {
+              const p = JSON.parse(String(ev.data)) as { type: string; payload: Record<string, unknown> };
+              if (p.type === "error" && p.payload.error === "rate_limited") {
+                rateErrors.push(p);
+                resolve();
+              }
+            };
+            for (let i = 0; i < 15; i++) {
+              firstSock.send(JSON.stringify({ type: "request_state" }));
+            }
+          }),
+          new Promise<never>((_, reject) => {
+            rateTimeout.addEventListener("abort", () => reject(new Error("ws_state_rate_limit_timeout")), {
+              once: true,
+            });
+          }),
+        ]);
+        expect(rateErrors.length).toBeGreaterThan(0);
+      } finally {
+        for (const s of capSockets) {
+          try {
+            s.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
     } finally {
       await app.stop();
       rmSync(cfg, { force: true });

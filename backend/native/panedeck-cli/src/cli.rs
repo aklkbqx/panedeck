@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
 #[derive(Debug, Clone, Args)]
@@ -6,7 +6,7 @@ pub struct GlobalOpts {
     #[arg(long, global = true, env = "PANEDECK_LOCAL_URL", help = "PaneDeck daemon base URL")]
     pub url: Option<String>,
 
-    #[arg(long, global = true, env = "PANEDECK_WEB_TOKEN", help = "Bearer web token for step-up / auth endpoints")]
+    #[arg(long, global = true, env = "PANEDECK_WEB_TOKEN", hide_env_values = true, help = "Bearer web token for step-up / auth endpoints")]
     pub token: Option<String>,
 
     #[arg(long, global = true, help = "Bypass daemon HTTP and talk directly to native hardware")]
@@ -20,9 +20,6 @@ pub struct GlobalOpts {
 
     #[arg(long, global = true, help = "Disable ANSI color output")]
     pub no_color: bool,
-
-    #[arg(long, global = true, help = "Show every command and alias in help output")]
-    pub all: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -55,7 +52,12 @@ pub enum Commands {
     Mode {
         #[arg(value_name = "MODE", help = "primary | split | secondary")]
         target: Option<String>,
-        #[arg(long, help = "Sync KVM & audio bridges after mode switch")]
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            help = "Sync KVM & audio bridges after mode switch"
+        )]
         sync: Option<bool>,
         #[arg(long, help = "Preview action without applying hardware writes")]
         dry_run: bool,
@@ -71,7 +73,7 @@ pub enum Commands {
     Logs {
         #[arg(short, long, help = "Filter by level: debug | info | warn | error")]
         level: Option<String>,
-        #[arg(short, long, help = "Filter by category: mode | ddc | usb | kvm | audio | relay | http | system")]
+        #[arg(short, long, help = "Filter by category: mode | ddc | usb | kvm | audio | power | remote | relay | http | system")]
         category: Option<String>,
         #[arg(short = 'q', long, help = "Search substring in log messages")]
         search: Option<String>,
@@ -86,7 +88,7 @@ pub enum Commands {
     Displays,
     /// Read or set monitor brightness (0-100, +10, -10)
     Brightness {
-        #[arg(value_name = "VALUE", help = "Target brightness 0-100, or relative +10 / -10")]
+        #[arg(value_name = "VALUE", allow_hyphen_values = true, help = "Target brightness 0-100, or relative +10 / -10")]
         value: Option<String>,
         #[arg(short, long, help = "Target DDC service index")]
         service: Option<usize>,
@@ -137,14 +139,46 @@ pub enum Commands {
         #[command(subcommand)]
         action: AudioAction,
     },
-    /// Send Wake-on-LAN magic packet to peer workstation
+    /// Send Wake-on-LAN magic packet (multi-host daemon or direct --mac)
     Wake {
-        #[arg(long, help = "Target MAC address (aa:bb:cc:dd:ee:ff)")]
+        #[arg(value_name = "HOST_ID", help = "Configured host ID (e.g. primary, peer, windows)")]
+        host_id: Option<String>,
+        #[arg(long, help = "Direct mode target MAC address (aa:bb:cc:dd:ee:ff)")]
         mac: Option<String>,
-        #[arg(long, default_value = "255.255.255.255", help = "UDP broadcast address")]
-        broadcast: String,
-        #[arg(long, help = "Preview WOL packet without transmitting")]
+        #[arg(long, help = "Literal IPv4 broadcast address (default: 255.255.255.255)")]
+        broadcast: Option<String>,
+        #[arg(long, help = "WoL UDP port (7 or 9; default: 9)")]
+        port: Option<u16>,
+        #[arg(long, default_value_t = 3, help = "Direct WoL magic packet burst count (1-5)")]
+        burst: u8,
+        #[arg(long, help = "Wait until host network/agent responds (daemon mode)")]
+        wait: bool,
+        #[arg(long, help = "Wait until host streaming endpoint reaches remote_ready")]
+        await_remote: bool,
+        #[arg(long, default_value_t = 45_000, help = "Wake-and-Wait timeout in milliseconds")]
+        timeout_ms: u64,
+        #[arg(long, help = "Cancel an in-flight Wake-and-Wait operation for HOST_ID")]
+        cancel: bool,
+        #[arg(long, help = "Preview WOL action without transmitting")]
         dry_run: bool,
+    },
+    /// Send OS power action (lock | sleep | reboot | shutdown) to a configured host
+    Power {
+        #[arg(value_name = "HOST_ID", help = "Configured host ID")]
+        host_id: String,
+        #[arg(value_enum, value_name = "ACTION", help = "lock | sleep | reboot | shutdown")]
+        action: PowerActionArg,
+        #[arg(long, help = "Confirm destructive reboot/shutdown action")]
+        confirm: bool,
+        #[arg(long, default_value_t = 1, help = "Graceful delay in seconds before OS transition (0-30)")]
+        delay_sec: u8,
+        #[arg(long, help = "Preview power action without executing")]
+        dry_run: bool,
+    },
+    /// Inspect host remote readiness, list/kill active remote sessions, or detect MAC
+    Remote {
+        #[command(subcommand)]
+        action: RemoteAction,
     },
     /// Inspect peer health, discover LAN mDNS relays, or pair a peer host
     Peers {
@@ -272,6 +306,52 @@ pub enum AudioAction {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PowerActionArg {
+    Lock,
+    Sleep,
+    Reboot,
+    Shutdown,
+}
+
+impl PowerActionArg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lock => "lock",
+            Self::Sleep => "sleep",
+            Self::Reboot => "reboot",
+            Self::Shutdown => "shutdown",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RemoteAction {
+    /// Show configured hosts power state, streaming readiness & active sessions
+    Status {
+        #[arg(long, help = "Filter to a specific host ID")]
+        host: Option<String>,
+    },
+    /// List active Web Remote / Touchpad sessions
+    Sessions,
+    /// Disconnect a specific remote session immediately (optional --lock)
+    Kill {
+        #[arg(value_name = "SESSION_ID")]
+        session_id: String,
+        #[arg(long, help = "Lock target host OS immediately after disconnect")]
+        lock: bool,
+    },
+    /// Emergency panic kill: disconnect every active remote session & clear tickets
+    KillAll,
+    /// Auto-detect target host MAC address from LAN agent/ARP/mDNS
+    DetectMac {
+        #[arg(long, help = "Configured host ID")]
+        host: Option<String>,
+        #[arg(long, help = "Private LAN IPv4 address")]
+        ip: Option<String>,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum PeerAction {
     /// Check configured LAN peer relay health
@@ -315,124 +395,108 @@ pub enum ConfigAction {
     Show,
 }
 
-pub fn render_fleet_help(show_all: bool, color: bool) -> String {
-    let p = crate::ui::theme::StylePalette { color };
-    let v = env!("CARGO_PKG_VERSION");
-    let mut out = String::new();
-    out.push_str(&format!(
-        "{} — universal display, PBP split, KVM & workstation console ({})\n\n",
-        p.bold_amber("panedeck"),
-        p.muted(&format!("v{v}"))
-    ));
-
-    let section = |title: &str, items: &[(&str, &str)], buf: &mut String| {
-        buf.push_str(&format!("{}\n", p.bold(title)));
-        for (cmd, desc) in items {
-            buf.push_str(&format!("  {:<36} {}\n", p.amber(cmd), desc));
-        }
-        buf.push('\n');
-    };
-
-    section(
-        "Console & Modes",
-        &[
-            ("panedeck", "Open interactive 2-pane Dashboard TUI"),
-            ("panedeck status [--full] [--json]", "Show display, DDC, KVM, audio & peer summary"),
-            ("panedeck mode [primary|split|secondary]", "Inspect or switch active display mode"),
-            ("panedeck open", "Open PaneDeck Web UI with a one-time session link"),
-            ("panedeck demo", "Launch ephemeral 2-monitor + PBP simulator server"),
-            ("panedeck logs [-n 30] [-f]", "Inspect or stream console event logs over SSE"),
-        ],
-        &mut out,
-    );
-
-    section(
-        "Displays & Hardware",
-        &[
-            ("panedeck displays [--json]", "List monitors with EDID PNP, resolution & DDC"),
-            ("panedeck brightness [0-100|+10|-10]", "Read or adjust hardware DDC/CI or software brightness"),
-            ("panedeck input [dp|usbc|hdmi1|hdmi2]", "Read or switch monitor video input (0x60)"),
-            ("panedeck vcp <get|set|snapshot|caps>", "Safe VCP register inspector (0x04-0x0A, 0xB0 blocked)"),
-            ("panedeck mirror", "Repair macOS mirror / ghost extended desktop"),
-            ("panedeck profiles", "List CC0 monitor profiles and current match"),
-        ],
-        &mut out,
-    );
-
-    section(
-        "KVM, Audio & Peers",
-        &[
-            ("panedeck usb [primary|secondary]", "Inspect monitor USB hub or route upstream host"),
-            ("panedeck kvm <status|start|stop|swap>", "Control Deskflow / Input Leap KVM & swap PBP sides"),
-            ("panedeck audio <status|devices|output>", "Switch OS audio devices or LAN audio bridge"),
-            ("panedeck wake [--mac AA:BB:..]", "Wake secondary host via Wake-on-LAN"),
-            ("panedeck peers <health|discover|pair>", "Discover _panedeck-peer._tcp.local. mDNS relays"),
-            ("panedeck relay [--port 3850]", "Start headless cross-OS LAN Peer Relay daemon"),
-        ],
-        &mut out,
-    );
-
-    let mut ctrl_items = vec![
-        ("panedeck pair", "Generate scannable terminal QR + 60-bit pairing code"),
-        ("panedeck ticket", "Issue one-time signed-in launch URL"),
-        ("panedeck sessions / revoke-all", "Inspect or revoke active Web UI sessions"),
-        ("panedeck doctor [--json]", "Verify daemon, panedeck-hw, XDG config & permissions"),
-        ("panedeck service <install|status|..>", "Manage background user service (launchd/systemd/task)"),
-        ("panedeck completion <bash|zsh|fish>", "Generate shell completion script"),
-    ];
-    if show_all {
-        ctrl_items.extend_from_slice(&[
-            ("panedeck tui", "Alias to open interactive 2-pane Dashboard TUI"),
-            ("panedeck vcp blocklist", "Print factory-reset blocked VCP codes"),
-            ("panedeck pin set <6-8 digits>", "Configure 6-8 digit fallback PIN"),
-            ("panedeck rotate-token", "Rotate 256-bit web.token secret"),
-            ("panedeck udev", "Print Linux /dev/i2c-* & hidraw udev rules"),
-            ("panedeck config [path|show]", "Show resolved config paths or redacted JSON"),
-        ]);
-    }
-    section("Control Plane & Setup", &ctrl_items, &mut out);
-
-    if show_all {
-        section(
-            "Global Flags",
-            &[
-                ("--url <URL>", "Daemon URL (env: PANEDECK_LOCAL_URL, default :3190)"),
-                ("--token <TOKEN>", "Bearer token (env: PANEDECK_WEB_TOKEN)"),
-                ("--direct", "Bypass daemon HTTP and use in-process panedeck-hw"),
-                ("--sim", "Run against built-in 2-monitor + PBP simulator"),
-                ("--json", "Machine-readable JSON output"),
-                ("--no-color", "Disable ANSI color escapes (honors NO_COLOR)"),
-            ],
-            &mut out,
-        );
-    } else {
-        out.push_str(&format!(
-            "{}\n",
-            p.muted(
-                "Run \"panedeck --help --all\" to see all commands & flags, or \"panedeck <command> --help\"."
-            )
-        ));
-    }
-
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn help_output_contains_four_fleet_groups_and_all_flag() {
-        let brief = render_fleet_help(false, false);
-        assert!(brief.contains("Console & Modes"));
-        assert!(brief.contains("Displays & Hardware"));
-        assert!(brief.contains("KVM, Audio & Peers"));
-        assert!(brief.contains("Control Plane & Setup"));
-        assert!(brief.contains("--help --all"));
+    fn parses_wake_power_and_remote_subcommands() {
+        let wake = Cli::try_parse_from([
+            "panedeck",
+            "wake",
+            "win-1",
+            "--wait",
+            "--await-remote",
+            "--timeout-ms",
+            "30000",
+        ])
+        .unwrap();
+        match wake.command {
+            Some(Commands::Wake {
+                host_id,
+                wait,
+                await_remote,
+                timeout_ms,
+                ..
+            }) => {
+                assert_eq!(host_id.as_deref(), Some("win-1"));
+                assert!(wait);
+                assert!(await_remote);
+                assert_eq!(timeout_ms, 30_000);
+            }
+            other => panic!("unexpected wake parse: {other:?}"),
+        }
 
-        let full = render_fleet_help(true, false);
-        assert!(full.contains("Global Flags"));
-        assert!(full.contains("rotate-token"));
-        assert!(!full.contains('\x1b'));
+        let pwr =
+            Cli::try_parse_from(["panedeck", "power", "win-1", "reboot", "--confirm", "--delay-sec", "3"])
+                .unwrap();
+        match pwr.command {
+            Some(Commands::Power {
+                host_id,
+                action,
+                confirm,
+                delay_sec,
+                ..
+            }) => {
+                assert_eq!(host_id, "win-1");
+                assert_eq!(action, PowerActionArg::Reboot);
+                assert!(confirm);
+                assert_eq!(delay_sec, 3);
+            }
+            other => panic!("unexpected power parse: {other:?}"),
+        }
+
+        let kill = Cli::try_parse_from(["panedeck", "remote", "kill", "rs-1", "--lock"]).unwrap();
+        match kill.command {
+            Some(Commands::Remote {
+                action: RemoteAction::Kill { session_id, lock },
+            }) => {
+                assert_eq!(session_id, "rs-1");
+                assert!(lock);
+            }
+            other => panic!("unexpected remote parse: {other:?}"),
+        }
+
+        let kill_all = Cli::try_parse_from(["panedeck", "remote", "kill-all"]).unwrap();
+        assert!(matches!(
+            kill_all.command,
+            Some(Commands::Remote {
+                action: RemoteAction::KillAll
+            })
+        ));
+    }
+
+    #[test]
+    fn parses_mode_sync_negative_brightness_and_rejects_global_all() {
+        let mode_sync = Cli::try_parse_from(["panedeck", "mode", "split", "--sync"]).unwrap();
+        assert!(matches!(
+            mode_sync.command,
+            Some(Commands::Mode {
+                sync: Some(true),
+                ..
+            })
+        ));
+        let mode_no_sync =
+            Cli::try_parse_from(["panedeck", "mode", "split", "--sync", "false"]).unwrap();
+        assert!(matches!(
+            mode_no_sync.command,
+            Some(Commands::Mode {
+                sync: Some(false),
+                ..
+            })
+        ));
+
+        let bri_neg = Cli::try_parse_from(["panedeck", "brightness", "-10", "--dry-run"]).unwrap();
+        assert!(matches!(
+            bri_neg.command,
+            Some(Commands::Brightness {
+                value: Some(ref v),
+                dry_run: true,
+                ..
+            }) if v == "-10"
+        ));
+
+        // `--all` is restricted to top-level `--help --all` (intercepted before clap parse)
+        assert!(Cli::try_parse_from(["panedeck", "--all"]).is_err());
     }
 }

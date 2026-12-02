@@ -59,7 +59,7 @@ panedeck service status --dry-run
 panedeck service install
 ```
 
-## Peer Relay on a Secondary Workstation
+## Peer Relay & WoL Micro-Relay
 
 On any Windows, macOS, or Linux peer workstation, start the lightweight Rust peer relay (`~3 MB` RSS):
 
@@ -67,7 +67,30 @@ On any Windows, macOS, or Linux peer workstation, start the lightweight Rust pee
 panedeck-hw relay --port 3850 --pair
 ```
 
-Paste the displayed token and select the discovered LAN peer under **Settings → Peer DDC Relay → Scan LAN Peers**.
+To allow remote input (`touchpad-only` provider) or host power actions (`lock` / `sleep` / `reboot` / `shutdown`) on that peer relay, pass opt-in flags:
+
+```bash
+panedeck-hw relay --port 3850 --allow-power --allow-input --pair
+```
+
+If PaneDeck Hub runs inside Docker without host-network L2 broadcast, run a dedicated WoL micro-relay on a LAN host (`RFC1918` or `100.64.0.0/10`) and set `PANEDECK_WOL_RELAY_URL` + `PANEDECK_WOL_RELAY_TOKEN`:
+
+```bash
+panedeck-hw relay --port 3851 --wol-only --pair
+```
+
+Paste the displayed token and select the discovered LAN peer under **Settings → Peer DDC Relay → Scan LAN Peers**, or configure MAC/remote profiles under **Settings → Hosts, Power & Remote Desktop**.
+
+## 24/7 Self-Hosting & Remote Sidecars (`docs/examples/`)
+
+For always-on Hub deployments with external Web Remote (`apollo-webrtc`, `sunshine-webrtc`, `guacd-rdp-vnc`, `ironrdp-sidecar`, `touchpad-only`, `ipkvm`) over HTTPS/WSS or 5G Coturn relay:
+
+- [docs/examples/docker-compose.hub.yml](examples/docker-compose.hub.yml) — Isolated bridge Hub (`PANEDECK_RUNTIME_MODE=hub`) + optional hardened Coturn sidecar
+- [docs/examples/turnserver.conf.example](examples/turnserver.conf.example) — Ephemeral HMAC-SHA1 TURN config with default-deny IPv4/IPv6 SSRF filters
+- [docs/examples/nginx-panedeck.conf.example](examples/nginx-panedeck.conf.example) — Nginx reverse proxy forwarding `/api/ws`, `/api/remote/signal`, and `/api/events`
+- Set `PANEDECK_REMOTE_GATEWAY_URL` (`http://127.0.0.1:3860` or `unix:///...`) server-side to connect an out-of-process media gateway; gateway URLs and OS passwords are never editable or stored in the browser UI.
+
+Run `panedeck doctor` to inspect gateway status, host WoL readiness, active sessions, and OS permissions (Linux `/dev/uinput` / `i2c`, macOS Accessibility & Screen Recording, Windows Session-0 capture).
 
 ## Building From Source
 

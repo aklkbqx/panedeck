@@ -1,0 +1,75 @@
+# Neutral Self-Hosting Example: PaneDeck 24/7 Control Plane Hub + WoL + Web Remote Sidecars
+# Copy and adapt environment variables in a local `.env` file (never commit real secrets).
+#
+# Architecture notes:
+# - `hub` stays isolated on the reverse-proxy bridge network (NEVER `network_mode: host`).
+# - For L2 Wake-on-LAN broadcast on a home LAN server, run `panedeck-hw relay --wol-only`
+#   on the host or LAN node (reachable on an RFC1918 or RFC6598 100.64.0.0/10 address).
+# - `coturn` uses default-deny SSRF peer IP rules permitting ONLY `MEDIA_GATEWAY_IP`.
+
+services:
+  hub:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 35s
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3190"
+      PANEDECK_RUNTIME_MODE: hub
+      PANEDECK_CONFIG_DIR: /data
+      PANEDECK_STATE_DIR: /data
+      PANEDECK_TRUSTED_PROXIES: ${PANEDECK_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12}
+      PANEDECK_ALLOWED_HOSTS: ${PANEDECK_PUBLIC_HOSTNAME:-panedeck.example.com}
+      # Tier 2 L2 WoL micro-relay (RFC1918 or 100.64.0.0/10 Tailscale/WireGuard IP only)
+      PANEDECK_WOL_RELAY_URL: ${PANEDECK_WOL_RELAY_URL:-http://192.168.1.2:3851}
+      PANEDECK_WOL_RELAY_TOKEN: ${PANEDECK_WOL_RELAY_TOKEN:?set PANEDECK_WOL_RELAY_TOKEN}
+      # Optional directed subnet broadcast fallback (RFC1918 literal IPv4 only)
+      PANEDECK_WOL_BROADCAST: ${PANEDECK_WOL_BROADCAST:-192.168.1.255}
+      # Server-side Media Gateway IPC (NEVER browser-editable)
+      PANEDECK_REMOTE_GATEWAY_URL: ${PANEDECK_REMOTE_GATEWAY_URL:-http://127.0.0.1:3860}
+      PANEDECK_REMOTE_GATEWAY_TOKEN: ${PANEDECK_REMOTE_GATEWAY_TOKEN:-}
+      # Ephemeral HMAC-SHA1 TURN credential minting (shared with coturn `static-auth-secret`)
+      PANEDECK_TURN_URL: ${PANEDECK_TURN_URL:-turn:turn.example.com:3478}
+      PANEDECK_TURNS_URL: ${PANEDECK_TURNS_URL:-turns:turn.example.com:443?transport=tcp}
+      PANEDECK_TURN_SECRET: ${PANEDECK_TURN_SECRET:-}
+      PANEDECK_MAX_REMOTE_SESSIONS: ${PANEDECK_MAX_REMOTE_SESSIONS:-2}
+    volumes:
+      - panedeck-data:/data
+    networks:
+      - edge-proxy
+      - panedeck-internal
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+    healthcheck:
+      test: ["CMD-SHELL", "bun -e \"const r = await fetch('http://127.0.0.1:3190/readyz'); if (!r.ok) process.exit(1)\""]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 8s
+
+  # Optional hardened Coturn sidecar for 5G / symmetric NAT WebRTC relay.
+  # Configure `./turnserver.conf` from `turnserver.conf.example` and lock `allowed-peer-ip`
+  # strictly to your Media Gateway IP before enabling.
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    profiles: ["remote"]
+    restart: unless-stopped
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+      - ./certs:/etc/coturn/certs:ro
+    networks:
+      - panedeck-internal
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
+volumes:
+  panedeck-data:
+
+networks:
+  edge-proxy:
+    external: true
+  panedeck-internal:
+    driver: bridge

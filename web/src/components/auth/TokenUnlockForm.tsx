@@ -1,4 +1,4 @@
-import { Eye, EyeOff, KeyRound } from "lucide-react";
+import { ArrowLeft, ClipboardPaste, Eye, EyeOff, KeyRound } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useI18n } from "../../i18n";
 import { ActionButton } from "../ui/Button";
@@ -10,6 +10,7 @@ interface TokenUnlockFormProps {
   submitting: boolean;
   loading: boolean;
   onBack: () => void;
+  onError: (message: string) => void;
   onSubmit: (e: FormEvent) => void;
 }
 
@@ -19,30 +20,40 @@ export function TokenUnlockForm({
   submitting,
   loading,
   onBack,
+  onError,
   onSubmit,
 }: TokenUnlockFormProps) {
   const { t } = useI18n();
   const [revealToken, setRevealToken] = useState(false);
 
+  const handlePaste = async () => {
+    try {
+      const clip = (await navigator.clipboard.readText()).trim();
+      if (clip) onTokenChange(clip);
+    } catch {
+      onError(t("lock.clipboardReadDenied"));
+    }
+  };
+
+  const canSubmit = !submitting && Boolean(token.trim());
+
   return (
-    <form
-      key="token-form"
-      onSubmit={onSubmit}
-      className="view-enter-right flex flex-col gap-3"
-    >
-      <div className="flex items-center justify-between">
-        <label htmlFor="token-input" className="text-[13px] font-medium leading-[1.6] text-ink-2">
+    <form onSubmit={onSubmit} className="view-enter-up flex flex-col gap-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor="token-input" className="text-[12.5px] font-medium text-ink-2">
           {t("signin.tokenLabel")}
         </label>
         <ActionButton
           variant="ghost"
           size="xs"
           onClick={onBack}
-          className="h-auto min-h-0 px-1 py-0.5 text-[12px] text-signal hover:[--button-bg:transparent] hover:underline"
+          className="h-7 min-h-[28px] shrink-0 px-2 text-[12px] text-signal"
         >
-          {t("signin.backToPair")}
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>{t("signin.backToSignIn")}</span>
         </ActionButton>
       </div>
+
       <FieldInput
         id="token-input"
         type={revealToken ? "text" : "password"}
@@ -53,28 +64,43 @@ export function TokenUnlockForm({
         autoCapitalize="none"
         autoCorrect="off"
         enterKeyHint="go"
+        disabled={submitting}
         placeholder={t("signin.tokenPlaceholder")}
         aria-label={t("signin.tokenLabel")}
         trailing={
-          <ActionButton
-            variant="ghost"
-            size="sm"
-            iconOnly
-            onClick={() => setRevealToken((v) => !v)}
-            aria-label="Toggle token visibility"
-            className="text-ink-3 hover:text-ink"
-          >
-            {revealToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          </ActionButton>
+          <div className="flex items-center gap-1">
+            <ActionButton
+              variant="well"
+              size="xs"
+              disabled={submitting}
+              onClick={() => void handlePaste()}
+              className="h-7 min-h-[28px] px-2 text-[11.5px] text-ink-2 hover:text-ink"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" />
+              <span>{t("signin.paste")}</span>
+            </ActionButton>
+            <ActionButton
+              variant="ghost"
+              size="xs"
+              iconOnly
+              aria-pressed={revealToken}
+              onClick={() => setRevealToken((v) => !v)}
+              aria-label={revealToken ? t("signin.hideToken") : t("signin.showToken")}
+              className="text-ink-3 hover:text-ink"
+            >
+              {revealToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            </ActionButton>
+          </div>
         }
       />
+
       <ActionButton
         type="submit"
-        variant="signal"
+        variant={canSubmit ? "signal" : "bay"}
         size="lg"
-        disabled={submitting || !token.trim()}
+        disabled={!canSubmit}
         loading={loading}
-        className="h-12 w-full text-[15px]"
+        className="h-11 w-full text-[14.5px]"
       >
         {!loading && <KeyRound className="h-4 w-4" />}
         <span>{loading ? t("lock.verifyingToken") : t("signin.tokenBtn")}</span>

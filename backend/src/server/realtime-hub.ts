@@ -1,5 +1,6 @@
 export const MAX_WS_CLIENTS = 32;
 export const MAX_SSE_CLIENTS = 32;
+export const MAX_SSE_BACKPRESSURE_STRIKES = 8;
 export const WS_CLOSE_SESSION_REVOKED = 4401;
 
 export interface WsSocketLike {
@@ -22,6 +23,7 @@ export interface SseClientMeta {
   sid?: string;
   viaBearer?: boolean;
   connectedAt: number;
+  backpressureStrikes: number;
   onClose?: () => void;
 }
 
@@ -150,7 +152,26 @@ export function createRealtimeHub(opts?: {
       const sseFrame = sseEncoder.encode(
         `event: ${eventType}\ndata: ${JSON.stringify({ ...payload, timestamp: envelope.ts })}\n\n`
       );
-      for (const [ctrl, meta] of sseClients) {
+      for (const [ctrl, meta] of [...sseClients.entries()]) {
+        if (typeof ctrl.desiredSize === "number" && ctrl.desiredSize <= 0) {
+          meta.backpressureStrikes++;
+          if (meta.backpressureStrikes >= MAX_SSE_BACKPRESSURE_STRIKES) {
+            sseClients.delete(ctrl);
+            try {
+              ctrl.close();
+            } catch {
+              // ignore already-closed stream
+            }
+            try {
+              meta.onClose?.();
+            } catch {
+              // ignore
+            }
+            notifyCount();
+          }
+          continue;
+        }
+        meta.backpressureStrikes = 0;
         try {
           ctrl.enqueue(sseFrame);
         } catch {
@@ -220,6 +241,7 @@ export function createRealtimeHub(opts?: {
         sid: addOpts?.sid,
         viaBearer: Boolean(addOpts?.viaBearer),
         connectedAt: Date.now(),
+        backpressureStrikes: 0,
         onClose: addOpts?.onClose,
       });
       notifyCount();

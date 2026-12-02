@@ -2,9 +2,30 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFil
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+export type AuthAuditKind =
+  | "host_wol"
+  | "host_wol_cancel"
+  | "host_power_lock"
+  | "host_power_sleep"
+  | "host_power_reboot"
+  | "host_power_shutdown"
+  | "host_detect_mac"
+  | "config_hosts_update"
+  | "remote_session_create"
+  | "remote_session_takeover"
+  | "remote_session_auth"
+  | "remote_session_resume"
+  | "remote_session_end"
+  | "remote_session_idle_timeout"
+  | "remote_session_revoked"
+  | "remote_sessions_killed"
+  | "remote_clipboard_sync"
+  | "ssrf_blocked"
+  | (string & {});
+
 export interface AuthAuditEntry {
   ts: string;
-  kind: string;
+  kind: AuthAuditKind;
   ok: boolean;
   clientIp: string;
   sidPrefix?: string;

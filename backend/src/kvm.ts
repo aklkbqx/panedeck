@@ -11,13 +11,16 @@ import {
 } from "./config";
 import { callPeerRelayAction, HW_WORKER_BIN, type DdcRunner } from "./ddc";
 import {
+  invalidateNetstatSnapshotCache,
   parseNetstatTcp,
   parseNetstatUdp,
   probeHostOnline,
   probeTcp,
+  readNetstatSnapshot,
   renderDeskflowLayout,
   renderDeskflowSettings,
   renderInputLeapLayout,
+  resolvePeerHostFromConfig,
 } from "./kvm-config";
 import { createPbpWatcher } from "./pbp-watcher";
 import { createPlatformAdapter, type PlatformAdapter } from "./platform";
@@ -252,18 +255,20 @@ export function createKvmController(opts?: {
 
   const runWindowsKvmControl = async (
     action: "start" | "stop",
+    windowsHost: string,
     windowsSshAlias = "windows",
     windowsToolsDir = "C:\\Tools\\panedeck",
     peerRelay?: PeerRelayConfig,
     forceRestart = false
   ): Promise<{
     ok: boolean;
-    via: "windows-relay" | "ssh";
+    via: "windows-relay" | "ssh" | "none";
     relayError?: string;
     error?: string;
   }> => {
     let relayError: string | undefined;
-    if (peerRelay?.enabled && normalizeAllowedPeerUrl(peerRelay.windowsUrl)) {
+    const hasRelay = Boolean(peerRelay?.enabled && normalizeAllowedPeerUrl(peerRelay.windowsUrl));
+    if (hasRelay && peerRelay) {
       const relayRes = await callPeerRelayAction(peerRelay, `/kvm/${action}`, {
         method: "POST",
         ...(action === "start" ? { body: { force: forceRestart } } : {}),
@@ -274,6 +279,16 @@ export function createKvmController(opts?: {
         return { ok: true, via: "windows-relay" };
       }
       relayError = relayRes.error ?? `relay_http_${relayRes.status}`;
+    }
+
+    const effectiveHost = resolvePeerHostFromConfig(windowsHost, peerRelay);
+    if (!effectiveHost || !(await probeHost(effectiveHost, [22], 220))) {
+      return {
+        ok: false,
+        via: "none",
+        relayError,
+        error: relayError ?? "windows_offline",
+      };
     }
 
     const rawAlias = windowsSshAlias?.trim() || "windows";
@@ -304,17 +319,17 @@ export function createKvmController(opts?: {
     };
   };
 
-  const kickstartAndWaitForPort = async (label: string, split: SplitModeConfig) => {
+  const kickstartAndWaitForPort = async (label: string, split: SplitModeConfig, peerHost: string) => {
     const kick = await exec(["launchctl", "kickstart", "-k", serviceTarget(label)], 3000);
     if (kick.code !== 0) {
       return { ok: false as const, error: kick.stderr || "launchctl_kickstart_failed", tcp: { listening: false, clientConnected: false } };
     }
     await waitMs(220);
-    let tcp = await inspectTcpPort(split.deskflowPort, split.windowsHost);
+    let tcp = await inspectTcpPort(split.deskflowPort, peerHost);
     if (!tcp.listening) {
       for (let i = 0; i < 5; i++) {
         await waitMs(200);
-        tcp = await inspectTcpPort(split.deskflowPort, split.windowsHost);
+        tcp = await inspectTcpPort(split.deskflowPort, peerHost);
         if (tcp.listening) break;
       }
     }
@@ -338,9 +353,9 @@ export function createKvmController(opts?: {
     if (provider === "hardware-usb" || provider === "none") {
       return { ok: true, running: false, windowsSynced: false, windowsVia: "none" as const };
     }
-    if (!useCustomExecOrExists && platform.platform !== "darwin") {
+    if (!useCustomExecOrExists && (platform.platform !== "darwin" || provider === "input-leap")) {
       await writeConfigs(split, provider);
-      const label = split.launchAgentLabel || "deskflow";
+      const label = split.launchAgentLabel || (provider === "input-leap" ? "input-leap" : "deskflow");
       const sRes = await platform.startKvmService(label, provider, split);
       return {
         ok: sRes.ok,
@@ -358,9 +373,10 @@ export function createKvmController(opts?: {
     }
     await writeConfigs(split, provider);
     const label = split.launchAgentLabel || "org.deskflow.server";
+    const effectiveHost = resolvePeerHostFromConfig(split.windowsHost, startOpts?.peerRelay);
 
     if (startOpts?.manual !== true && !startOpts?.forceRestart && !pendingConfigReload) {
-      const tcp = await inspectTcpPort(split.deskflowPort, split.windowsHost);
+      const tcp = await inspectTcpPort(split.deskflowPort, effectiveHost);
       if (tcp.listening && tcp.clientConnected) {
         return {
           ok: true,
@@ -380,14 +396,15 @@ export function createKvmController(opts?: {
       }
     }
 
-    let attempt = await kickstartAndWaitForPort(label, split);
+    let attempt = await kickstartAndWaitForPort(label, split, effectiveHost);
+    invalidateNetstatSnapshotCache(exec);
     if (!attempt.ok) {
       return { ok: false, running: false, error: attempt.error };
     }
     // Auto-retry once if Deskflow crashed on startup (e.g. macOS event queue not ready during PBP display/USB re-attach)
     if (!attempt.tcp.listening) {
       await waitMs(650);
-      const retry = await kickstartAndWaitForPort(label, split);
+      const retry = await kickstartAndWaitForPort(label, split, effectiveHost);
       if (retry.ok) attempt = retry;
     }
     pendingConfigReload = false;
@@ -400,9 +417,11 @@ export function createKvmController(opts?: {
     let windowsClientConnected = tcpAfterKick.clientConnected;
     let windowsVia: "windows-relay" | "ssh" | "none" = "none";
     let relayError: string | undefined;
-    if (running && portListening && (await probeWindows(split))) {
+    const hasRelay = Boolean(startOpts?.peerRelay?.enabled && normalizeAllowedPeerUrl(startOpts.peerRelay.windowsUrl));
+    if (running && portListening && (hasRelay || (await probeWindows(split)))) {
       const winRes = await runWindowsKvmControl(
         "start",
+        split.windowsHost,
         startOpts?.windowsSshAlias || "windows",
         split.windowsToolsDir,
         startOpts?.peerRelay,
@@ -411,9 +430,9 @@ export function createKvmController(opts?: {
       windowsSynced = winRes.ok;
       windowsVia = winRes.via;
       relayError = winRes.relayError;
-      if (winRes.ok && split.windowsHost && !windowsClientConnected) {
+      if (winRes.ok && effectiveHost && !windowsClientConnected) {
         for (let i = 0; i < 12; i++) {
-          if (await isClientConnected(split.deskflowPort, split.windowsHost)) {
+          if (await isClientConnected(split.deskflowPort, effectiveHost)) {
             windowsClientConnected = true;
             break;
           }
@@ -463,8 +482,8 @@ export function createKvmController(opts?: {
     if (provider === "hardware-usb" || provider === "none") {
       return { ok: true, running: false, windowsSynced: false, windowsVia: "none" as const };
     }
-    if (!useCustomExecOrExists && platform.platform !== "darwin") {
-      const label = split.launchAgentLabel || "deskflow";
+    if (!useCustomExecOrExists && (platform.platform !== "darwin" || provider === "input-leap")) {
+      const label = split.launchAgentLabel || (provider === "input-leap" ? "input-leap" : "deskflow");
       const st = await platform.stopKvmService(label, provider);
       return {
         ok: st.ok,
@@ -475,6 +494,7 @@ export function createKvmController(opts?: {
       };
     }
     const label = split.launchAgentLabel || "org.deskflow.server";
+    const hasRelay = Boolean(stopOpts?.peerRelay?.enabled && normalizeAllowedPeerUrl(stopOpts.peerRelay.windowsUrl));
 
     if (stopOpts?.manual !== true) {
       const [localRunning, listening] = await Promise.all([
@@ -486,11 +506,7 @@ export function createKvmController(opts?: {
         let windowsSynced = false;
         let windowsVia: "windows-relay" | "ssh" | "none" = "none";
         let relayError: string | undefined;
-        if (
-          stopOpts?.peerRelay?.enabled &&
-          normalizeAllowedPeerUrl(stopOpts.peerRelay.windowsUrl) &&
-          (await probeWindows(split))
-        ) {
+        if (hasRelay && stopOpts?.peerRelay) {
           const relayRes = await callPeerRelayAction(stopOpts.peerRelay, "/kvm/stop", {
             method: "POST",
             timeoutMs: 2000,
@@ -514,9 +530,10 @@ export function createKvmController(opts?: {
     let windowsSynced = false;
     let windowsVia: "windows-relay" | "ssh" | "none" = "none";
     let relayError: string | undefined;
-    if (await probeWindows(split)) {
+    if (hasRelay || (await probeWindows(split))) {
       const winRes = await runWindowsKvmControl(
         "stop",
+        split.windowsHost,
         stopOpts?.windowsSshAlias || "windows",
         split.windowsToolsDir,
         stopOpts?.peerRelay
@@ -535,6 +552,7 @@ export function createKvmController(opts?: {
     }
 
     const running = (await isRunning(label)) || (await isPortListening(split.deskflowPort));
+    invalidateNetstatSnapshotCache(exec);
     if (!running) pendingConfigReload = false;
     lastChangedAt = new Date().toISOString();
     lastEvent = windowsSynced
@@ -545,7 +563,12 @@ export function createKvmController(opts?: {
 
   const restart = async (
     split: SplitModeConfig,
-    restartOpts?: { manual?: boolean; windowsSshAlias?: string; peerRelay?: PeerRelayConfig }
+    restartOpts?: {
+      manual?: boolean;
+      windowsSshAlias?: string;
+      peerRelay?: PeerRelayConfig;
+      provider?: KvmProvider;
+    }
   ) => start(split, { ...restartOpts, forceRestart: true });
 
   const syncWindowsOnly = async (
@@ -553,10 +576,17 @@ export function createKvmController(opts?: {
     windowsSshAlias = "windows",
     peerRelay?: PeerRelayConfig
   ) => {
-    if (!(await probeWindows(split))) {
+    const hasRelay = Boolean(peerRelay?.enabled && normalizeAllowedPeerUrl(peerRelay.windowsUrl));
+    if (!hasRelay && !(await probeWindows(split))) {
       return { ok: false, synced: false, via: "none" as const, error: "windows_offline" };
     }
-    const res = await runWindowsKvmControl("start", windowsSshAlias, split.windowsToolsDir, peerRelay);
+    const res = await runWindowsKvmControl(
+      "start",
+      split.windowsHost,
+      windowsSshAlias,
+      split.windowsToolsDir,
+      peerRelay
+    );
     if (res.ok) {
       lastChangedAt = new Date().toISOString();
       lastEvent = "Peer online — synced Deskflow client";
@@ -621,16 +651,12 @@ export function createKvmController(opts?: {
 
   const inspectTcpPort = async (
     port: number,
-    clientHost: string
+    clientHost: string,
+    useCache = false
   ): Promise<{ listening: boolean; clientConnected: boolean }> => {
-    const ns = await exec(["netstat", "-an", "-p", "tcp"], 2000);
-    if (ns.code === 0 && ns.stdout) {
-      const parsed = parseNetstatTcp(ns.stdout, port, clientHost);
-      return { listening: parsed.listening, clientConnected: parsed.peerEstablished };
-    }
-    const ssRes = await exec(["ss", "-Htan"], 2000);
-    if (ssRes.code === 0 && ssRes.stdout) {
-      const parsed = parseNetstatTcp(ssRes.stdout, port, clientHost);
+    const snap = await readNetstatSnapshot(exec, "tcp", { useCache });
+    if (snap !== null) {
+      const parsed = parseNetstatTcp(snap, port, clientHost);
       return { listening: parsed.listening, clientConnected: parsed.peerEstablished };
     }
     const res = await exec(["lsof", "-nP", `-iTCP:${port}`], 2000);
@@ -688,11 +714,11 @@ export function createKvmController(opts?: {
       };
     }
     const label = split.launchAgentLabel || "org.deskflow.server";
-    if (!useCustomExecOrExists && platform.platform !== "darwin") {
+    if (!useCustomExecOrExists && (platform.platform !== "darwin" || provider === "input-leap")) {
       const [svc, windowsReachable, tcp] = await Promise.all([
         platform.getKvmServiceStatus(label, provider),
         probeWindows(split),
-        inspectTcpPort(split.deskflowPort, split.windowsHost),
+        inspectTcpPort(split.deskflowPort, split.windowsHost, true),
       ]);
       return {
         deskflowInstalled: svc.installed,
@@ -716,7 +742,7 @@ export function createKvmController(opts?: {
       };
     }
     const [tcp, windowsReachable] = await Promise.all([
-      inspectTcpPort(split.deskflowPort, split.windowsHost),
+      inspectTcpPort(split.deskflowPort, split.windowsHost, true),
       probeWindows(split),
     ]);
     const serverRunning = tcp.listening ? true : await isRunning(label);

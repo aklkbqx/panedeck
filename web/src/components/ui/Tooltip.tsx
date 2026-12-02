@@ -15,6 +15,7 @@ interface HintTooltipProps {
    */
   wrapTrigger?: boolean;
   triggerClassName?: string;
+  ariaLabel?: string;
   children: ReactNode;
 }
 
@@ -28,6 +29,7 @@ export function HintTooltip({
   closeDelay = 100,
   wrapTrigger = false,
   triggerClassName,
+  ariaLabel,
   children,
 }: HintTooltipProps) {
   if (!content) return <>{children}</>;
@@ -35,7 +37,9 @@ export function HintTooltip({
   return (
     <Tooltip delay={delay} closeDelay={closeDelay}>
       {wrapTrigger ? (
-        <Tooltip.Trigger className={triggerClassName}>{children}</Tooltip.Trigger>
+        <Tooltip.Trigger className={triggerClassName} aria-label={ariaLabel}>
+          {children}
+        </Tooltip.Trigger>
       ) : (
         children
       )}

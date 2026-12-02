@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react";
+import { toast } from "sonner";
 import { useI18n } from "../i18n";
-import type { InputEntry, PresetEntry } from "../lib/api";
+import type { HostPowerAction, InputEntry, PresetEntry } from "../lib/api";
+import { postHostPower, postHostWake } from "../lib/api-remote";
 import { useConsoleAuth, useConsoleControls, useConsoleNav, useConsoleTelemetry } from "../state";
 import type { ConsoleActionDeps } from "./console-action-deps";
 import {
@@ -105,7 +107,88 @@ function isEditableOrModalTarget(target: EventTarget | null): boolean {
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || target.isContentEditable) {
     return true;
   }
-  return Boolean(target.closest('[role="dialog"], [aria-modal="true"]'));
+  return Boolean(
+    target.closest('[role="dialog"], [aria-modal="true"], [data-remote-input-capture="true"]')
+  );
+}
+
+function isRemoteCaptureActive(activeView: string): boolean {
+  if (activeView === "remote") return true;
+  if (typeof document !== "undefined") {
+    return Boolean(document.querySelector('[data-remote-input-capture="true"]'));
+  }
+  return false;
+}
+
+async function runWakeHost(
+  d: ConsoleActionDeps,
+  hostId: string,
+  opts?: { wait?: boolean; awaitRemote?: boolean }
+): Promise<void> {
+  if (d.busyActionRef.current) return;
+  d.setBusyAction(`wake:${hostId}`);
+  d.setProgressPhase("waking_peer");
+  const toastId = toast.loading(d.t("appToast.wakeLoading"));
+  let res: Awaited<ReturnType<typeof postHostWake>>;
+  try {
+    res = await postHostWake(hostId, {
+      wait: opts?.wait ?? false,
+      awaitRemote: opts?.awaitRemote ?? false,
+    });
+  } catch {
+    res = { ok: false, error: "network_error" };
+  } finally {
+    d.setBusyAction(null);
+  }
+  if (res.status) {
+    const nextStatus = res.status;
+    d.setState((prev) =>
+      prev ? { ...prev, hostsStatus: { ...prev.hostsStatus, [hostId]: nextStatus } } : prev
+    );
+  }
+  if (res.ok) {
+    toast.success(d.t("appToast.wakeDone"), { id: toastId });
+    d.scheduleQuietRefresh(1500);
+    return;
+  }
+  toast.error(d.t("appToast.wakeFailed", { error: res.error ?? "wol_unavailable" }), {
+    id: toastId,
+  });
+}
+
+async function runHostPower(
+  d: ConsoleActionDeps,
+  hostId: string,
+  hostLabel: string,
+  action: HostPowerAction
+): Promise<void> {
+  if (d.busyActionRef.current) return;
+  d.setBusyAction(`power:${hostId}:${action}`);
+  const actionLabel = d.t(
+    action === "lock"
+      ? "hosts.powerLock"
+      : action === "sleep"
+        ? "hosts.powerSleep"
+        : action === "reboot"
+          ? "hosts.powerReboot"
+          : "hosts.powerShutdown"
+  );
+  let res: Awaited<ReturnType<typeof postHostPower>>;
+  try {
+    res = await postHostPower(hostId, action, {
+      confirm: action === "reboot" || action === "shutdown",
+    });
+  } catch {
+    res = { ok: false, error: "network_error" };
+  } finally {
+    d.setBusyAction(null);
+  }
+  if (res.ok) {
+    toast.success(d.t("hosts.powerDone", { action: actionLabel, host: hostLabel }));
+    d.scheduleQuietRefresh(1000);
+    return;
+  }
+  toast.error(d.t("hosts.powerFailed", { error: res.error ?? "power_failed" }));
 }
 
 function useConsoleShortcuts(
@@ -119,6 +202,7 @@ function useConsoleShortcuts(
       if (d.authState !== "unlocked") return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (d.settingsOpen || d.setupOpen || d.mobileDrawerOpen || d.stepUpOpen) return;
+      if (isRemoteCaptureActive(d.activeView)) return;
       if (isEditableOrModalTarget(e.target)) return;
 
       if (e.key === "1" || e.key === "2" || e.key === "3") {
@@ -185,6 +269,17 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
   );
   const handleResetPicture = useCallback(() => runResetPicture(depsRef.current), []);
 
+  const handleWakeHost = useCallback(
+    (hostId: string, opts?: { wait?: boolean; awaitRemote?: boolean }) =>
+      runWakeHost(depsRef.current, hostId, opts),
+    []
+  );
+  const handleHostPower = useCallback(
+    (hostId: string, hostLabel: string, action: HostPowerAction) =>
+      runHostPower(depsRef.current, hostId, hostLabel, action),
+    []
+  );
+
   useConsoleShortcuts(depsRef, handleActivateMode);
 
   return {
@@ -196,6 +291,8 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     handleStopAllWorkflow,
     handleSwapLayout,
     handleWakeWindows,
+    handleWakeHost,
+    handleHostPower,
     handleSwitchInput,
     handleRouteUsb,
     handleFixMirror,

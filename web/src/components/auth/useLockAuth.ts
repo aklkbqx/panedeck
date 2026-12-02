@@ -12,39 +12,54 @@ import {
 import { classifyWebAuthnError } from "../../lib/webauthn-error";
 
 export type LockSubmitKind = "local" | "pin" | "passkey" | "pair" | "token" | null;
+export type LockMethod = "passkey" | "pin" | "pair" | "token";
 
 interface UseLockAuthOptions {
   passkeysEnrolled: boolean;
-  pinEnabled: boolean;
-  autoUnlockEligible: boolean;
   initialRetryAfterSec: number;
+  onPairHashConsumed?: () => void;
   onUnlocked: (opts?: { promptPasskeyEnroll?: boolean }) => void;
 }
 
 export function useLockAuth({
   passkeysEnrolled,
-  pinEnabled,
-  autoUnlockEligible,
   initialRetryAfterSec,
+  onPairHashConsumed,
   onUnlocked,
 }: UseLockAuthOptions) {
   const { t } = useI18n();
   const [showTokenForm, setShowTokenForm] = useState(false);
-  const [showPairSection, setShowPairSection] = useState(!(pinEnabled || autoUnlockEligible));
   const [pin, setPin] = useState("");
   const [pairCode, setPairCode] = useState("");
   const [token, setToken] = useState("");
   const [submittingKind, setSubmittingKind] = useState<LockSubmitKind>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(
-    initialRetryAfterSec > 0 ? `Too many attempts. Retry in ${initialRetryAfterSec}s.` : null
-  );
+  const [retryCountdown, setRetryCountdown] = useState(Math.max(0, initialRetryAfterSec));
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const submitting = submittingKind !== null;
   const currentHost = typeof window !== "undefined" ? window.location.hostname : "";
 
   useEffect(() => {
-    if (!pinEnabled && !autoUnlockEligible) setShowPairSection(true);
-  }, [pinEnabled, autoUnlockEligible]);
+    if (initialRetryAfterSec > 0) {
+      setRetryCountdown(initialRetryAfterSec);
+    }
+  }, [initialRetryAfterSec]);
+
+  useEffect(() => {
+    if (retryCountdown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setRetryCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [retryCountdown]);
+
+  const displayedError =
+    retryCountdown > 0 ? t("stepUp.tooManyAttempts", { sec: retryCountdown }) : errorMsg;
+
+  const clearError = useCallback(() => {
+    setErrorMsg(null);
+    setRetryCountdown(0);
+  }, []);
 
   const exchangePairCode = useCallback(
     async (rawCode: string) => {
@@ -59,11 +74,11 @@ export function useLockAuth({
         onUnlocked({ promptPasskeyEnroll: res.promptPasskeyEnroll });
         return;
       }
-      setErrorMsg(
-        res.error === "rate_limited"
-          ? `Rate limited. Retry in ${res.retryAfterSec ?? 60}s.`
-          : t("lock.invalidPairCode")
-      );
+      if (res.error === "rate_limited") {
+        setRetryCountdown(res.retryAfterSec ?? 60);
+      } else {
+        setErrorMsg(t("lock.invalidPairCode"));
+      }
     },
     [onUnlocked, t]
   );
@@ -75,14 +90,15 @@ export function useLockAuth({
       if (!m?.[1]) return;
       const extracted = decodeURIComponent(m[1]);
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
-      setShowPairSection(true);
+      setShowTokenForm(false);
+      onPairHashConsumed?.();
       setPairCode(extracted);
       void exchangePairCode(extracted);
     };
     consumeHash();
     window.addEventListener("hashchange", consumeHash);
     return () => window.removeEventListener("hashchange", consumeHash);
-  }, [exchangePairCode]);
+  }, [exchangePairCode, onPairHashConsumed]);
 
   const handleLocalUnlock = async () => {
     if (submitting) return;
@@ -100,7 +116,7 @@ export function useLockAuth({
   const handlePinSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const clean = pin.trim();
-    if (clean.length < 6 || submitting) return;
+    if (clean.length < 6 || submitting || retryCountdown > 0) return;
     setSubmittingKind("pin");
     setErrorMsg(null);
     const res = await postAuthLoginPin(clean);
@@ -111,7 +127,7 @@ export function useLockAuth({
       return;
     }
     if (res.error === "rate_limited") {
-      setErrorMsg(t("lock.tooManyPin", { sec: res.retryAfterSec ?? 60 }));
+      setRetryCountdown(res.retryAfterSec ?? 60);
     } else if (res.error === "pin_not_configured") {
       setErrorMsg(t("lock.pinNotConfigured"));
     } else {
@@ -128,7 +144,6 @@ export function useLockAuth({
       if (!optRes.ok || !optRes.challengeId || !optRes.options) {
         if (optRes.error === "no_passkey_for_origin") {
           setErrorMsg(t("lock.passkeyDifferentOrigin", { host: optRes.rpId ?? currentHost }));
-          setShowPairSection(true);
         } else {
           setErrorMsg(t("lock.noPasskeyYet"));
         }
@@ -148,7 +163,6 @@ export function useLockAuth({
       const kind = classifyWebAuthnError(err);
       if (kind === "cancelled_or_no_match") {
         setErrorMsg(t("lock.passkeyNoMatchOrCancelled"));
-        setShowPairSection(true);
       } else if (kind === "domain_error") {
         setErrorMsg(t("lock.passkeyUnavailableOrigin"));
       } else {
@@ -160,7 +174,7 @@ export function useLockAuth({
   const handleTokenSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = token.trim();
-    if (!trimmed || submitting) return;
+    if (!trimmed || submitting || retryCountdown > 0) return;
     setSubmittingKind("token");
     setErrorMsg(null);
     const res = await postAuthLoginToken(trimmed);
@@ -173,7 +187,7 @@ export function useLockAuth({
     if (res.error === "token_login_disabled_use_passkey") {
       setErrorMsg(t("lock.passkeyOnlyPolicy"));
     } else if (res.error === "rate_limited") {
-      setErrorMsg(`Rate limited. Retry in ${res.retryAfterSec ?? 60}s.`);
+      setRetryCountdown(res.retryAfterSec ?? 60);
     } else {
       setErrorMsg(t("lock.invalidToken"));
     }
@@ -182,8 +196,6 @@ export function useLockAuth({
   return {
     showTokenForm,
     setShowTokenForm,
-    showPairSection,
-    setShowPairSection,
     pin,
     setPin,
     pairCode,
@@ -192,8 +204,10 @@ export function useLockAuth({
     setToken,
     submittingKind,
     submitting,
-    errorMsg,
+    retryCountdown,
+    errorMsg: displayedError,
     setErrorMsg,
+    clearError,
     exchangePairCode,
     handleLocalUnlock,
     handlePinSubmit,

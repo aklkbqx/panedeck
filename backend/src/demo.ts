@@ -1,8 +1,10 @@
 import type { AppDeps } from "./app";
 import type { AudioController, AudioStatus } from "./audio";
-import { DANGEROUS_VCP_CODES, parseIntStrict, toHexByte } from "./config";
-import type { ConnectedDisplay, DdcRunner, DisplaySummary, VcpValueEntry } from "./ddc";
+import { DANGEROUS_VCP_CODES, parseIntStrict, toHexByte, type MonitorConfig } from "./config";
+import type { ConnectedDisplay, DdcRunner, DisplaySummary, DiscoveredPeer, VcpValueEntry } from "./ddc";
+import { createHostPowerManager, type HostPowerManager } from "./hosts/power-manager";
 import type { KvmController, KvmStatus, PbpWatcherState } from "./kvm";
+import type { SystemLogger } from "./logger";
 
 /**
  * Self-contained 2-monitor + Built-in Laptop interactive simulation workspace
@@ -177,6 +179,12 @@ export function createDemoDeps(): Omit<AppDeps, "configPath" | "authDisabled" | 
       if (cmd === "wake") {
         return { ok: true };
       }
+      if (cmd === "wol") {
+        return { ok: true, via: "demo-sim-wol", mac: args[1] ?? "", broadcast: args[2] ?? "255.255.255.255" };
+      }
+      if (cmd === "input") {
+        return { ok: true, via: "demo-sim-input", action: args[1] ?? "" };
+      }
       return { ok: true };
     },
   };
@@ -335,9 +343,69 @@ export function createDemoDeps(): Omit<AppDeps, "configPath" | "authDisabled" | 
         port: 3850,
         url: "http://192.168.50.30:3850",
         os: "windows",
+        mac: "02:42:AC:11:00:30",
+        broadcastIp: "192.168.50.255",
       },
     ],
     holdDisplayWake: () => () => {},
     sleepMs: async () => {},
   };
+}
+
+/**
+ * Safe in-memory HostPowerManager for `--demo` mode: never opens UDP sockets,
+ * probes real LAN IPs, or spawns `/usr/sbin/arp`.
+ */
+export function createDemoPowerManager(opts: {
+  getConfig: () => MonitorConfig;
+  emitEvent: (eventType: string, payload: Record<string, unknown>) => void;
+  logger: SystemLogger;
+  ddc: DdcRunner;
+  discoverPeers: (timeoutMs?: number) => Promise<DiscoveredPeer[]>;
+}): HostPowerManager {
+  let peerAwake = false;
+  const demoFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const pathname = new URL(rawUrl).pathname;
+    if (pathname === "/wol") {
+      peerAwake = true;
+      return Response.json({ ok: true, via: "demo-sim" });
+    }
+    if (pathname === "/power") {
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as { action?: string }) : {};
+      if (body.action === "sleep" || body.action === "shutdown" || body.action === "reboot") peerAwake = false;
+      return Response.json({ ok: true, action: body.action ?? "lock" });
+    }
+    if (pathname === "/remote/health" || pathname === "/health") {
+      if (!peerAwake) return Response.json({ ok: false, error: "host_sleeping" }, { status: 503 });
+      return Response.json({
+        ok: true,
+        capabilities: ["vcp", "wol", "power", "input"],
+        powerCapabilities: ["wol", "lock", "sleep", "reboot", "shutdown"],
+        remoteReady: true,
+        lockScreenActive: false,
+        activeDisplay: { width: 2560, height: 1440, aspectRatio: "16:9" },
+      });
+    }
+    return Response.json({ ok: false, error: "not_found" }, { status: 404 });
+  }) as typeof fetch;
+
+  return createHostPowerManager({
+    getConfig: opts.getConfig,
+    emitEvent: opts.emitEvent,
+    logger: opts.logger,
+    ddc: opts.ddc,
+    fetchImpl: demoFetch,
+    sleepMs: async (ms) => {
+      await Bun.sleep(Math.min(ms, 40));
+    },
+    probeTcp: async (host) => (host === "127.0.0.1" || peerAwake ? "open" : "timeout"),
+    sendUdpWol: async (_mac, targets) => {
+      peerAwake = true;
+      return { ok: true, targets };
+    },
+    execArp: async () => ({ code: 0, stdout: "? (192.168.50.30) at 02:42:ac:11:00:30 on en0", stderr: "" }),
+    discoverPeers: opts.discoverPeers,
+    runtimeMode: "local",
+  });
 }

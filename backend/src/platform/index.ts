@@ -25,6 +25,7 @@ export {
   createLinuxPlatformAdapter,
   parsePactlSinks,
   parseWpctlSinks,
+  parseWpctlSources,
   readLinuxSysfsUsb,
 } from "./linux";
 
