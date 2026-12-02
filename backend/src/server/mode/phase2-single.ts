@@ -89,7 +89,18 @@ async function syncMacPhase2(
     }
   }
   if (!isStale() && !(await ctx.checkUsb()).hubAttachedToMac) {
-    await dispatcher.waitUntil(250, 350, 18, async () => (await ctx.checkUsb()).hubAttachedToMac);
+    // If the monitor auto-reverted back to Windows while Primary was waking (e.g. Philips 499P9H auto-source),
+    // re-assert Mac input once via Peer Relay now that Primary display wake has been asserted.
+    if (ctx.isPeerRelayConfigured(config) && config.modes.mac.inputVcp !== config.modes.windows.inputVcp) {
+      const check60 = await ctx.readBestVcp(config, "0x60", { preferPeer: true, timeoutMs: 900 });
+      if (!isStale() && check60.ok && check60.via === "windows-relay" && check60.current === config.modes.windows.inputVcp) {
+        await dispatcher.runStep("0x60", config.modes.mac.inputVcp, true);
+        if (!isStale()) await ctx.ddc.run(["wake"]);
+      }
+    }
+    if (!isStale() && !(await ctx.checkUsb()).hubAttachedToMac) {
+      await dispatcher.waitUntil(250, 350, 10, async () => (await ctx.checkUsb()).hubAttachedToMac);
+    }
   }
   if (!isStale()) await restoreMacAudioOutput(ctx, config, dispatcher, isStale, 8, 350);
   if (!isStale() && (await ctx.checkDisplay()).ghostExtendedRisk) await ctx.ddc.run(["mirror"]);

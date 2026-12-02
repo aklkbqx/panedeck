@@ -421,10 +421,16 @@ mod tests {
         );
         app.remote_sessions.push(RemoteSessionItem { id: "rs-1".into(), ..Default::default() });
 
-        // Fast 1-key actions stay immediate (no confirm modal)
-        assert_eq!(app.handle_key(key(KeyCode::Char('1'))), Some(TuiAction::SwitchMode("mac")));
-        assert_eq!(app.handle_key(key(KeyCode::Char('u'))), Some(TuiAction::ToggleUsb));
-        assert_eq!(app.handle_key(key(KeyCode::Char('a'))), Some(TuiAction::ToggleAudio)); // start audio = 1-key
+        // Mode switch, USB toggle, and Audio start all require confirmation before executing
+        assert_eq!(app.handle_key(key(KeyCode::Char('1'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::SwitchMode("mac")));
+        assert_eq!(app.handle_key(key(KeyCode::Char('y'))), Some(TuiAction::SwitchMode("mac")));
+        assert_eq!(app.handle_key(key(KeyCode::Char('u'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::ToggleUsb));
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(TuiAction::ToggleUsb));
+        assert_eq!(app.handle_key(key(KeyCode::Char('a'))), None);
+        assert_eq!(app.confirm, Some(ConfirmAction::StartAudio));
+        assert_eq!(app.handle_key(key(KeyCode::Char('y'))), Some(TuiAction::ToggleAudio));
         assert_eq!(app.confirm, None);
 
         // MirrorRepair: `m` prompts -> `Esc` cancels -> `m` prompts -> `y` confirms

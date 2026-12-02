@@ -40,6 +40,13 @@ export function PinSection({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    const confirmed = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.savePinTitle"),
+      description: t("confirm.savePinDesc"),
+      confirmLabel: t("confirm.savePinBtn"),
+    });
+    if (!confirmed) return;
     const ok = await onSavePin(newPin, confirmPin);
     if (ok) {
       setNewPin("");

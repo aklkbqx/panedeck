@@ -158,26 +158,38 @@ pub enum ConfirmTone {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAction {
+    SwitchMode(&'static str),
+    CycleInput,
+    ToggleUsb,
+    StartKvm,
+    StopKvm,
+    StartAudio,
+    StopAudio,
+    WakeSelectedHost,
     LockHost(String),
     SleepHost(String),
     KillSession(String),
     KillAllSessions,
     MirrorRepair,
     SwapPbp,
-    StopKvm,
-    StopAudio,
 }
 
 impl ConfirmAction {
     pub fn tone(&self) -> ConfirmTone {
         match self {
             Self::SleepHost(_) | Self::KillAllSessions => ConfirmTone::Danger,
-            Self::LockHost(_)
+            Self::SwitchMode(_)
+            | Self::CycleInput
+            | Self::ToggleUsb
+            | Self::StartKvm
+            | Self::StopKvm
+            | Self::StartAudio
+            | Self::StopAudio
+            | Self::WakeSelectedHost
+            | Self::LockHost(_)
             | Self::KillSession(_)
             | Self::MirrorRepair
-            | Self::SwapPbp
-            | Self::StopKvm
-            | Self::StopAudio => ConfirmTone::Warning,
+            | Self::SwapPbp => ConfirmTone::Warning,
         }
     }
 
@@ -190,27 +202,42 @@ impl ConfirmAction {
 
     pub fn summary(&self) -> String {
         match self {
+            Self::SwitchMode("mac") => "Switch display to Mac mini?".to_string(),
+            Self::SwitchMode("split") => "Switch display to Split PBP?".to_string(),
+            Self::SwitchMode("windows") => "Switch display to Windows PC?".to_string(),
+            Self::SwitchMode(m) => format!("Switch display to mode '{m}'?"),
+            Self::CycleInput => "Switch monitor to next video input?".to_string(),
+            Self::ToggleUsb => "Route monitor USB hub to other host?".to_string(),
+            Self::StartKvm => "Start KVM keyboard/mouse bridge?".to_string(),
+            Self::StopKvm => "Stop active KVM keyboard/mouse bridge?".to_string(),
+            Self::StartAudio => "Start 48 kHz LAN audio bridge?".to_string(),
+            Self::StopAudio => "Stop active 48 kHz LAN audio bridge?".to_string(),
+            Self::WakeSelectedHost => "Send Wake-on-LAN to selected host?".to_string(),
             Self::LockHost(id) => format!("Lock host '{id}'?"),
             Self::SleepHost(id) => format!("Put host '{id}' to sleep?"),
             Self::KillSession(id) => format!("Disconnect remote session '{id}'?"),
             Self::KillAllSessions => "Terminate ALL active remote sessions?".to_string(),
             Self::MirrorRepair => "Repair display mirroring topology?".to_string(),
             Self::SwapPbp => "Swap Split PBP left/right sides?".to_string(),
-            Self::StopKvm => "Stop active KVM keyboard/mouse bridge?".to_string(),
-            Self::StopAudio => "Stop active 48 kHz LAN audio bridge?".to_string(),
         }
     }
 
     pub fn detail(&self) -> &'static str {
         match self {
+            Self::SwitchMode(_) => "Switches physical monitor input, Split PBP, USB hub, and bridges.",
+            Self::CycleInput => "Sends DDC/CI input change (0x60) to the physical monitor.",
+            Self::ToggleUsb => "Moves monitor USB keyboard, mouse, and audio devices across hosts.",
+            Self::StartKvm => "Starts Deskflow/Input-Leap shared keyboard and mouse routing.",
+            Self::StopKvm => "Disconnects shared mouse & keyboard routing across screens.",
+            Self::StartAudio => "Starts 48 kHz LAN audio bridge and switches system audio output.",
+            Self::StopAudio => "Halts low-latency 48 kHz LAN audio streaming between hosts.",
+            Self::WakeSelectedHost => "Broadcasts Wake-on-LAN magic packets to power on the host.",
             Self::LockHost(_) => "Locks the remote OS session immediately until unlocked locally.",
             Self::SleepHost(_) => "Suspends the host and drops active remote, KVM, and audio links.",
             Self::KillSession(_) => "Ends the selected remote desktop stream immediately.",
             Self::KillAllSessions => "Force-disconnects every active remote viewer on this daemon.",
             Self::MirrorRepair => "Re-applies display mirror arrangement; monitors may briefly blank.",
             Self::SwapPbp => "Swaps physical PBP inputs and flips KVM screen-edge alignment.",
-            Self::StopKvm => "Disconnects shared mouse & keyboard routing across screens.",
-            Self::StopAudio => "Halts low-latency 48 kHz LAN audio streaming between hosts.",
         }
     }
 }

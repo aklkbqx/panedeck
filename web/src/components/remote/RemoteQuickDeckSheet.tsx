@@ -177,16 +177,8 @@ export function RemoteQuickDeckSheet({ open, onOpenChange }: RemoteQuickDeckShee
     void remote.disconnect({ lockHost: true });
   };
 
-  const handleRunStandbyPreset = async (preset: PresetEntry) => {
-    const ok = await requestConfirm({
-      tone: "warning",
-      title: t("confirm.standbyPresetTitle"),
-      description: t("confirm.standbyPresetDesc"),
-      targetLabel: preset.name,
-      detail: "VCP 0xD6 · DPMS Standby",
-      confirmLabel: t("confirm.standbyPresetBtn"),
-    });
-    if (ok) void actions.handleRunPreset(preset);
+  const handleRunStandbyPreset = (preset: PresetEntry) => {
+    void actions.handleRunPreset(preset);
   };
 
   return (

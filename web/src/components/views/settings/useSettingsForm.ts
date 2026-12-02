@@ -18,6 +18,7 @@ import {
   type UsbDeviceInfo,
 } from "../../../lib/api";
 import { postDetectHostMac } from "../../../lib/api-remote";
+import { useConfirm } from "../../../state";
 import type { SelectOption } from "../../ui/SelectField";
 import {
   buildSettingsPutPayload,
@@ -65,6 +66,7 @@ export function useSettingsForm({
   onAfterSave,
 }: UseSettingsFormOptions) {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
   const [macInput, setMacInput] = useState("15");
   const [macBounce, setMacBounce] = useState("16");
   const [macUsbVcp, setMacUsbVcp] = useState("");
@@ -364,6 +366,13 @@ export function useSettingsForm({
         return;
       }
     }
+    const confirmed = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.saveSettingsTitle"),
+      description: t("confirm.saveSettingsDesc"),
+      confirmLabel: t("confirm.saveSettingsBtn"),
+    });
+    if (!confirmed) return;
     setSaving(true);
     const payload = buildSettingsPutPayload(config, {
       macLabel, macInput, macBounce, macUsbVcp, macUsbVal, macBright, macSmart, macColor,

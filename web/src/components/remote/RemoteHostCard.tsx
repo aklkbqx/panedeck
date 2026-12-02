@@ -1,6 +1,7 @@
 import { Laptop, Monitor, MonitorPlay, Touchpad, Zap } from "lucide-react";
 import { useI18n, type MessageKey } from "../../i18n";
 import type { HostNode, HostRuntimeStatus, RemoteProvider } from "../../lib/api";
+import { useConfirm } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
 
@@ -68,6 +69,7 @@ export function RemoteHostCard({
   onWakeOnly,
 }: RemoteHostCardProps) {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
   const powerState = runtime?.powerState ?? (isWaking ? "waking" : "unknown");
   const isOnline = powerState === "online";
   const hasWol = Boolean(host.wolMac);
@@ -138,7 +140,17 @@ export function RemoteHostCard({
             variant="signal"
             size="md"
             loading={isWaking || isConnecting}
-            onClick={onWakeAndRemote}
+            onClick={() =>
+              void requestConfirm({
+                tone: "primary",
+                title: t("confirm.wakeHostTitle", { host: host.label || host.id }),
+                description: t("confirm.remoteConnectDesc", { host: host.label || host.id }),
+                targetLabel: host.label || host.id,
+                confirmLabel: t("remote.wakeAndRemote"),
+              }).then((ok) => {
+                if (ok) onWakeAndRemote();
+              })
+            }
             className="min-h-[44px] min-w-[150px] flex-1"
           >
             {!isWaking && !isConnecting && <Zap className="h-4 w-4" />}
@@ -149,7 +161,17 @@ export function RemoteHostCard({
             variant="signal"
             size="md"
             loading={isConnecting}
-            onClick={onConnect}
+            onClick={() =>
+              void requestConfirm({
+                tone: "primary",
+                title: t("confirm.remoteConnectTitle", { host: host.label || host.id }),
+                description: t("confirm.remoteConnectDesc", { host: host.label || host.id }),
+                targetLabel: host.label || host.id,
+                confirmLabel: t("confirm.remoteConnectBtn"),
+              }).then((ok) => {
+                if (ok) onConnect();
+              })
+            }
             className="min-h-[44px] min-w-[140px] flex-1"
           >
             {!isConnecting && <MonitorPlay className="h-4 w-4" />}
@@ -161,7 +183,17 @@ export function RemoteHostCard({
           variant="bay"
           size="md"
           disabled={isConnecting}
-          onClick={onConnectTouchpad}
+          onClick={() =>
+            void requestConfirm({
+              tone: "primary",
+              title: t("confirm.remoteConnectTitle", { host: host.label || host.id }),
+              description: t("confirm.remoteConnectDesc", { host: host.label || host.id }),
+              targetLabel: `${host.label || host.id} · ${t("remote.connectTouchpad")}`,
+              confirmLabel: t("confirm.remoteConnectBtn"),
+            }).then((ok) => {
+              if (ok) onConnectTouchpad();
+            })
+          }
           className="min-h-[44px]"
         >
           <Touchpad className="h-4 w-4 text-ink-2" />
@@ -173,7 +205,17 @@ export function RemoteHostCard({
             variant="well"
             size="md"
             disabled={isWaking}
-            onClick={onWakeOnly}
+            onClick={() =>
+              void requestConfirm({
+                tone: "primary",
+                title: t("confirm.wakeHostTitle", { host: host.label || host.id }),
+                description: t("confirm.wakeHostDesc"),
+                targetLabel: host.label || host.id,
+                confirmLabel: t("confirm.wakeHostBtn"),
+              }).then((ok) => {
+                if (ok) onWakeOnly();
+              })
+            }
             aria-label={t("remote.wakeOnly")}
             className="min-h-[44px] min-w-[44px]"
           >

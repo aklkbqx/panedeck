@@ -92,6 +92,18 @@ function RemoteSessionMenu({
   const requestConfirm = useConfirm();
   const [menuOpen, setMenuOpen] = useState(false);
 
+  const handleDisconnectOnly = async () => {
+    setMenuOpen(false);
+    const ok = await requestConfirm({
+      tone: "warning",
+      title: t("confirm.remoteDisconnectTitle"),
+      description: t("confirm.remoteDisconnectDesc"),
+      targetLabel: hostLabel,
+      confirmLabel: t("confirm.remoteDisconnectBtn"),
+    });
+    if (ok) onDisconnect();
+  };
+
   const handleLockAndDisconnect = async () => {
     setMenuOpen(false);
     const ok = await requestConfirm({
@@ -161,10 +173,7 @@ function RemoteSessionMenu({
           <ActionButton
             variant="ghost"
             size="sm"
-            onClick={() => {
-              setMenuOpen(false);
-              onDisconnect();
-            }}
+            onClick={() => void handleDisconnectOnly()}
             className="min-h-[40px] w-full justify-start md:min-h-[34px]"
           >
             <PowerOff className="h-3.5 w-3.5" />

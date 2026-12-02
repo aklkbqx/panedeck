@@ -411,19 +411,24 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
   delete (ddcR.value as Record<string, unknown>).skippedLocal;
   delete (ddcR.value as Record<string, unknown>).quietWindow;
   const selectedDisp = selectTargetDisplay(dispsR.value, requestedSvc);
+  const derived = deriveDisplaySummaryFromConnected(dispsR.value, selectedDisp);
+  const dispLooksOffline =
+    !dispR.value ||
+    dispR.value.name === "Primary Host Offline" ||
+    ((dispR.value.asleep || dispR.value.physicalCount === 0) &&
+      Boolean(derived && !derived.asleep && derived.physicalCount > 0));
   let baseDisplay: DisplaySummary;
   let displayMs = dispR.ms;
-  if (dispR.value) {
+  if (dispR.value && !dispLooksOffline) {
+    baseDisplay = dispR.value;
+  } else if (derived) {
+    baseDisplay = derived;
+  } else if (dispR.value) {
     baseDisplay = dispR.value;
   } else {
-    const derived = deriveDisplaySummaryFromConnected(dispsR.value, selectedDisp);
-    if (derived) {
-      baseDisplay = derived;
-    } else {
-      const fallbackDisp = await timed(() => readCachedDisplay(ctx, cache, bypass));
-      baseDisplay = fallbackDisp.value;
-      displayMs = fallbackDisp.ms;
-    }
+    const fallbackDisp = await timed(() => readCachedDisplay(ctx, cache, bypass));
+    baseDisplay = fallbackDisp.value;
+    displayMs = fallbackDisp.ms;
   }
   let display = applySelectedDisplay(baseDisplay, selectedDisp, requestedSvc, Boolean(ctx.deps.displayInspector));
   ctx.syncDisplaySignature(display);

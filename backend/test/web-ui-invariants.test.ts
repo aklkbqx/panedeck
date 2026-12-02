@@ -321,7 +321,9 @@ describe("Web UI HeroUI v3, CSP & No-Built-in-Widgets Invariants", () => {
     expect(stateIndexSrc).toContain("useConfirm");
 
     const criticalViews = [
+      "hooks/useConsoleActions.ts",
       "components/views/HostsPowerCard.tsx",
+      "components/remote/RemoteHostCard.tsx",
       "components/remote/RemoteFloatingBar.tsx",
       "components/remote/RemoteQuickDeckSheet.tsx",
       "components/security/SessionsSection.tsx",
@@ -333,6 +335,7 @@ describe("Web UI HeroUI v3, CSP & No-Built-in-Widgets Invariants", () => {
       "components/views/BridgesView.tsx",
       "components/views/settings/PeerAndProfileCard.tsx",
       "components/views/settings/HostsRemoteSettingsCard.tsx",
+      "components/views/settings/useSettingsForm.ts",
       "components/ActivityLogsPanel.tsx",
     ];
     for (const rel of criticalViews) {

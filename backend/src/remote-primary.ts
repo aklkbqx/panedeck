@@ -99,7 +99,7 @@ async function callPrimaryAgent<T = Record<string, unknown>>(
 export async function probePrimaryRelayHealth(
   relay: PrimaryRelayConfig,
   fetchImpl: typeof fetch = fetch,
-  timeoutMs = 600
+  timeoutMs = 1500
 ): Promise<PeerHealth> {
   const origin = normalizeAllowedHostRelayUrl(relay.url);
   if (!relay.enabled || !origin) return { configured: false, reachable: false };
@@ -291,6 +291,16 @@ export function createRemotePrimaryDeps(opts: {
         const res = await callPrimaryAgent(relay, "/mirror", { method: "POST", timeoutMs: 2500, fetchImpl });
         return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
       }
+      if (cmd === "gamma-get") {
+        const displayId = parseFlag(args, "--display");
+        const q = displayId ? `?display=${encodeURIComponent(displayId)}` : "";
+        const res = await callPrimaryAgent(relay, `/gamma${q}`, {
+          method: "GET",
+          timeoutMs: 1500,
+          fetchImpl,
+        });
+        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+      }
       if (cmd === "gamma-set" && args[1] !== undefined) {
         const displayId = parseFlag(args, "--display");
         const res = await callPrimaryAgent(relay, "/gamma", {
@@ -327,7 +337,7 @@ export function createRemotePrimaryDeps(opts: {
   };
 
   const displayInspector = async (): Promise<DisplaySummary> => {
-    const res = await callPrimaryAgent<DisplaySummary>(getRelay(), "/display", { timeoutMs: 1200, fetchImpl });
+    const res = await callPrimaryAgent<DisplaySummary>(getRelay(), "/display", { timeoutMs: 3000, fetchImpl });
     return res.ok && res.data ? res.data : offlineDisplaySummary();
   };
 
@@ -337,7 +347,7 @@ export function createRemotePrimaryDeps(opts: {
       getRelay(),
       `/displays?skipDdcProbe=${skip}`,
       {
-        timeoutMs: skip === "0" ? 4000 : 1500,
+        timeoutMs: skip === "0" ? 4000 : 2800,
         fetchImpl,
       }
     );
@@ -347,7 +357,7 @@ export function createRemotePrimaryDeps(opts: {
   const usbInspector = async (): Promise<UsbHubStatus> => {
     const vidPid = opts.getConfig().usbHubBinding.vidPid?.trim();
     const q = vidPid ? `?vidPid=${encodeURIComponent(vidPid)}` : "";
-    const res = await callPrimaryAgent<UsbHubStatus>(getRelay(), `/usb${q}`, { timeoutMs: 1200, fetchImpl });
+    const res = await callPrimaryAgent<UsbHubStatus>(getRelay(), `/usb${q}`, { timeoutMs: 2800, fetchImpl });
     return res.ok && res.data ? res.data : offlineUsbStatus();
   };
 
@@ -356,7 +366,7 @@ export function createRemotePrimaryDeps(opts: {
       const res = await callPrimaryAgent<KvmStatus>(getRelay(), "/kvm/status", {
         method: "POST",
         body: { split, provider },
-        timeoutMs: 1200,
+        timeoutMs: 2800,
         fetchImpl,
       });
       return res.ok && res.data ? res.data : offlineKvmStatus(split, kvmOverride);
@@ -431,7 +441,7 @@ export function createRemotePrimaryDeps(opts: {
       const res = await callPrimaryAgent<AudioStatus>(getRelay(), "/audio/status", {
         method: "POST",
         body: { cfg },
-        timeoutMs: 1200,
+        timeoutMs: 2800,
         fetchImpl,
       });
       return res.ok && res.data ? res.data : offlineAudioStatus(cfg, audioOverride);

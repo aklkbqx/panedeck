@@ -3,6 +3,7 @@ import { createAudioController, type AudioController } from "../audio";
 import { createAuthManager, getDefaultAuthDirs, registerSessionEvictionHook, type AuthManager } from "../auth";
 import { createConfigStore } from "../config";
 import {
+  computePbpDetected,
   createNativeDdcRunner,
   discoverLanPeers,
   inspectConnectedDisplays,
@@ -14,6 +15,7 @@ import {
   type PeerHealth,
   type UsbHubStatus,
 } from "../ddc";
+import { matchMonitorProfile } from "../profiles";
 import { createHostPowerManager, type HostPowerManager } from "../hosts/power-manager";
 import { createKvmController, type KvmController } from "../kvm";
 import {
@@ -181,7 +183,18 @@ export function createAppContext(deps: AppDeps = {}) {
       filePath: deps.logPath !== undefined ? deps.logPath : deps.configPath ? "" : undefined,
     });
   const checkUsb = deps.usbInspector ?? (() => platform.inspectUsbHub(store.read().usbHubBinding));
-  const checkDisplay = deps.displayInspector ?? (() => inspectDisplaySummary(ddc));
+  const rawCheckDisplay = deps.displayInspector ?? (() => inspectDisplaySummary(ddc));
+  const checkDisplay = async (): Promise<DisplaySummary> => {
+    const d = await rawCheckDisplay();
+    if (d.pbpDetected || d.asleep || !d.pixelWidth || !d.pixelHeight) return d;
+    const matched = matchMonitorProfile({
+      displayName: d.name || store.read().monitorName,
+      edidPnp: d.edidPnp,
+      edidProductCode: d.edidProductCode,
+      ddcResponsive: true,
+    });
+    return computePbpDetected(d, matched.profile) ? { ...d, pbpDetected: true } : d;
+  };
   const checkDisplays = resolveDisplaysInspector(deps, ddc, checkDisplay);
   const discoverPeers = deps.peerDiscoverer ?? discoverLanPeers;
   const holdWake =

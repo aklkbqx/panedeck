@@ -3,7 +3,19 @@ import { toast } from "sonner";
 import { useI18n } from "../i18n";
 import type { HostPowerAction, InputEntry, PresetEntry } from "../lib/api";
 import { postHostPower, postHostWake } from "../lib/api-remote";
-import { useConsoleAuth, useConsoleControls, useConsoleNav, useConsoleTelemetry } from "../state";
+import { useConfirm, useConsoleAuth, useConsoleControls, useConsoleNav, useConsoleTelemetry } from "../state";
+import {
+  buildPresetConfirm,
+  buildRouteUsbConfirm,
+  buildSelectAudioConfirm,
+  buildSendVcpConfirm,
+  buildSimpleActionConfirm,
+  buildSwitchInputConfirm,
+  buildSwitchModeConfirm,
+  buildToggleAudioConfirm,
+  buildToggleDeskflowConfirm,
+  buildWakeHostConfirm,
+} from "./console-action-confirms";
 import type { ConsoleActionDeps } from "./console-action-deps";
 import {
   runSelectAudioOutput,
@@ -108,8 +120,13 @@ function isEditableOrModalTarget(target: EventTarget | null): boolean {
     return true;
   }
   return Boolean(
-    target.closest('[role="dialog"], [aria-modal="true"], [data-remote-input-capture="true"]')
+    target.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [data-remote-input-capture="true"]')
   );
+}
+
+function isAnyModalOpen(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector('[role="alertdialog"], [role="dialog"][aria-modal="true"]'));
 }
 
 function isRemoteCaptureActive(activeView: string): boolean {
@@ -202,6 +219,7 @@ function useConsoleShortcuts(
       if (d.authState !== "unlocked") return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (d.settingsOpen || d.setupOpen || d.mobileDrawerOpen || d.stepUpOpen) return;
+      if (isAnyModalOpen()) return;
       if (isRemoteCaptureActive(d.activeView)) return;
       if (isEditableOrModalTarget(e.target)) return;
 
@@ -225,54 +243,88 @@ function useConsoleShortcuts(
  */
 export function useConsoleActions(cs?: ConsoleStateHandle) {
   const deps = useResolvedActionDeps(cs);
+  const requestConfirm = useConfirm();
   const depsRef = useRef<ConsoleActionDeps>(deps);
   useEffect(() => {
     depsRef.current = deps;
   }, [deps]);
 
-  const handleLogout = useCallback(() => runLogout(depsRef.current), []);
+  const guarded = useCallback(
+    async (opts: Parameters<typeof requestConfirm>[0], run: () => Promise<void> | void) => {
+      if (await requestConfirm(opts)) await run();
+    },
+    [requestConfirm]
+  );
+
+  const handleLogout = useCallback(
+    () => guarded(buildSimpleActionConfirm(depsRef.current, "logout"), () => runLogout(depsRef.current)),
+    [guarded]
+  );
   const handleActivateMode = useCallback(
-    (modeId: "mac" | "split" | "windows") => runActivateMode(depsRef.current, modeId),
-    []
+    (modeId: "mac" | "split" | "windows") =>
+      guarded(buildSwitchModeConfirm(depsRef.current, modeId), () => runActivateMode(depsRef.current, modeId)),
+    [guarded]
   );
-  const handleToggleDeskflow = useCallback(() => runToggleDeskflow(depsRef.current), []);
+  const handleToggleDeskflow = useCallback(
+    () => guarded(buildToggleDeskflowConfirm(depsRef.current), () => runToggleDeskflow(depsRef.current)),
+    [guarded]
+  );
   const handleSelectAudioOutput = useCallback(
-    (deviceName: string) => runSelectAudioOutput(depsRef.current, deviceName),
-    []
+    (deviceName: string) =>
+      guarded(buildSelectAudioConfirm(depsRef.current, deviceName), () => runSelectAudioOutput(depsRef.current, deviceName)),
+    [guarded]
   );
-  const handleToggleAudio = useCallback(() => runToggleAudio(depsRef.current), []);
+  const handleToggleAudio = useCallback(
+    () => guarded(buildToggleAudioConfirm(depsRef.current), () => runToggleAudio(depsRef.current)),
+    [guarded]
+  );
   const handleStopAllWorkflow = useCallback(() => runStopAllWorkflow(depsRef.current), []);
-  const handleSwapLayout = useCallback(() => runSwapLayout(depsRef.current), []);
-  const handleWakeWindows = useCallback(() => runWakeWindows(depsRef.current), []);
+  const handleSwapLayout = useCallback(
+    () => guarded(buildSimpleActionConfirm(depsRef.current, "swapLayout"), () => runSwapLayout(depsRef.current)),
+    [guarded]
+  );
+  const handleWakeWindows = useCallback(
+    () => guarded(buildSimpleActionConfirm(depsRef.current, "wakeWindows"), () => runWakeWindows(depsRef.current)),
+    [guarded]
+  );
   const handleSwitchInput = useCallback(
-    (inp: InputEntry) => runSwitchInput(depsRef.current, inp),
-    []
+    (inp: InputEntry) =>
+      guarded(buildSwitchInputConfirm(depsRef.current, inp), () => runSwitchInput(depsRef.current, inp)),
+    [guarded]
   );
   const handleRouteUsb = useCallback(
-    (target: "mac" | "windows") => runRouteUsb(depsRef.current, target),
-    []
+    (target: "mac" | "windows") =>
+      guarded(buildRouteUsbConfirm(depsRef.current, target), () => runRouteUsb(depsRef.current, target)),
+    [guarded]
   );
-  const handleFixMirror = useCallback(() => runFixMirror(depsRef.current), []);
+  const handleFixMirror = useCallback(
+    () => guarded(buildSimpleActionConfirm(depsRef.current, "fixMirror"), () => runFixMirror(depsRef.current)),
+    [guarded]
+  );
   const handleRetrainDisplay = useCallback(() => runRetrainDisplay(depsRef.current), []);
   const handleSliderChange = useCallback(
     (vcp: "0x10" | "0x12" | "0x62", val: number) => scheduleSliderChange(depsRef.current, vcp, val),
     []
   );
-  const handleToggleMute = useCallback(() => runToggleMute(depsRef.current), []);
+  const handleToggleMute = useCallback(
+    () => guarded(buildSimpleActionConfirm(depsRef.current, "toggleMute"), () => runToggleMute(depsRef.current)),
+    [guarded]
+  );
   const handleSendVcp = useCallback(
-    (code: string, value: number, label: string) => runSendVcp(depsRef.current, code, value, label),
-    []
+    (code: string, value: number, label: string) =>
+      guarded(buildSendVcpConfirm(depsRef.current, code, value, label), () => runSendVcp(depsRef.current, code, value, label)),
+    [guarded]
   );
   const handleRunPreset = useCallback(
-    (preset: PresetEntry) => runPreset(depsRef.current, preset),
-    []
+    (preset: PresetEntry) =>
+      guarded(buildPresetConfirm(depsRef.current, preset), () => runPreset(depsRef.current, preset)),
+    [guarded]
   );
   const handleResetPicture = useCallback(() => runResetPicture(depsRef.current), []);
-
   const handleWakeHost = useCallback(
     (hostId: string, opts?: { wait?: boolean; awaitRemote?: boolean }) =>
-      runWakeHost(depsRef.current, hostId, opts),
-    []
+      guarded(buildWakeHostConfirm(depsRef.current, hostId), () => runWakeHost(depsRef.current, hostId, opts)),
+    [guarded]
   );
   const handleHostPower = useCallback(
     (hostId: string, hostLabel: string, action: HostPowerAction) =>

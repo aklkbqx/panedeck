@@ -123,6 +123,7 @@ function HostPowerActionsRow({
   onWakeAndRemote?: (hostId: string) => void;
 }) {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
   const hostWakeBusy = busyAction === `wake:${host.id}`;
   const lockBusy = busyAction === `power:${host.id}:lock`;
   const sleepBusy = busyAction === `power:${host.id}:sleep`;
@@ -137,7 +138,17 @@ function HostPowerActionsRow({
           variant="lock-soft"
           size="sm"
           disabled={isBusy}
-          onClick={() => onConnectRemote(host.id, { touchpadOnly: isTouchpad })}
+          onClick={() =>
+            void requestConfirm({
+              tone: "primary",
+              title: t("confirm.remoteConnectTitle", { host: host.label || host.id }),
+              description: t("confirm.remoteConnectDesc", { host: host.label || host.id }),
+              targetLabel: host.label || host.id,
+              confirmLabel: t("confirm.remoteConnectBtn"),
+            }).then((ok) => {
+              if (ok) onConnectRemote(host.id, { touchpadOnly: isTouchpad });
+            })
+          }
           className={btnClass}
         >
           {isTouchpad ? (
@@ -155,7 +166,17 @@ function HostPowerActionsRow({
           size="sm"
           disabled={isBusy}
           loading={isWaking}
-          onClick={() => onWakeAndRemote(host.id)}
+          onClick={() =>
+            void requestConfirm({
+              tone: "primary",
+              title: t("confirm.wakeHostTitle", { host: host.label || host.id }),
+              description: t("confirm.remoteConnectDesc", { host: host.label || host.id }),
+              targetLabel: host.label || host.id,
+              confirmLabel: t("remote.wakeAndRemote"),
+            }).then((ok) => {
+              if (ok) onWakeAndRemote(host.id);
+            })
+          }
           className={btnClass}
         >
           {!isWaking && <Zap className="h-3.5 w-3.5" />}

@@ -320,7 +320,6 @@ function ResetPictureControl({
 
 export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
   const { t } = useI18n();
-  const requestConfirm = useConfirm();
   const { setActiveView } = useConsoleNav();
   const { state, busyAction, displays, activeDisplayTarget } = useConsoleTelemetry();
   const actions = useConsoleActions();
@@ -359,23 +358,8 @@ export function PicturePanel({ variant = "panel" }: PicturePanelProps = {}) {
     [actions.handleToggleMute]
   );
   const handleRunPreset = useCallback(
-    (preset: PresetEntry) => {
-      if (!isStandbyPreset(preset)) {
-        void actions.handleRunPreset(preset);
-        return;
-      }
-      void requestConfirm({
-        tone: "warning",
-        title: t("confirm.standbyPresetTitle"),
-        description: t("confirm.standbyPresetDesc"),
-        targetLabel: preset.name,
-        detail: "VCP 0xD6 · DPMS Standby",
-        confirmLabel: t("confirm.standbyPresetBtn"),
-      }).then((ok) => {
-        if (ok) void actions.handleRunPreset(preset);
-      });
-    },
-    [actions.handleRunPreset, requestConfirm, t]
+    (preset: PresetEntry) => void actions.handleRunPreset(preset),
+    [actions.handleRunPreset]
   );
   const handleResetPicture = useCallback(
     () => void actions.handleResetPicture(),

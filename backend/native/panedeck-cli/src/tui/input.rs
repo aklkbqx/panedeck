@@ -146,12 +146,18 @@ impl AppState {
             KeyCode::Char('1') => self.guard_mode_action("mac"),
             KeyCode::Char('2') => self.guard_mode_action("split"),
             KeyCode::Char('3') => self.guard_mode_action("windows"),
-            KeyCode::Char('i') => Some(TuiAction::CycleInput),
+            KeyCode::Char('i') => {
+                self.confirm = Some(ConfirmAction::CycleInput);
+                None
+            }
             KeyCode::Char('s') => self.prompt_daemon_confirm(ConfirmAction::SwapPbp, "Swap PBP"),
-            KeyCode::Char('u') => self.guard_daemon_action(TuiAction::ToggleUsb, "USB hub routing"),
+            KeyCode::Char('u') => self.prompt_daemon_confirm(ConfirmAction::ToggleUsb, "USB hub routing"),
             KeyCode::Char('K') => self.handle_kvm_toggle_key(),
             KeyCode::Char('a') => self.handle_audio_toggle_key(),
-            KeyCode::Char('w') => Some(TuiAction::WakeSelectedHost),
+            KeyCode::Char('w') => {
+                self.confirm = Some(ConfirmAction::WakeSelectedHost);
+                None
+            }
             KeyCode::Char('m') => {
                 self.confirm = Some(ConfirmAction::MirrorRepair);
                 None
@@ -163,17 +169,37 @@ impl AppState {
 
     fn resolve_confirmed_action(&mut self, pending: ConfirmAction) -> Option<TuiAction> {
         match pending {
+            ConfirmAction::SwitchMode(mode) => Some(TuiAction::SwitchMode(mode)),
+            ConfirmAction::CycleInput => Some(TuiAction::CycleInput),
+            ConfirmAction::ToggleUsb => Some(TuiAction::ToggleUsb),
+            ConfirmAction::WakeSelectedHost => Some(TuiAction::WakeSelectedHost),
             ConfirmAction::LockHost(host_id) => Some(TuiAction::PowerHost { host_id, action: "lock" }),
             ConfirmAction::SleepHost(host_id) => Some(TuiAction::PowerHost { host_id, action: "sleep" }),
             ConfirmAction::KillSession(session_id) => Some(TuiAction::KillSession { session_id }),
             ConfirmAction::KillAllSessions => Some(TuiAction::KillAllSessions),
             ConfirmAction::MirrorRepair => Some(TuiAction::MirrorRepair),
             ConfirmAction::SwapPbp => Some(TuiAction::SwapPbp),
+            ConfirmAction::StartKvm => {
+                if !self.snapshot.kvm.server_running {
+                    Some(TuiAction::ToggleKvm)
+                } else {
+                    self.set_toast("KVM bridge already running", false);
+                    None
+                }
+            }
             ConfirmAction::StopKvm => {
                 if self.snapshot.kvm.server_running {
                     Some(TuiAction::ToggleKvm)
                 } else {
                     self.set_toast("KVM bridge already stopped", false);
+                    None
+                }
+            }
+            ConfirmAction::StartAudio => {
+                if !self.snapshot.audio.active {
+                    Some(TuiAction::ToggleAudio)
+                } else {
+                    self.set_toast("Audio bridge already running", false);
                     None
                 }
             }
@@ -202,11 +228,12 @@ impl AppState {
             self.set_toast("KVM bridge requires a running PaneDeck daemon", true);
             return None;
         }
-        if self.snapshot.kvm.server_running {
-            self.confirm = Some(ConfirmAction::StopKvm);
-            return None;
-        }
-        Some(TuiAction::ToggleKvm)
+        self.confirm = Some(if self.snapshot.kvm.server_running {
+            ConfirmAction::StopKvm
+        } else {
+            ConfirmAction::StartKvm
+        });
+        None
     }
 
     fn handle_audio_toggle_key(&mut self) -> Option<TuiAction> {
@@ -214,11 +241,12 @@ impl AppState {
             self.set_toast("Audio bridge requires a running PaneDeck daemon", true);
             return None;
         }
-        if self.snapshot.audio.active {
-            self.confirm = Some(ConfirmAction::StopAudio);
-            return None;
-        }
-        Some(TuiAction::ToggleAudio)
+        self.confirm = Some(if self.snapshot.audio.active {
+            ConfirmAction::StopAudio
+        } else {
+            ConfirmAction::StartAudio
+        });
+        None
     }
 
     fn guard_mode_action(&mut self, mode: &'static str) -> Option<TuiAction> {
@@ -226,15 +254,8 @@ impl AppState {
             self.set_toast("Mode switching requires daemon or DDC/CI display", true);
             return None;
         }
-        Some(TuiAction::SwitchMode(mode))
-    }
-
-    fn guard_daemon_action(&mut self, action: TuiAction, label: &str) -> Option<TuiAction> {
-        if !self.is_daemon() {
-            self.set_toast(format!("{label} requires a running PaneDeck daemon"), true);
-            return None;
-        }
-        Some(action)
+        self.confirm = Some(ConfirmAction::SwitchMode(mode));
+        None
     }
 
     fn handle_hosts_key(&mut self, code: KeyCode) -> Option<TuiAction> {
@@ -260,7 +281,8 @@ impl AppState {
                     self.set_toast("Press [Space] to focus Hosts pane before Wake", false);
                     return None;
                 }
-                Some(TuiAction::WakeSelectedHost)
+                self.confirm = Some(ConfirmAction::WakeSelectedHost);
+                None
             }
             KeyCode::Char('d') => Some(TuiAction::DiscoverPeers),
             KeyCode::Char('L') => {

@@ -126,7 +126,16 @@ export function PasskeySection({
             size="lg"
             disabled={busy !== null}
             loading={busy === "pk:add"}
-            onClick={onRegisterPasskey}
+            onClick={() =>
+              void requestConfirm({
+                tone: "primary",
+                title: t("confirm.registerPasskeyTitle"),
+                description: t("confirm.registerPasskeyDesc"),
+                confirmLabel: t("confirm.registerPasskeyBtn"),
+              }).then((ok) => {
+                if (ok) void onRegisterPasskey();
+              })
+            }
             className="w-full"
           >
             <span>{busy === "pk:add" ? t("security.enrolling") : t("security.addPasskey")}</span>
@@ -136,7 +145,16 @@ export function PasskeySection({
             size="lg"
             disabled={busy !== null}
             loading={busy === "pair"}
-            onClick={onIssuePair}
+            onClick={() =>
+              void requestConfirm({
+                tone: "warning",
+                title: t("confirm.issuePairTitle"),
+                description: t("confirm.issuePairDesc"),
+                confirmLabel: t("confirm.issuePairBtn"),
+              }).then((ok) => {
+                if (ok) void onIssuePair();
+              })
+            }
             className="w-full text-ink"
           >
             <span>{busy === "pair" ? t("security.generatingQr") : t("security.pairDevice")}</span>
