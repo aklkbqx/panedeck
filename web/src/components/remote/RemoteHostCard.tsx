@@ -89,7 +89,10 @@ export function RemoteHostCard({
   const requiresGateway = GATEWAY_VIDEO_PROVIDERS.has(provider);
   const gatewayMissing = requiresGateway && gatewayConfigured === false;
   const remoteNotReady = Boolean(runtime && runtime.remoteReady === false);
+  const isTouchpadReady = isOnline && runtime?.touchpadReady === true;
+  const isTouchpadBlocked = isOnline && runtime?.touchpadReady === false;
   const isStreamReady = isOnline && !gatewayMissing && !remoteNotReady;
+  const promoteTouchpad = gatewayMissing && isTouchpadReady;
   const readinessHintKey: MessageKey | null = !isOnline
     ? null
     : gatewayMissing
@@ -129,8 +132,16 @@ export function RemoteHostCard({
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
           {isOnline && runtime && (
-            <StatusChip tone={isStreamReady ? "lock" : "signal"} size="sm">
-              <span>{t(isStreamReady ? "remote.readyChip" : "remote.notReadyChip")}</span>
+            <StatusChip tone={isStreamReady || promoteTouchpad ? "lock" : "signal"} size="sm">
+              <span>
+                {t(
+                  isStreamReady
+                    ? "remote.readyChip"
+                    : promoteTouchpad
+                      ? "remote.touchpadReadyChip"
+                      : "remote.notReadyChip"
+                )}
+              </span>
             </StatusChip>
           )}
           <StatusChip tone={powerChipTone(powerState)} size="sm" className="shrink-0">
@@ -200,6 +211,7 @@ export function RemoteHostCard({
             variant={readinessHintKey ? "bay" : "signal"}
             size="md"
             loading={isConnecting}
+            disabled={gatewayMissing || isConnecting}
             onClick={() =>
               void requestConfirm({
                 tone: "primary",
@@ -219,9 +231,9 @@ export function RemoteHostCard({
         )}
 
         <ActionButton
-          variant="bay"
+          variant={promoteTouchpad ? "signal" : "bay"}
           size="md"
-          disabled={isConnecting}
+          disabled={isConnecting || isTouchpadBlocked}
           onClick={() =>
             void requestConfirm({
               tone: "primary",
@@ -235,7 +247,7 @@ export function RemoteHostCard({
           }
           className="min-h-[44px]"
         >
-          <Touchpad className="h-4 w-4 text-ink-2" />
+          <Touchpad className={`h-4 w-4 ${promoteTouchpad ? "" : "text-ink-2"}`} />
           <span>{t("remote.connectTouchpad")}</span>
         </ActionButton>
 

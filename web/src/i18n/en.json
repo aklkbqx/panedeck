@@ -941,6 +941,7 @@
   "remote.errKillAllFailed": "Failed to terminate remote sessions ({error}).",
   "remote.errDisconnectPowerFailed": "Disconnected, but host power command failed ({error}).",
   "remote.readyChip": "Remote Ready",
+  "remote.touchpadReadyChip": "Touchpad Ready",
   "remote.notReadyChip": "Not Ready",
   "remote.notReadyHint": "Remote streaming service on this host is not reachable yet. Verify Apollo/Sunshine/RDP is running or use Touchpad-Only.",
   "remote.gatewayNotConfiguredHint": "Remote video gateway is not configured on this Hub. Configure a gateway or use Touchpad-Only.",

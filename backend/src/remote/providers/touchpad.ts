@@ -250,6 +250,18 @@ export function createTouchpadOnlyProvider(deps: TouchpadProviderDeps = {}): Rem
   return {
     providers: ["touchpad-only"] as const,
 
+    preflight(host: HostNode, config: MonitorConfig) {
+      const origin = resolveValidatedAgentOrigin(host, config);
+      if (!origin) {
+        return { ok: false as const, status: 400 as const, error: "agent_peer_url_invalid_or_missing" };
+      }
+      const token = resolveAgentTokenForHost(host, origin, config);
+      if (!token) {
+        return { ok: false as const, status: 503 as const, error: "agent_relay_token_missing" };
+      }
+      return { ok: true as const };
+    },
+
     capabilities(): RemoteSessionCapabilities {
       return {
         video: false,

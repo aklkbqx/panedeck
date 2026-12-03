@@ -202,6 +202,7 @@ export async function probeSingleHostStatus(opts: {
         networkReachable: true,
         agentReachable: true,
         remoteReady,
+        touchpadReady: true,
         latencyMs: 0,
       },
       localPowerCaps
@@ -223,6 +224,7 @@ export async function probeSingleHostStatus(opts: {
           ? {
               lockScreenActive: cached.lockScreenActive,
               activeDisplay: cached.detectedDisplay,
+              openRemotePorts: cached.openRemotePorts,
             }
           : {}),
       })
@@ -247,10 +249,18 @@ export async function probeSingleHostStatus(opts: {
       : probeHostPorts(pctx.probeTcp, targetIp, tcpProbePorts, 300),
   ]);
 
+  const mergedOpenPorts = new Set<number>(tcpInfo.openPorts);
+  if (agentInfo.openRemotePorts) {
+    for (const p of agentInfo.openRemotePorts) mergedOpenPorts.add(p);
+  }
   const networkReachable = agentInfo.ok || tcpInfo.stackAlive;
   const remoteReady = networkReachable
-    ? await evaluateHostRemoteReadiness(pctx, cfg, host, targetIp, agentInfo, tcpInfo.openPorts)
+    ? await evaluateHostRemoteReadiness(pctx, cfg, host, targetIp, agentInfo, mergedOpenPorts)
     : false;
+  const touchpadReady = Boolean(
+    agentInfo.ok &&
+      (agentInfo.inputEnabled === true || agentInfo.capabilities?.includes("input"))
+  );
   const isSleeping = !agentInfo.ok && !tcpInfo.anyOpen && pctx.now() < recentSleepUntilMs;
   const powerState =
     agentInfo.ok || tcpInfo.anyOpen
@@ -271,6 +281,8 @@ export async function probeSingleHostStatus(opts: {
       networkReachable,
       agentReachable: agentInfo.ok,
       remoteReady,
+      touchpadReady,
+      ...(agentInfo.openRemotePorts ? { openRemotePorts: agentInfo.openRemotePorts } : {}),
       ...(agentInfo.lockScreenActive !== undefined ? { lockScreenActive: agentInfo.lockScreenActive } : {}),
       ...(agentInfo.activeDisplay ? { detectedDisplay: agentInfo.activeDisplay } : {}),
       ...(agentInfo.ok ? { latencyMs: agentInfo.latencyMs } : {}),

@@ -250,9 +250,14 @@ export interface RemoteProviderSessionHandle {
   close(reason: string): Promise<void>;
 }
 
+export type RemoteProviderPreflightResult =
+  | { ok: true }
+  | { ok: false; status: 400 | 503; error: string };
+
 export interface RemoteProviderAdapter {
   readonly providers: readonly RemoteProvider[];
   capabilities(provider: RemoteProvider, remoteConfig?: HostRemoteConfig): RemoteSessionCapabilities;
+  preflight?(host: HostNode, config: MonitorConfig): RemoteProviderPreflightResult;
   probeHealth(host: HostNode, config: MonitorConfig): Promise<RemoteProviderHealth>;
   openSession(params: RemoteProviderOpenParams): Promise<
     | { ok: true; handle: RemoteProviderSessionHandle }
@@ -362,6 +367,11 @@ export interface RemoteController {
   readonly maxSessions: number;
   readonly idleTimeoutMs: number;
   readonly gatewayConfigured: boolean;
+  preflightSession(
+    host: HostNode,
+    config: MonitorConfig,
+    touchpadOnly?: boolean
+  ): { ok: true; provider: RemoteProvider } | { ok: false; status: 400 | 403 | 503; error: string };
   createSession(input: CreateRemoteSessionInput): Promise<CreateRemoteSessionResult>;
   resumeSession(opts: {
     remoteSessionId: string;

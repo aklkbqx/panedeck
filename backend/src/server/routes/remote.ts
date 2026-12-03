@@ -101,14 +101,24 @@ async function handleCreateRemoteSession(
       set.status = 403;
       return { ok: false as const, error: "bearer_blocked_in_tunnel" };
     }
-    const stepUpErr = requireRemoteStepUp(ctx, authCtx, set, {
-      reason: "remote_session",
-      targetLabel: host?.label ?? body.hostId,
-    });
-    if (stepUpErr) return stepUpErr;
     sid = authCtx.viaBearer ? "bearer" : (authCtx.session?.sid ?? "");
     viaBearer = authCtx.viaBearer;
     deviceLabel = authCtx.session?.deviceLabel ?? deviceLabel;
+
+    if (!host) {
+      set.status = 404;
+      return { ok: false as const, error: "host_not_found" };
+    }
+    const preflight = controller.preflightSession(host, cfg, Boolean(body.touchpadOnly));
+    if (!preflight.ok) {
+      set.status = preflight.status;
+      return { ok: false as const, error: preflight.error };
+    }
+    const stepUpErr = requireRemoteStepUp(ctx, authCtx, set, {
+      reason: "remote_session",
+      targetLabel: host.label ?? body.hostId,
+    });
+    if (stepUpErr) return stepUpErr;
   }
 
   if (!host) {

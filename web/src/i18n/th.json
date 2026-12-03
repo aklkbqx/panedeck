@@ -941,6 +941,7 @@
   "remote.errKillAllFailed": "ไม่สามารถตัดเซสชันรีโมททั้งหมดได้ ({error})",
   "remote.errDisconnectPowerFailed": "ตัดการเชื่อมต่อแล้ว แต่คำสั่งพลังงานโฮสต์ไม่สำเร็จ ({error})",
   "remote.readyChip": "พร้อมรีโมท",
+  "remote.touchpadReadyChip": "ทัชแพดพร้อม",
   "remote.notReadyChip": "ยังไม่พร้อม",
   "remote.notReadyHint": "ยังไม่พบบริการสตรีมหน้าจอบนโฮสต์นี้ กรุณาตรวจสอบ Apollo/Sunshine/RDP หรือใช้โหมดทัชแพดเท่านั้น",
   "remote.gatewayNotConfiguredHint": "ยังไม่ได้ตั้งค่า Remote Video Gateway บน Hub นี้ กรุณาตั้งค่าเกตเวย์หรือใช้โหมดทัชแพดเท่านั้น",

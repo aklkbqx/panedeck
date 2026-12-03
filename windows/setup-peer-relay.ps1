@@ -13,6 +13,8 @@ param(
   [string]$Token = "",
   [switch]$RotateToken,
   [string[]]$AllowedRemoteIps = @(),
+  [switch]$AllowPower,
+  [switch]$AllowInput,
   [switch]$NoStart,
   [switch]$Json
 )
@@ -102,9 +104,12 @@ if ($isAdmin) {
 
 # Hidden VBS launcher prevents flashing PowerShell window and waits synchronously so Task Scheduler RestartCount works
 $vbsPath = Join-Path $InstallDir "start-peer-relay-hidden.vbs"
+$extraRelayFlags = ""
+if ($AllowPower) { $extraRelayFlags += " -AllowPower" }
+if ($AllowInput) { $extraRelayFlags += " -AllowInput" }
 $vbsContent = @"
 Set sh = CreateObject("WScript.Shell")
-rc = sh.Run("powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$relayScript"" -Port $Port -TokenFile ""$tokenFile""", 0, True)
+rc = sh.Run("powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$relayScript"" -Port $Port -TokenFile ""$tokenFile""$extraRelayFlags", 0, True)
 WScript.Quit rc
 "@
 [System.IO.File]::WriteAllText($vbsPath, $vbsContent, (New-Object System.Text.UTF8Encoding($false)))

@@ -196,6 +196,8 @@ export interface HostRuntimeStatus {
   networkReachable: boolean;
   agentReachable: boolean;
   remoteReady: boolean;
+  touchpadReady?: boolean;
+  openRemotePorts?: number[];
   remoteProvider: RemoteProvider;
   lockScreenActive?: boolean | null;
   capabilities: HostPowerCapability[];

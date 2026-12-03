@@ -184,6 +184,24 @@ export function createIpKvmProvider(deps: IpKvmProviderDeps = {}): RemoteProvide
   return {
     providers: ["ipkvm"] as const,
 
+    preflight(host: HostNode, config: MonitorConfig) {
+      const endpoint = resolveEndpoint();
+      if (!endpoint) {
+        return { ok: false as const, status: 503 as const, error: "remote_gateway_not_configured" };
+      }
+      if (endpoint.kind === "unix" && !deps.wsFactory) {
+        return { ok: false as const, status: 503 as const, error: "unix_socket_ws_unsupported" };
+      }
+      const targetHost = resolveValidatedTargetHost(host, config);
+      if (!targetHost) {
+        return { ok: false as const, status: 400 as const, error: "invalid_target_host_ssrf_blocked" };
+      }
+      if (!normalizeCertPin(host.remote?.certFingerprintSha256)) {
+        return { ok: false as const, status: 400 as const, error: "ipkvm_cert_pin_required" };
+      }
+      return { ok: true as const };
+    },
+
     capabilities(): RemoteSessionCapabilities {
       return {
         video: true,

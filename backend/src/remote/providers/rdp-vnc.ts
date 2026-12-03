@@ -184,6 +184,21 @@ export function createRdpVncProvider(deps: RdpVncProviderDeps = {}): RemoteProvi
   return {
     providers: ["guacd-rdp-vnc", "ironrdp-sidecar"] as const,
 
+    preflight(host: HostNode, config: MonitorConfig) {
+      const endpoint = resolveEndpoint();
+      if (!endpoint) {
+        return { ok: false as const, status: 503 as const, error: "rdp_sidecar_not_configured" };
+      }
+      if (endpoint.kind === "unix" && !deps.wsFactory) {
+        return { ok: false as const, status: 503 as const, error: "unix_socket_ws_unsupported" };
+      }
+      const targetHost = resolveValidatedTargetHost(host, config);
+      if (!targetHost) {
+        return { ok: false as const, status: 400 as const, error: "invalid_target_host_ssrf_blocked" };
+      }
+      return { ok: true as const };
+    },
+
     capabilities(provider, remoteConfig): RemoteSessionCapabilities {
       return {
         video: true,

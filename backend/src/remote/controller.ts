@@ -147,12 +147,33 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
     }
   }
 
+  const preflightSession = (
+    host: HostNode,
+    config: MonitorConfig,
+    touchpadOnly?: boolean
+  ): { ok: true; provider: RemoteProvider } | { ok: false; status: 400 | 403 | 503; error: string } => {
+    if (!config.modules.remote) {
+      return { ok: false, status: 403, error: "remote_module_disabled" };
+    }
+    const { provider, remoteConfig } = resolveEffectiveRemote(host, config, touchpadOnly);
+    if (provider === "none" || !remoteConfig.enabled) {
+      return { ok: false, status: 400, error: "remote_disabled_for_host" };
+    }
+    const adapter = providerMap.get(provider);
+    if (adapter?.preflight) {
+      const check = adapter.preflight(host, config);
+      if (!check.ok) return check;
+    }
+    return { ok: true, provider };
+  };
+
   return {
     maxSessions,
     idleTimeoutMs,
     get gatewayConfigured() {
       return resolveLoopbackGatewayEndpoint(deps.gatewayUrl) !== null;
     },
+    preflightSession,
 
     createSession(input: CreateRemoteSessionInput): Promise<CreateRemoteSessionResult> {
       return withCreateLock(async () => {
@@ -165,8 +186,9 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
         if (!sidRl.allowed) {
           return { ok: false, status: 429, error: "rate_limited", retryAfterSec: sidRl.retryAfterSec };
         }
-        if (!input.config.modules.remote) {
-          return { ok: false, status: 403, error: "remote_module_disabled" };
+        const preflight = preflightSession(input.host, input.config, input.touchpadOnly);
+        if (!preflight.ok) {
+          return preflight;
         }
 
         const { provider, remoteConfig } = resolveEffectiveRemote(
@@ -174,9 +196,6 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
           input.config,
           input.touchpadOnly
         );
-        if (provider === "none" || !remoteConfig.enabled) {
-          return { ok: false, status: 400, error: "remote_disabled_for_host" };
-        }
 
         let takenOverSessionId: string | undefined;
         const existing = Array.from(sessions.values()).find(

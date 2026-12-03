@@ -34,6 +34,8 @@ export interface RemoteHealthInfo {
   latencyMs: number;
   capabilities?: string[];
   powerCapabilities?: HostPowerCapability[];
+  inputEnabled?: boolean;
+  openRemotePorts?: number[];
   remoteReady?: boolean;
   lockScreenActive?: boolean | null;
   activeDisplay?: { width: number; height: number; aspectRatio: string };
@@ -230,11 +232,18 @@ export async function probeAgentRemoteHealth(
       : capabilities && !capabilities.includes("power")
         ? ([] as HostPowerCapability[])
         : undefined;
+    const openRemotePorts = Array.isArray(d.openRemotePorts)
+      ? d.openRemotePorts
+          .map((p) => Number(p))
+          .filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535)
+      : undefined;
     return {
       ok: true,
       latencyMs: authRes.durationMs,
       capabilities,
       powerCapabilities,
+      ...(typeof d.inputEnabled === "boolean" ? { inputEnabled: d.inputEnabled } : {}),
+      ...(openRemotePorts ? { openRemotePorts } : {}),
       remoteReady: typeof d.remoteReady === "boolean" ? d.remoteReady : undefined,
       lockScreenActive:
         typeof d.lockScreenActive === "boolean" || d.lockScreenActive === null ? d.lockScreenActive : undefined,

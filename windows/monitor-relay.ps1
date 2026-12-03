@@ -19,6 +19,7 @@ param(
   [string]$TokenFile = "",
   [switch]$AllowInsecureNoToken,
   [switch]$AllowPower,
+  [switch]$AllowInput,
   [string]$DeskflowTaskName = "Deskflow-Client-Interactive",
   [string]$AudioTaskName = "SonoBus-Audio-Sender",
   [string]$AudioReceiverTaskName = "SonoBus-Audio-Receiver"
@@ -48,9 +49,14 @@ if (-not $resolvedToken -and -not $AllowInsecureNoToken) {
 Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 public static class PaneDeckWinNative {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
@@ -253,6 +259,434 @@ public static class PaneDeckWinNative {
         var vol = (IAudioEndpointVolume)iface;
         Guid ctx = Guid.Empty;
         vol.SetMute(false, ref ctx);
+    }
+}
+
+public static class PaneDeckWinInput {
+    private const uint INPUT_MOUSE = 0;
+    private const uint INPUT_KEYBOARD = 1;
+    private const uint MOUSEEVENTF_MOVE = 0x0001;
+    private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+    private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+    private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+    private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
+    private const uint MOUSEEVENTF_XDOWN = 0x0080;
+    private const uint MOUSEEVENTF_XUP = 0x0100;
+    private const uint MOUSEEVENTF_WHEEL = 0x0800;
+    private const uint MOUSEEVENTF_HWHEEL = 0x1000;
+    private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+    private const uint XBUTTON1 = 0x0001;
+    private const uint XBUTTON2 = 0x0002;
+    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint KEYEVENTF_UNICODE = 0x0004;
+    private const int DEADMAN_MS = 2000;
+    private const int MAX_FRAME_BYTES = 4096;
+    private const int MAX_FRAMES_PER_SEC = 240;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HARDWAREINPUT {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamH;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT {
+        public uint type;
+        public InputUnion u;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    private static readonly object _stateLock = new object();
+    private static readonly HashSet<byte> _heldButtons = new HashSet<byte>();
+    private static readonly HashSet<ushort> _heldHids = new HashSet<ushort>();
+    private static CancellationTokenSource _activeCts = null;
+    private static Timer _deadmanTimer = null;
+    private static readonly UTF8Encoding _strictUtf8 = new UTF8Encoding(false, true);
+
+    private static INPUT MakeMouse(int dx, int dy, uint mouseData, uint flags) {
+        INPUT inp = new INPUT();
+        inp.type = INPUT_MOUSE;
+        inp.u.mi.dx = dx;
+        inp.u.mi.dy = dy;
+        inp.u.mi.mouseData = mouseData;
+        inp.u.mi.dwFlags = flags;
+        inp.u.mi.time = 0;
+        inp.u.mi.dwExtraInfo = IntPtr.Zero;
+        return inp;
+    }
+
+    private static INPUT MakeKey(ushort vk, ushort scan, uint flags) {
+        INPUT inp = new INPUT();
+        inp.type = INPUT_KEYBOARD;
+        inp.u.ki.wVk = vk;
+        inp.u.ki.wScan = scan;
+        inp.u.ki.dwFlags = flags;
+        inp.u.ki.time = 0;
+        inp.u.ki.dwExtraInfo = IntPtr.Zero;
+        return inp;
+    }
+
+    private static void SendInputs(List<INPUT> list) {
+        if (list == null || list.Count == 0) return;
+        INPUT[] arr = list.ToArray();
+        SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    private static ushort HidToWinVk(ushort hid) {
+        if (hid >= 0x04 && hid <= 0x1D) return (ushort)(0x41 + (hid - 0x04));
+        if (hid >= 0x1E && hid <= 0x26) return (ushort)(0x31 + (hid - 0x1E));
+        if (hid >= 0x3A && hid <= 0x45) return (ushort)(0x70 + (hid - 0x3A));
+        switch (hid) {
+            case 0x27: return 0x30;
+            case 0x28: return 0x0D;
+            case 0x29: return 0x1B;
+            case 0x2A: return 0x08;
+            case 0x2B: return 0x09;
+            case 0x2C: return 0x20;
+            case 0x2D: return 0xBD;
+            case 0x2E: return 0xBB;
+            case 0x2F: return 0xDB;
+            case 0x30: return 0xDD;
+            case 0x31: return 0xDC;
+            case 0x32: return 0xE2;
+            case 0x33: return 0xBA;
+            case 0x34: return 0xDE;
+            case 0x35: return 0xC0;
+            case 0x36: return 0xBC;
+            case 0x37: return 0xBE;
+            case 0x38: return 0xBF;
+            case 0x39: return 0x14;
+            case 0x46: return 0x2C;
+            case 0x47: return 0x91;
+            case 0x48: return 0x13;
+            case 0x49: return 0x2D;
+            case 0x4A: return 0x24;
+            case 0x4B: return 0x21;
+            case 0x4C: return 0x2E;
+            case 0x4D: return 0x23;
+            case 0x4E: return 0x22;
+            case 0x4F: return 0x27;
+            case 0x50: return 0x25;
+            case 0x51: return 0x28;
+            case 0x52: return 0x26;
+            case 0xE0: return 0xA2;
+            case 0xE1: return 0xA0;
+            case 0xE2: return 0xA4;
+            case 0xE3: return 0x5B;
+            case 0xE4: return 0xA3;
+            case 0xE5: return 0xA1;
+            case 0xE6: return 0xA5;
+            case 0xE7: return 0x5C;
+            default: return 0;
+        }
+    }
+
+    private static bool IsExtendedHid(ushort hid) {
+        return (hid >= 0x49 && hid <= 0x52) || hid == 0xE3 || hid == 0xE4 || hid == 0xE6 || hid == 0xE7;
+    }
+
+    private static bool TryMakeButtonInput(byte btn, bool down, out INPUT inp) {
+        uint flags = 0;
+        uint data = 0;
+        switch (btn) {
+            case 1: flags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP; break;
+            case 2: flags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP; break;
+            case 3: flags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP; break;
+            case 4: flags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP; data = XBUTTON1; break;
+            case 5: flags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP; data = XBUTTON2; break;
+            default:
+                inp = new INPUT();
+                return false;
+        }
+        inp = MakeMouse(0, 0, data, flags);
+        return true;
+    }
+
+    private static void ClearDeadmanLocked() {
+        if (_deadmanTimer != null) {
+            try { _deadmanTimer.Dispose(); } catch { }
+            _deadmanTimer = null;
+        }
+    }
+
+    private static void ArmDeadmanLocked() {
+        ClearDeadmanLocked();
+        if (_heldButtons.Count == 0 && _heldHids.Count == 0) return;
+        _deadmanTimer = new Timer(delegate(object state) {
+            ReleaseAll();
+        }, null, DEADMAN_MS, Timeout.Infinite);
+    }
+
+    public static void ReleaseAll() {
+        List<INPUT> list = new List<INPUT>();
+        lock (_stateLock) {
+            ClearDeadmanLocked();
+            foreach (byte btn in _heldButtons) {
+                INPUT mi;
+                if (TryMakeButtonInput(btn, false, out mi)) list.Add(mi);
+            }
+            _heldButtons.Clear();
+            foreach (ushort hid in _heldHids) {
+                ushort vk = HidToWinVk(hid);
+                if (vk != 0) {
+                    uint flags = KEYEVENTF_KEYUP | (IsExtendedHid(hid) ? KEYEVENTF_EXTENDEDKEY : 0u);
+                    list.Add(MakeKey(vk, 0, flags));
+                }
+            }
+            _heldHids.Clear();
+        }
+        SendInputs(list);
+    }
+
+    private static short ReadInt16LE(byte[] buf, int off) {
+        return (short)(buf[off] | (buf[off + 1] << 8));
+    }
+
+    private static ushort ReadUInt16LE(byte[] buf, int off) {
+        return (ushort)(buf[off] | (buf[off + 1] << 8));
+    }
+
+    private static int Clamp(int val, int min, int max) {
+        if (val < min) return min;
+        if (val > max) return max;
+        return val;
+    }
+
+    private static void DispatchBinaryFrame(byte[] data, int len) {
+        if (len <= 0 || len > MAX_FRAME_BYTES) return;
+        byte op = data[0];
+        if (op == 0x14 && len == 1) {
+            ReleaseAll();
+            return;
+        }
+        if (op == 0x30) {
+            lock (_stateLock) { ArmDeadmanLocked(); }
+            return;
+        }
+        if (op == 0x01 && len == 9) {
+            int dx = Clamp(ReadInt16LE(data, 3), -4096, 4096);
+            int dy = Clamp(ReadInt16LE(data, 5), -4096, 4096);
+            List<INPUT> list = new List<INPUT>(1);
+            list.Add(MakeMouse(dx, dy, 0, MOUSEEVENTF_MOVE));
+            SendInputs(list);
+            lock (_stateLock) { ArmDeadmanLocked(); }
+            return;
+        }
+        if (op == 0x02 && len == 11) {
+            int x = ReadUInt16LE(data, 3);
+            int y = ReadUInt16LE(data, 5);
+            List<INPUT> list = new List<INPUT>(1);
+            list.Add(MakeMouse(x, y, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK));
+            SendInputs(list);
+            lock (_stateLock) { ArmDeadmanLocked(); }
+            return;
+        }
+        if (op == 0x03 && len == 9) {
+            int dx = Clamp(ReadInt16LE(data, 3), -2048, 2048);
+            int dy = Clamp(ReadInt16LE(data, 5), -2048, 2048);
+            List<INPUT> list = new List<INPUT>(2);
+            if (dy != 0) list.Add(MakeMouse(0, 0, unchecked((uint)dy), MOUSEEVENTF_WHEEL));
+            if (dx != 0) list.Add(MakeMouse(0, 0, unchecked((uint)dx), MOUSEEVENTF_HWHEEL));
+            SendInputs(list);
+            lock (_stateLock) { ArmDeadmanLocked(); }
+            return;
+        }
+        if (op == 0x10 && len == 5) {
+            byte btn = data[1];
+            byte down = data[2];
+            if (btn < 1 || btn > 5 || (down != 0 && down != 1)) return;
+            INPUT mi;
+            if (!TryMakeButtonInput(btn, down == 1, out mi)) return;
+            lock (_stateLock) {
+                if (down == 1) _heldButtons.Add(btn);
+                else _heldButtons.Remove(btn);
+                ArmDeadmanLocked();
+            }
+            List<INPUT> list = new List<INPUT>(1);
+            list.Add(mi);
+            SendInputs(list);
+            return;
+        }
+        if (op == 0x11 && len == 7) {
+            ushort hid = ReadUInt16LE(data, 1);
+            byte down = data[3];
+            if (hid < 0x04 || hid > 0xE7 || (down != 0 && down != 1)) return;
+            ushort vk = HidToWinVk(hid);
+            if (vk == 0) return;
+            uint flags = (IsExtendedHid(hid) ? KEYEVENTF_EXTENDEDKEY : 0u) | (down == 0 ? KEYEVENTF_KEYUP : 0u);
+            lock (_stateLock) {
+                if (down == 1) _heldHids.Add(hid);
+                else _heldHids.Remove(hid);
+                ArmDeadmanLocked();
+            }
+            List<INPUT> list = new List<INPUT>(1);
+            list.Add(MakeKey(vk, 0, flags));
+            SendInputs(list);
+            return;
+        }
+        if (op == 0x12 && len >= 3) {
+            int textLen = ReadUInt16LE(data, 1);
+            if (textLen <= 0 || textLen > 256 || len != 3 + textLen) return;
+            string text;
+            try {
+                text = _strictUtf8.GetString(data, 3, textLen);
+            } catch {
+                return;
+            }
+            for (int i = 0; i < text.Length; i++) {
+                char c = text[i];
+                if (c == 0x7f || (c < 0x20 && c != '\t' && c != '\n' && c != '\r')) return;
+            }
+            List<INPUT> list = new List<INPUT>(text.Length * 2);
+            for (int i = 0; i < text.Length; i++) {
+                ushort code = (ushort)text[i];
+                list.Add(MakeKey(0, code, KEYEVENTF_UNICODE));
+                list.Add(MakeKey(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
+            SendInputs(list);
+            lock (_stateLock) { ArmDeadmanLocked(); }
+            return;
+        }
+        if (op == 0x13 && len >= 2) {
+            int count = data[1];
+            if (count < 1 || count > 6 || len != 2 + count * 2) return;
+            List<ushort> hids = new List<ushort>(count);
+            for (int i = 0; i < count; i++) {
+                ushort hid = ReadUInt16LE(data, 2 + i * 2);
+                if (hid < 0x04 || hid > 0xE7) return;
+                hids.Add(hid);
+            }
+            List<INPUT> list = new List<INPUT>(count * 2);
+            for (int i = 0; i < hids.Count; i++) {
+                ushort vk = HidToWinVk(hids[i]);
+                if (vk != 0) list.Add(MakeKey(vk, 0, IsExtendedHid(hids[i]) ? KEYEVENTF_EXTENDEDKEY : 0u));
+            }
+            for (int i = hids.Count - 1; i >= 0; i--) {
+                ushort vk = HidToWinVk(hids[i]);
+                if (vk != 0) list.Add(MakeKey(vk, 0, KEYEVENTF_KEYUP | (IsExtendedHid(hids[i]) ? KEYEVENTF_EXTENDEDKEY : 0u)));
+            }
+            SendInputs(list);
+            lock (_stateLock) { ArmDeadmanLocked(); }
+        }
+    }
+
+    public static void AcceptAsync(HttpListenerContext ctx) {
+        CancellationTokenSource myCts = new CancellationTokenSource();
+        CancellationTokenSource prior = null;
+        lock (_stateLock) {
+            prior = _activeCts;
+            _activeCts = myCts;
+        }
+        if (prior != null) {
+            try { prior.Cancel(); } catch { }
+        }
+        ReleaseAll();
+        Task.Run(async delegate {
+            await RunSessionAsync(ctx, myCts);
+        });
+    }
+
+    private static async Task RunSessionAsync(HttpListenerContext ctx, CancellationTokenSource myCts) {
+        WebSocket ws = null;
+        try {
+            HttpListenerWebSocketContext wsCtx = await ctx.AcceptWebSocketAsync(null);
+            ws = wsCtx.WebSocket;
+            byte[] chunk = new byte[4096];
+            int windowStart = Environment.TickCount;
+            int windowFrames = 0;
+            while (ws.State == WebSocketState.Open && !myCts.IsCancellationRequested) {
+                using (MemoryStream ms = new MemoryStream()) {
+                    WebSocketReceiveResult res = null;
+                    bool overflow = false;
+                    do {
+                        res = await ws.ReceiveAsync(new ArraySegment<byte>(chunk), myCts.Token);
+                        if (res.MessageType == WebSocketMessageType.Close) {
+                            break;
+                        }
+                        if (ms.Length + res.Count > MAX_FRAME_BYTES) {
+                            overflow = true;
+                        } else if (res.Count > 0) {
+                            ms.Write(chunk, 0, res.Count);
+                        }
+                    } while (!res.EndOfMessage);
+
+                    if (res == null || res.MessageType == WebSocketMessageType.Close) break;
+                    if (overflow) continue;
+
+                    byte[] payload = ms.ToArray();
+                    if (res.MessageType == WebSocketMessageType.Text) {
+                        string txt = Encoding.UTF8.GetString(payload);
+                        if (txt.IndexOf("release_all", StringComparison.OrdinalIgnoreCase) >= 0) {
+                            ReleaseAll();
+                        } else if (txt.IndexOf("ping", StringComparison.OrdinalIgnoreCase) >= 0) {
+                            lock (_stateLock) { ArmDeadmanLocked(); }
+                        }
+                        continue;
+                    }
+
+                    bool isReleaseAll = (payload.Length == 1 && payload[0] == 0x14);
+                    int nowTick = Environment.TickCount;
+                    if (unchecked(nowTick - windowStart) >= 1000) {
+                        windowStart = nowTick;
+                        windowFrames = 0;
+                    }
+                    if (!isReleaseAll && windowFrames >= MAX_FRAMES_PER_SEC) {
+                        continue;
+                    }
+                    windowFrames++;
+                    DispatchBinaryFrame(payload, payload.Length);
+                }
+            }
+        } catch {
+            // Client disconnected or session replaced
+        } finally {
+            ReleaseAll();
+            if (ws != null) {
+                try {
+                    if (ws.State == WebSocketState.Open || ws.State == WebSocketState.CloseReceived) {
+                        ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "closed", CancellationToken.None).Wait(400);
+                    }
+                } catch { }
+                try { ws.Dispose(); } catch { }
+            }
+            lock (_stateLock) {
+                if (_activeCts == myCts) _activeCts = null;
+            }
+            try { myCts.Dispose(); } catch { }
+        }
     }
 }
 "@
@@ -566,6 +1000,25 @@ function Test-LocalTcpPort([int]$TargetPort, [int]$TimeoutMs = 180) {
   }
 }
 
+function Get-OpenRemotePorts {
+  $targets = @(47984, 47989, 3389, 5900)
+  $found = @()
+  try {
+    $portSet = @{}
+    foreach ($ep in [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
+      $portSet[$ep.Port] = $true
+    }
+    foreach ($p in $targets) {
+      if ($portSet.ContainsKey($p)) { $found += $p }
+    }
+  } catch {
+    foreach ($p in $targets) {
+      if (Test-LocalTcpPort $p) { $found += $p }
+    }
+  }
+  return $found
+}
+
 $script:cachedMacInventory = $null
 $script:cachedMacInventoryAt = [DateTime]::MinValue
 
@@ -689,6 +1142,7 @@ while ($listener.IsListening) {
     if ($method -eq "GET" -and $path -eq "/health") {
       $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
       if ($AllowPower) { $caps += "power" }
+      if ($AllowInput) { $caps += "input" }
       Write-Json $resp 200 @{
         ok           = $true
         host         = $env:COMPUTERNAME
@@ -706,7 +1160,11 @@ while ($listener.IsListening) {
         $caps += "power"
         $powerCaps = @("lock", "sleep", "reboot", "shutdown")
       }
-      $streamUp = (Test-LocalTcpPort 47984) -or (Test-LocalTcpPort 47989) -or (Test-LocalTcpPort 3389)
+      if ($AllowInput) {
+        $caps += "input"
+      }
+      $openPorts = @(Get-OpenRemotePorts)
+      $streamUp = ($openPorts.Count -gt 0) -or [bool]$AllowInput
       $logonUi = Get-Process -Name "LogonUI" -ErrorAction SilentlyContinue | Select-Object -First 1
       Write-Json $resp 200 @{
         ok                = $true
@@ -716,9 +1174,24 @@ while ($listener.IsListening) {
         capabilities      = $caps
         macAddresses      = @(Get-LocalMacInventory)
         powerCapabilities = $powerCaps
+        inputEnabled      = [bool]$AllowInput
+        openRemotePorts   = $openPorts
         remoteReady       = [bool]$streamUp
         lockScreenActive  = ($null -ne $logonUi)
       }
+      continue
+    }
+
+    if ($path -eq "/input/stream") {
+      if (-not $AllowInput) {
+        Write-Json $resp 403 @{ ok = $false; error = "input_disabled" }
+        continue
+      }
+      if (-not $req.IsWebSocketRequest) {
+        Write-Json $resp 400 @{ ok = $false; error = "websocket_required" }
+        continue
+      }
+      [PaneDeckWinInput]::AcceptAsync($ctx)
       continue
     }
 

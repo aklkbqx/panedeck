@@ -34,6 +34,9 @@ function RemoteActiveBanners({ hosts }: { hosts: HostNode[] }) {
     remote.status === "error" &&
     Boolean(remote.errorMessage) &&
     !(remote.activeHostId && remote.wakeProgressByHost[remote.activeHostId]?.stage === "failed");
+  const isGatewayUnconfigured =
+    remote.errorMessage === "remote_gateway_not_configured" ||
+    remote.errorMessage === "rdp_sidecar_not_configured";
 
   return (
     <>
@@ -64,7 +67,7 @@ function RemoteActiveBanners({ hosts }: { hosts: HostNode[] }) {
                   <span>{t("remote.actionTakeover")}</span>
                 </ActionButton>
               )}
-              {remote.activeHostId && remote.errorMessage !== "host_session_active" && (
+              {remote.activeHostId && remote.errorMessage !== "host_session_active" && !isGatewayUnconfigured && (
                 <ActionButton
                   variant="signal-soft"
                   size="xs"

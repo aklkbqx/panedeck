@@ -53,6 +53,25 @@ export function createMoonlightWebRtcProvider(
   return {
     providers: ["apollo-webrtc", "sunshine-webrtc"] as const,
 
+    preflight(host: HostNode, config: MonitorConfig) {
+      const endpoint = resolveEndpoint();
+      if (!endpoint) {
+        return { ok: false as const, status: 503 as const, error: "remote_gateway_not_configured" };
+      }
+      if (endpoint.kind === "unix" && !deps.wsFactory) {
+        return { ok: false as const, status: 503 as const, error: "unix_socket_ws_unsupported" };
+      }
+      const targetHost = resolveValidatedTargetHost(host, config);
+      if (!targetHost) {
+        return { ok: false as const, status: 400 as const, error: "invalid_target_host_ssrf_blocked" };
+      }
+      const streamPort = validateRemoteStreamPort(host.remote?.port, DEFAULT_MOONLIGHT_PORT);
+      if (streamPort === null) {
+        return { ok: false as const, status: 400 as const, error: "blocked_or_invalid_stream_port" };
+      }
+      return { ok: true as const };
+    },
+
     capabilities(provider, remoteConfig): RemoteSessionCapabilities {
       return {
         video: true,

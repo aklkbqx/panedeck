@@ -26,6 +26,7 @@ function normalizeHostsStatusFingerprint(raw: unknown): Array<unknown> {
         st.wakeStage ?? null,
         Boolean(st.agentReachable),
         Boolean(st.remoteReady),
+        Boolean(st.touchpadReady),
         st.lockScreenActive ?? null,
       ];
     });

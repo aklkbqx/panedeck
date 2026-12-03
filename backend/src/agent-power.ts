@@ -24,11 +24,13 @@ export async function handleAgentRemoteHealth(opts: {
 }) {
   const osPlatform = opts.platform ?? process.platform;
   const inputSupported = opts.allowInput && osPlatform !== "linux";
+  const remoteProbePorts = [47984, 47989, 3389, 5900] as const;
   const [streamPorts, display] = await Promise.all([
-    Promise.all([47984, 47989, 3389, 5900].map((p) => probeTcpDetailed("127.0.0.1", p, 180))),
+    Promise.all(remoteProbePorts.map((p) => probeTcpDetailed("127.0.0.1", p, 180))),
     inspectDisplaySummary(opts.ddc).catch(() => null),
   ]);
-  const streamDaemonOpen = streamPorts.some((o) => o === "open");
+  const openRemotePorts = remoteProbePorts.filter((_, idx) => streamPorts[idx] === "open");
+  const streamDaemonOpen = openRemotePorts.length > 0;
   return {
     ok: true as const,
     service: "panedeck-node-agent",
@@ -38,6 +40,8 @@ export async function handleAgentRemoteHealth(opts: {
     capabilities: opts.baseCapabilities,
     macAddresses: collectLocalMacAddresses(),
     powerCapabilities: opts.allowPower ? (["lock", "sleep", "reboot", "shutdown"] as const) : [],
+    inputEnabled: inputSupported,
+    openRemotePorts,
     remoteReady: streamDaemonOpen || inputSupported,
     lockScreenActive: null as boolean | null,
     ...(display?.pixelWidth && display?.pixelHeight
