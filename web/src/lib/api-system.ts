@@ -76,7 +76,9 @@ export async function fetchProfiles() {
   return data;
 }
 
-export async function postInspectorSnapshot() {
+export async function postInspectorSnapshot(opts?: { serviceIndex?: number | null }) {
+  const qs =
+    typeof opts?.serviceIndex === "number" ? `?service=${opts.serviceIndex}` : "";
   const { data } = await deckFetch<{
     ok: boolean;
     readOnly?: boolean;
@@ -84,7 +86,7 @@ export async function postInspectorSnapshot() {
     hardBlocklist?: string[];
     values?: Record<string, { current: number; max?: number }>;
     error?: string;
-  }>("/api/inspector/snapshot", { method: "POST" });
+  }>(`/api/inspector/snapshot${qs}`, { method: "POST" });
   return data;
 }
 

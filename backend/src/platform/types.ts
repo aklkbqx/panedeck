@@ -71,6 +71,11 @@ export interface PlatformAdapter {
     label: string,
     provider: KvmProvider
   ): Promise<{ ok: boolean; error?: string }>;
+  resolveRemotePlatform?: () => Promise<{
+    platform: string;
+    kvmBinaries: { deskflow: boolean; inputLeap: boolean };
+  } | null>;
+  close?: () => void;
 }
 
 /** Shared bounded-timeout subprocess runner used by all OS platform adapters. */

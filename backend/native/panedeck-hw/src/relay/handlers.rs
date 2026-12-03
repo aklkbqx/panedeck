@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use crate::rpc_json::{extract_json_scalar, JsonScalar};
 use crate::{
-    build_wol_packet, is_hard_blocked, json_escape, parse_vcp_code, validate_wol_broadcast,
+    build_wol_packet, hex_byte, is_hard_blocked, json_escape, parse_vcp_code,
+    validate_wol_broadcast,
 };
 
 const MAX_BATCH_CODES: usize = 32;
@@ -260,6 +261,28 @@ fn handle_post_vcp<F: FnMut(&[String]) -> String>(body: &str, dispatch: &mut F) 
     (200, dispatch(&cmd))
 }
 
+fn extract_active_display_json<F: FnMut(&[String]) -> String>(
+    policy: RelayPolicy,
+    dispatch: &mut F,
+) -> Option<String> {
+    if policy.wol_only {
+        return None;
+    }
+    let raw = dispatch(&["display".into()]);
+    let w = extract_json_field(&raw, "pixelWidth").and_then(|s| s.parse::<u32>().ok())?;
+    let h = extract_json_field(&raw, "pixelHeight").and_then(|s| s.parse::<u32>().ok())?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let ratio = extract_json_field(&raw, "aspectRatio").unwrap_or_else(|| "16:9".to_string());
+    Some(format!(
+        r#"{{"width":{},"height":{},"aspectRatio":{}}}"#,
+        w,
+        h,
+        json_escape(&ratio)
+    ))
+}
+
 pub(crate) fn dispatch_authorized_route<F: FnMut(&[String]) -> String>(
     method: &str,
     path: &str,
@@ -275,14 +298,18 @@ pub(crate) fn dispatch_authorized_route<F: FnMut(&[String]) -> String>(
             } else {
                 "[]"
             };
+            let active_display_field = extract_active_display_json(policy, dispatch)
+                .map(|v| format!(r#","activeDisplay":{v}"#))
+                .unwrap_or_default();
             (
                 200,
                 format!(
-                    r#"{{"ok":true,"service":"panedeck-peer-relay","version":{},"os":{},"capabilities":{},"powerCapabilities":{},"remoteReady":false,"macAddresses":[]}}"#,
+                    r#"{{"ok":true,"service":"panedeck-peer-relay","version":{},"os":{},"capabilities":{},"powerCapabilities":{},"remoteReady":false,"macAddresses":[]{}}}"#,
                     json_escape(env!("CARGO_PKG_VERSION")),
                     json_escape(std::env::consts::OS),
                     format_capabilities_json(policy),
                     power_caps,
+                    active_display_field,
                 ),
             )
         }
@@ -303,21 +330,43 @@ pub(crate) fn dispatch_authorized_route<F: FnMut(&[String]) -> String>(
             let codes_raw = parse_query_param(query, "codes").unwrap_or("");
             let svc_param = parse_query_param(query, "service");
             let decoded_list = codes_raw.replace("%2C", ",").replace("%2c", ",");
-            let entries: Vec<String> = decoded_list
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && parse_vcp_code(s).is_some())
-                .take(MAX_BATCH_CODES)
-                .map(|code| {
-                    let mut cmd = vec!["get".into(), code.to_string()];
-                    append_service_arg(&mut cmd, svc_param);
-                    format!("{}:{}", json_escape(code), dispatch(&cmd))
-                })
-                .collect();
+            let mut seen = Vec::new();
+            let mut entries = Vec::new();
+            for raw_code in decoded_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let Some(code_u8) = parse_vcp_code(raw_code) else {
+                    continue;
+                };
+                if seen.contains(&code_u8) {
+                    continue;
+                }
+                seen.push(code_u8);
+                if seen.len() > MAX_BATCH_CODES {
+                    break;
+                }
+                let norm_hex = hex_byte(code_u8);
+                let mut cmd = vec!["get".into(), norm_hex.clone()];
+                append_service_arg(&mut cmd, svc_param);
+                let out = dispatch(&cmd);
+                let is_err = matches!(
+                    extract_json_scalar(&out, "ok"),
+                    Some(JsonScalar::Bool(false))
+                ) || extract_json_scalar(&out, "error").is_some();
+                if !is_err {
+                    entries.push(format!("{}:{}", json_escape(&norm_hex), out));
+                }
+            }
             (200, format!(r#"{{"ok":true,"values":{{{}}}}}"#, entries.join(",")))
         }
         ("POST", "/vcp") => handle_post_vcp(body, dispatch),
-        ("GET", "/displays") => (200, dispatch(&["displays".into()])),
+        ("GET", "/displays") => {
+            let skip_probe = parse_query_param(query, "skipDdcProbe") == Some("1");
+            let args: Vec<String> = if skip_probe {
+                vec!["displays".into(), "--no-ddc-probe".into()]
+            } else {
+                vec!["displays".into()]
+            };
+            (200, dispatch(&args))
+        }
         ("GET", "/usb")
         | ("POST", "/kvm/start")
         | ("POST", "/kvm/stop")
@@ -327,5 +376,43 @@ pub(crate) fn dispatch_authorized_route<F: FnMut(&[String]) -> String>(
             r#"{"ok":false,"error":"not_implemented_in_rust_relay"}"#.to_string(),
         ),
         _ => (404, r#"{"ok":false,"error":"not_found"}"#.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_displays_honors_skip_probe_and_batch_normalizes_and_filters() {
+        let mut seen_args: Vec<Vec<String>> = Vec::new();
+        let mut disp = |args: &[String]| -> String {
+            seen_args.push(args.to_vec());
+            if args.first().map(|s| s.as_str()) == Some("get") {
+                match args.get(1).map(|s| s.as_str()) {
+                    Some("0x10") => r#"{"ok":true,"code":16,"current":70,"max":100}"#.to_string(),
+                    Some("0x60") => r#"{"ok":false,"error":"no_response"}"#.to_string(),
+                    _ => r#"{"ok":true,"code":18,"current":50,"max":100}"#.to_string(),
+                }
+            } else if args.first().map(|s| s.as_str()) == Some("display") {
+                r#"{"ok":true,"pixelWidth":5120,"pixelHeight":1440,"aspectRatio":"32:9"}"#.to_string()
+            } else {
+                r#"{"ok":true,"displays":[]}"#.to_string()
+            }
+        };
+
+        let (st, _) = dispatch_authorized_route("GET", "/displays", "skipDdcProbe=1", "", RelayPolicy::default(), &mut disp);
+        assert_eq!(st, 200);
+
+        let (st_b, body_b) = dispatch_authorized_route("GET", "/vcp/batch", "codes=16%2C0x60%2C0x12", "", RelayPolicy::default(), &mut disp);
+        assert_eq!(st_b, 200);
+        assert!(body_b.contains("\"0x10\":"), "{body_b}");
+        assert!(body_b.contains("\"0x12\":"), "{body_b}");
+        assert!(!body_b.contains("\"0x60\":"), "failed VCP read must be omitted: {body_b}");
+
+        let (st_h, body_h) = dispatch_authorized_route("GET", "/remote/health", "", "", RelayPolicy::default(), &mut disp);
+        assert_eq!(st_h, 200);
+        assert!(body_h.contains("\"activeDisplay\":{\"width\":5120,\"height\":1440,\"aspectRatio\":\"32:9\"}"), "{body_h}");
+        assert_eq!(seen_args[0], vec!["displays", "--no-ddc-probe"]);
     }
 }

@@ -82,6 +82,7 @@ impl PaneDeckClient {
         } else {
             candidate_auto_urls(&clean_url)
         };
+        let mut first_auth_err: Option<(String, String)> = None;
         for cand in candidates {
             match probe_daemon_candidate(&cand, token.as_deref()) {
                 ProbeOutcome::Authenticated => {
@@ -98,20 +99,25 @@ impl PaneDeckClient {
                     };
                 }
                 ProbeOutcome::AuthError(err) => {
-                    return Self {
-                        mode: TransportMode::Daemon {
-                            base_url: cand.clone(),
-                        },
-                        configured_url: cand,
-                        explicit_url,
-                        daemon_reachable: true,
-                        auth_error: Some(err),
-                        token,
-                        sim_bus: None,
-                    };
+                    if first_auth_err.is_none() {
+                        first_auth_err = Some((cand, err));
+                    }
                 }
                 ProbeOutcome::Unreachable => {}
             }
+        }
+        if let Some((cand, err)) = first_auth_err {
+            return Self {
+                mode: TransportMode::Daemon {
+                    base_url: cand.clone(),
+                },
+                configured_url: cand,
+                explicit_url,
+                daemon_reachable: true,
+                auth_error: Some(err),
+                token,
+                sim_bus: None,
+            };
         }
         if explicit_url {
             return Self {

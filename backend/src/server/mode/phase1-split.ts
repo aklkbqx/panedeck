@@ -49,10 +49,12 @@ async function ensureSplitUsbAndInput(
   const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
   const preferPeerHint =
     !isSecondary &&
-    ctx.isPeerRelayConfigured(config) &&
+    ctx.isPeerRelayFastAvailable(config) &&
     (ctx.isLocalDdcSilentFast(config) || ctx.isLocalDdcQuiet());
 
   if (!usbBefore.hubAttachedToMac && typeof bounceVcp === "number" && bounceVcp !== targetInput) {
+    ctx.armLocalDdcQuietWindow(5500);
+    if (!preferPeerHint && !wake.isHeld()) wake.acquire(16);
     ctx.emitProgress("mode:split", "usb_bounce", startedAt);
     const bounceStep = await dispatcher.runStep("0x60", bounceVcp, preferPeerHint);
     if (bounceStep.ok && !input.isStale()) {
@@ -63,7 +65,7 @@ async function ensureSplitUsbAndInput(
     const dpStep = await dispatcher.runStep(
       "0x60",
       targetInput,
-      !isSecondary && ctx.isPeerRelayConfigured(config) && bounceStep.via === "windows-relay" && ctx.isLocalDdcSilentFast(config)
+      !isSecondary && ctx.isPeerRelayFastAvailable(config) && bounceStep.via === "windows-relay" && ctx.isLocalDdcSilentFast(config)
     );
     inputOk = dpStep.ok;
     if (dpStep.ok && !input.isStale()) {
@@ -88,11 +90,16 @@ async function ensureSplitUsbAndInput(
         curIn === config.modes.windows.inputVcp ||
         ctx.isLocalDdcSilentFast(config) ||
         ctx.isLocalDdcQuiet()) &&
-      ctx.isPeerRelayConfigured(config);
+      ctx.isPeerRelayFastAvailable(config);
+    ctx.armLocalDdcQuietWindow(5500);
+    if (!preferPeer && !wake.isHeld()) {
+      wake.acquire(16);
+      await ctx.ddc.run(["wake"]);
+      if (!(await dispatcher.waitFor(250))) return { usbBounced, inputOk: false };
+    }
     const dpStep = await dispatcher.runStep("0x60", targetInput, preferPeer);
     inputOk = dpStep.ok;
     if (dpStep.ok && !input.isStale()) {
-      ctx.armLocalDdcQuietWindow(5500);
       if (!wake.isHeld()) wake.acquire(16);
       await dispatcher.waitFor(350);
       await ctx.ddc.run(["wake"]);
@@ -118,7 +125,7 @@ async function enablePbpIfNeeded(
     const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
     const preferPeerPbp =
       !isSecondary &&
-      ctx.isPeerRelayConfigured(config) &&
+      ctx.isPeerRelayFastAvailable(config) &&
       ctx.isLocalDdcSilentFast(config);
     const pbpStep = await dispatcher.runStep(
       config.split.pbpOnVcp,
@@ -145,12 +152,16 @@ const DEFAULT_SPLIT_SUBTITLES = new Set([
 async function syncPhysicalSplitLayout(
   ctx: AppContext,
   config: MonitorConfig,
+  displayAfterPhase1: DisplaySummary,
   serviceIndex?: number
 ): Promise<MonitorConfig["split"]> {
   let activeSplit = config.split;
+  const localHealthy = !displayAfterPhase1.asleep && displayAfterPhase1.physicalCount > 0 && !displayAfterPhase1.edidMissing;
+  const peerFast = ctx.isPeerRelayFastAvailable(config);
   const post60 = await ctx.readBestVcp(config, "0x60", {
     timeoutMs: 900,
     ...(typeof serviceIndex === "number" ? { serviceIndex } : {}),
+    ...(localHealthy && !peerFast ? { forceLocalFirst: true } : {}),
   });
   const leftInput = typeof post60.current === "number" ? post60.current : null;
   const physicalLayout =
@@ -187,7 +198,7 @@ async function prepareSplitPrimaryDisplay(input: SplitPhase1Input): Promise<bool
   if (isStale()) return false;
   if (initDisp.asleep || initDisp.physicalCount === 0 || initDisp.edidMissing) {
     ctx.armLocalDdcQuietWindow(5500);
-    if (!ctx.isPeerRelayConfigured(config)) {
+    if (!ctx.isPeerRelayFastAvailable(config)) {
       wake.acquire(16);
       await ctx.ddc.run(["wake"]);
       if (!(await dispatcher.waitFor(250))) return false;
@@ -232,8 +243,9 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
   if (mirroredFixed && !(await dispatcher.waitFor(400))) return aborted();
   if (isStale()) return aborted();
 
-  const activeSplit = await syncPhysicalSplitLayout(ctx, config, input.serviceIndex);
   const displayAfterPhase1 = await ctx.checkDisplay();
+  if (isStale()) return aborted();
+  const activeSplit = await syncPhysicalSplitLayout(ctx, config, displayAfterPhase1, input.serviceIndex);
   if (isStale()) return aborted();
 
   const splitDisplayOk =

@@ -199,6 +199,8 @@ pub fn request_json(
     if body.is_some() {
         req.push_str("Content-Type: application/json\r\n");
         req.push_str(&format!("Content-Length: {}\r\n", body_str.len()));
+    } else if matches!(method, "POST" | "PUT" | "PATCH") {
+        req.push_str("Content-Length: 0\r\n");
     }
     req.push_str("\r\n");
     if body.is_some() {

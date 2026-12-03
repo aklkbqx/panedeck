@@ -105,7 +105,7 @@ fn render_stage_header(frame: &mut Frame, area: Rect, state: &AppState, cur_mode
                 .refresh_hz
                 .map(|h| format!("{h} Hz"))
                 .unwrap_or_else(|| "-- Hz".to_string());
-            let ctrl = if d.ddc_supported { "DDC/CI" } else { "SW-Gamma" };
+            let ctrl = if ddc_ok { "DDC/CI" } else { "SW-Gamma" };
             (res, format!("{hz} · {ctrl}"))
         }
         None => ("-".to_string(), "No display".to_string()),

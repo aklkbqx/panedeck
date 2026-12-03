@@ -86,6 +86,8 @@ fn build_doctor_rows(doc: &DoctorReport, theme: &TuiTheme) -> Vec<Row<'static>> 
         status_cell(false, false, "AUTH ERR", theme)
     } else if doc.transport_mode == "sim" {
         status_cell(true, false, "SIM", theme)
+    } else if doc.transport_mode == "daemon" {
+        status_cell(false, false, "OFFLINE", theme)
     } else {
         status_cell(false, true, "DIRECT", theme)
     };

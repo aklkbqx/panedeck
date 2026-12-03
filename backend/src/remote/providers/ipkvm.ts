@@ -197,8 +197,8 @@ export function createIpKvmProvider(deps: IpKvmProviderDeps = {}): RemoteProvide
       };
     },
 
-    async probeHealth(host: HostNode, _config: MonitorConfig): Promise<RemoteProviderHealth> {
-      const targetHost = resolveValidatedTargetHost(host);
+    async probeHealth(host: HostNode, config: MonitorConfig): Promise<RemoteProviderHealth> {
+      const targetHost = resolveValidatedTargetHost(host, config);
       if (!targetHost) {
         return { ok: false, provider: "ipkvm", ready: false, error: "invalid_or_missing_host_ip" };
       }
@@ -245,7 +245,7 @@ export function createIpKvmProvider(deps: IpKvmProviderDeps = {}): RemoteProvide
           detail: "Loopback HTTP gateway URL (http://127.0.0.1:<port>) is required for bidirectional IP-KVM signaling",
         };
       }
-      const targetHost = resolveValidatedTargetHost(params.host);
+      const targetHost = resolveValidatedTargetHost(params.host, params.config);
       if (!targetHost) {
         return { ok: false as const, error: "invalid_target_host_ssrf_blocked" };
       }

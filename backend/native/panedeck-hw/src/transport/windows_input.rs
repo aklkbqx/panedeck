@@ -235,34 +235,32 @@ pub(crate) fn handle_input(args: &[String]) -> String {
             let mut list = Vec::new();
             let is_mod_key = (0xE0..=0xE7).contains(&hid);
             if down && !is_mod_key && mods != 0 {
-                if (mods & 0x11) != 0 {
+                if (mods & 0x01) != 0 {
                     list.push(make_key(0xA2, 0, 0));
                 }
-                if (mods & 0x22) != 0 {
+                if (mods & 0x10) != 0 {
+                    list.push(make_key(0xA3, 0, KEYEVENTF_EXTENDEDKEY));
+                }
+                if (mods & 0x02) != 0 {
                     list.push(make_key(0xA0, 0, 0));
                 }
-                if (mods & 0x44) != 0 {
+                if (mods & 0x20) != 0 {
+                    list.push(make_key(0xA1, 0, 0));
+                }
+                if (mods & 0x04) != 0 {
                     list.push(make_key(0xA4, 0, 0));
                 }
-                if (mods & 0x88) != 0 {
+                if (mods & 0x40) != 0 {
+                    list.push(make_key(0xA5, 0, KEYEVENTF_EXTENDEDKEY));
+                }
+                if (mods & 0x08) != 0 {
                     list.push(make_key(0x5B, 0, KEYEVENTF_EXTENDEDKEY));
+                }
+                if (mods & 0x80) != 0 {
+                    list.push(make_key(0x5C, 0, KEYEVENTF_EXTENDEDKEY));
                 }
             }
             list.push(make_key(vk, 0, ext | if down { 0 } else { KEYEVENTF_KEYUP }));
-            if !down && !is_mod_key && mods != 0 {
-                if (mods & 0x88) != 0 {
-                    list.push(make_key(0x5B, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
-                }
-                if (mods & 0x44) != 0 {
-                    list.push(make_key(0xA4, 0, KEYEVENTF_KEYUP));
-                }
-                if (mods & 0x22) != 0 {
-                    list.push(make_key(0xA0, 0, KEYEVENTF_KEYUP));
-                }
-                if (mods & 0x11) != 0 {
-                    list.push(make_key(0xA2, 0, KEYEVENTF_KEYUP));
-                }
-            }
             if !send_win_inputs(&list) {
                 return "{\"ok\":false,\"error\":\"sendinput_blocked\"}".to_string();
             }

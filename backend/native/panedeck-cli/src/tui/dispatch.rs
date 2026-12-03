@@ -184,10 +184,15 @@ pub(super) fn drain_sse_events(sse_sub: Option<&SseSubscription>, state: &mut Ap
 
 pub(super) fn handle_sse_event(event: &str, data: &str, state: &mut AppState) -> bool {
     if event == "log_entry" {
-        if let Ok(entry) = serde_json::from_str::<LogEntry>(data) {
-            state.logs.insert(0, entry);
-            state.logs.truncate(200);
-            state.clamp_selections();
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(data) {
+            let inner = val.get("entry").unwrap_or(&val);
+            if let Ok(entry) = serde_json::from_value::<LogEntry>(inner.clone()) {
+                if !(entry.id.is_empty() && entry.message.is_empty() && entry.action.is_empty()) {
+                    state.logs.insert(0, entry);
+                    state.logs.truncate(200);
+                    state.clamp_selections();
+                }
+            }
         }
         return false;
     }

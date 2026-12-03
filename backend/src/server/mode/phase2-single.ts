@@ -1,5 +1,5 @@
 import type { AudioStatus } from "../../audio";
-import { normalizeAllowedPeerUrl, toHexByte } from "../../config";
+import { toHexByte } from "../../config";
 import type { UsbHubStatus } from "../../ddc";
 import type { KvmStatus } from "../../kvm";
 import type { LogLevel } from "../../logger";
@@ -91,7 +91,7 @@ async function syncMacPhase2(
   if (!isStale() && !(await ctx.checkUsb()).hubAttachedToMac) {
     // If the monitor auto-reverted back to Windows while Primary was waking (e.g. Philips 499P9H auto-source),
     // re-assert Mac input once via Peer Relay now that Primary display wake has been asserted.
-    if (ctx.isPeerRelayConfigured(config) && config.modes.mac.inputVcp !== config.modes.windows.inputVcp) {
+    if (ctx.isPeerRelayFastAvailable(config) && config.modes.mac.inputVcp !== config.modes.windows.inputVcp) {
       const check60 = await ctx.readBestVcp(config, "0x60", { preferPeer: true, timeoutMs: 900 });
       if (!isStale() && check60.ok && check60.via === "windows-relay" && check60.current === config.modes.windows.inputVcp) {
         await dispatcher.runStep("0x60", config.modes.mac.inputVcp, true);
@@ -135,8 +135,7 @@ async function pollWindowsUsbDetach(
     usbCodeNum !== null &&
     mode.usbValue !== null &&
     mode.usbValue !== undefined &&
-    config.peerRelay.enabled &&
-    normalizeAllowedPeerUrl(config.peerRelay.windowsUrl)
+    ctx.isPeerRelayFastAvailable(config)
   ) {
     const retryRes = await dispatcher.runStep(toHexByte(usbCodeNum), mode.usbValue, true);
     if (isStale()) return null;

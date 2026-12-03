@@ -5,6 +5,7 @@ const AGENT_HID_MIN = 0x04;
 const AGENT_HID_MAX = 0xe7;
 const AGENT_MAX_COMBO_KEYS = 6;
 const AGENT_MAX_TEXT_BYTES = 256;
+const AGENT_MAX_INPUT_QUEUE = 64;
 
 export function hasDisallowedControlChars(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
@@ -49,7 +50,10 @@ function decodeBinaryInputFrame(bytes: Uint8Array): string[][] | null {
     return [["input", "mouse-rel", String(dx), String(dy)]];
   }
   if (op === 0x02 && bytes.byteLength === 11) {
-    return [["input", "mouse-abs", String(view.getUint16(3, true)), String(view.getUint16(5, true))]];
+    const x = view.getUint16(3, true);
+    const y = view.getUint16(5, true);
+    const displayId = view.getUint16(7, true);
+    return [["input", "mouse-abs", String(x), String(y), String(displayId)]];
   }
   if (op === 0x03 && bytes.byteLength === 9) {
     const dx = Math.max(-2048, Math.min(2048, view.getInt16(3, true)));
@@ -59,8 +63,9 @@ function decodeBinaryInputFrame(bytes: Uint8Array): string[][] | null {
   if (op === 0x10 && bytes.byteLength === 5) {
     const btn = bytes[1]!;
     const down = bytes[2]!;
+    const mods = view.getUint16(3, true) & 0xff;
     if (btn < 1 || btn > 5 || (down !== 0 && down !== 1)) return null;
-    return [["input", "mouse-btn", String(btn), String(down)]];
+    return [["input", "mouse-btn", String(btn), String(down), String(mods)]];
   }
   if (op === 0x11 && bytes.byteLength === 7) {
     const hid = view.getUint16(1, true);
@@ -93,10 +98,12 @@ function decodeBinaryInputFrame(bytes: Uint8Array): string[][] | null {
     return expandComboHids(hids);
   }
   if (op === 0x14 && bytes.byteLength === 1) return [["input", "release-all"]];
+  if (op === 0x30) return [["input", "ping"]];
   return null;
 }
 
 function decodeJsonInputFrame(m: Record<string, unknown>): string[][] | null {
+  if (m.type === "ping" || m.type === "keepalive") return [["input", "ping"]];
   if (m.type === "mouse_rel") {
     const dx = Math.max(-4096, Math.min(4096, Math.round(Number(m.dx) || 0)));
     const dy = Math.max(-4096, Math.min(4096, Math.round(Number(m.dy) || 0)));
@@ -105,7 +112,13 @@ function decodeJsonInputFrame(m: Record<string, unknown>): string[][] | null {
   if (m.type === "mouse_abs") {
     const x = Math.max(0, Math.min(65535, Math.round(Number(m.x) || 0)));
     const y = Math.max(0, Math.min(65535, Math.round(Number(m.y) || 0)));
-    return [["input", "mouse-abs", String(x), String(y)]];
+    const disp =
+      typeof m.displayId === "string" && m.displayId.trim()
+        ? m.displayId.trim().slice(0, 32)
+        : Number.isInteger(Number(m.displayId)) && Number(m.displayId) >= 0 && Number(m.displayId) <= 65535
+          ? String(Number(m.displayId))
+          : "0";
+    return [["input", "mouse-abs", String(x), String(y), disp]];
   }
   if (m.type === "wheel") {
     const dx = Math.max(-2048, Math.min(2048, Math.round(Number(m.dx) || 0)));
@@ -115,7 +128,8 @@ function decodeJsonInputFrame(m: Record<string, unknown>): string[][] | null {
   if (m.type === "mouse_btn") {
     const btn = parseIntStrict(m.button, 1, 5);
     if (btn === null) return null;
-    return [["input", "mouse-btn", String(btn), m.down ? "1" : "0"]];
+    const mods = parseIntStrict(m.mods ?? 0, 0, 255) ?? 0;
+    return [["input", "mouse-btn", String(btn), m.down ? "1" : "0", String(mods)]];
   }
   if (m.type === "key") {
     const hid = parseIntStrict(m.hid, AGENT_HID_MIN, AGENT_HID_MAX);
@@ -153,10 +167,59 @@ export function decodeAgentInputFrame(raw: unknown): string[][] | null {
   return null;
 }
 
+function tryCoalesceTail(queue: string[][], cmd: string[]): boolean {
+  const tail = queue[queue.length - 1];
+  if (!tail || tail[0] !== "input" || cmd[0] !== "input" || tail[1] !== cmd[1]) return false;
+  if (cmd[1] === "mouse-rel") {
+    const dx = Math.max(-4096, Math.min(4096, Number(tail[2]) + Number(cmd[2])));
+    const dy = Math.max(-4096, Math.min(4096, Number(tail[3]) + Number(cmd[3])));
+    tail[2] = String(dx);
+    tail[3] = String(dy);
+    return true;
+  }
+  if (cmd[1] === "wheel") {
+    const dx = Math.max(-2048, Math.min(2048, Number(tail[2]) + Number(cmd[2])));
+    const dy = Math.max(-2048, Math.min(2048, Number(tail[3]) + Number(cmd[3])));
+    tail[2] = String(dx);
+    tail[3] = String(dy);
+    return true;
+  }
+  if (cmd[1] === "mouse-abs") {
+    tail[2] = cmd[2]!;
+    tail[3] = cmd[3]!;
+    tail[4] = cmd[4] ?? "0";
+    return true;
+  }
+  if (cmd[1] === "ping") return true;
+  return false;
+}
+
+function isCoalescablePointer(cmd: string[]): boolean {
+  return cmd[0] === "input" && (cmd[1] === "mouse-rel" || cmd[1] === "mouse-abs" || cmd[1] === "wheel" || cmd[1] === "ping");
+}
+
+function pushBoundedCommand(queue: string[][], cmd: string[]): void {
+  if (tryCoalesceTail(queue, cmd)) return;
+  if (queue.length >= AGENT_MAX_INPUT_QUEUE) {
+    if (isCoalescablePointer(cmd)) {
+      const idx = queue.findIndex((entry) => isCoalescablePointer(entry));
+      if (idx >= 0) queue.splice(idx, 1);
+      else return;
+    } else {
+      const idx = queue.findIndex((entry) => isCoalescablePointer(entry));
+      if (idx >= 0) queue.splice(idx, 1);
+      else queue.shift();
+    }
+  }
+  queue.push(cmd);
+}
+
 export function createAgentInputStreamController(ddc: DdcRunner) {
   const deadmanTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
   let activeWs: { key: object; close: () => void } | null = null;
-  let dispatchQueue: Promise<void> = Promise.resolve();
+  let pendingQueue: string[][] = [];
+  let draining = false;
+  let drainWaiters: Array<() => void> = [];
 
   const clearTimer = (key: object) => {
     const tmr = deadmanTimers.get(key);
@@ -164,10 +227,42 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
     deadmanTimers.delete(key);
   };
 
-  const enqueue = (fn: () => Promise<void>): Promise<void> => {
-    const next = dispatchQueue.then(fn, fn);
-    dispatchQueue = next.catch(() => undefined);
-    return next;
+  const armDeadman = (key: object) => {
+    clearTimer(key);
+    deadmanTimers.set(
+      key,
+      setTimeout(() => {
+        deadmanTimers.delete(key);
+        if (activeWs?.key !== key) return;
+        pendingQueue = [];
+        pushBoundedCommand(pendingQueue, ["input", "release-all"]);
+        void kickDrain();
+      }, 2000)
+    );
+  };
+
+  const kickDrain = (): Promise<void> => {
+    if (draining) {
+      return new Promise((resolve) => drainWaiters.push(resolve));
+    }
+    draining = true;
+    return (async () => {
+      try {
+        while (pendingQueue.length > 0) {
+          const next = pendingQueue.shift()!;
+          const wsAtStart = activeWs?.key;
+          await ddc.run(next).catch(() => undefined);
+          if (wsAtStart && activeWs?.key === wsAtStart && next[1] !== "release-all") {
+            armDeadman(wsAtStart);
+          }
+        }
+      } finally {
+        draining = false;
+        const waiters = drainWaiters;
+        drainWaiters = [];
+        for (const w of waiters) w();
+      }
+    })();
   };
 
   return {
@@ -176,10 +271,9 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
         clearTimer(activeWs.key);
         const prior = activeWs;
         activeWs = { key, close: closeFn };
+        pendingQueue = [["input", "release-all"]];
         prior.close();
-        void enqueue(async () => {
-          await ddc.run(["input", "release-all"]).catch(() => undefined);
-        });
+        void kickDrain();
         return;
       }
       activeWs = { key, close: closeFn };
@@ -189,40 +283,24 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
       clearTimer(key);
       const cmds = decodeAgentInputFrame(msg);
       if (!cmds || cmds.length === 0) return;
-      const isPureRelease = cmds.length === 1 && cmds[0]?.[1] === "release-all";
-      await enqueue(async () => {
-        if (!activeWs || activeWs.key !== key) return;
-        for (const cmd of cmds) {
-          await ddc.run(cmd);
-        }
-        if (!isPureRelease && activeWs?.key === key) {
-          clearTimer(key);
-          deadmanTimers.set(
-            key,
-            setTimeout(() => {
-              deadmanTimers.delete(key);
-              if (activeWs?.key !== key) return;
-              void enqueue(async () => {
-                await ddc.run(["input", "release-all"]).catch(() => undefined);
-              });
-            }, 2000)
-          );
-        }
-      });
+      for (const cmd of cmds) {
+        pushBoundedCommand(pendingQueue, cmd);
+      }
+      await kickDrain();
     },
     closeSocket(key: object) {
       clearTimer(key);
       if (activeWs?.key !== key) return;
       activeWs = null;
-      void enqueue(async () => {
-        await ddc.run(["input", "release-all"]).catch(() => undefined);
-      });
+      pendingQueue = [["input", "release-all"]];
+      void kickDrain();
     },
     shutdown() {
       if (!activeWs) return;
       clearTimer(activeWs.key);
       const prior = activeWs;
       activeWs = null;
+      pendingQueue = [];
       prior.close();
     },
   };

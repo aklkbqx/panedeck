@@ -175,6 +175,9 @@ export function parsePactlSinks(
   };
 }
 
+const LINUX_MONITOR_USB_LAN_RE =
+  /10[/_]100[/_]1000(?:[/_]2500)?|\bAX8817[89][A-Z]?\b|\bRTL815[236]\b|realtek[^\n"]*(?:lan|ethernet|gbe|nic)|ethernet/i;
+
 /** Linux PlatformAdapter supporting sysfs VID:PID USB, PipeWire/PulseAudio, systemd-inhibit, and systemctl --user. */
 export function createLinuxPlatformAdapter(opts?: PlatformAdapterOptions): PlatformAdapter {
   const exec = opts?.exec ?? execPlatformQuiet;
@@ -190,7 +193,7 @@ export function createLinuxPlatformAdapter(opts?: PlatformAdapterOptions): Platf
       ? devices.find((d) => d.vidPid.toLowerCase() === targetVidPid)
       : undefined;
     const webcamDetected = devices.some((d) => /webcam|camera|uvc/i.test(d.name));
-    const monitorLanDetected = devices.some((d) => /10\/100\/1000|realtek|ethernet/i.test(d.name));
+    const monitorLanDetected = devices.some((d) => LINUX_MONITOR_USB_LAN_RE.test(d.name));
     const hubAttachedToMac = targetVidPid
       ? Boolean(matchedDev)
       : webcamDetected || monitorLanDetected || devices.some((d) => Boolean(d.isHub));

@@ -446,11 +446,10 @@ export function ConsoleTelemetryProvider({ children }: { children: ReactNode }) 
       vcpStore.resetForDisplaySwitch();
       selectedServiceRef.current = parsed;
       setSelectedServiceIndex(parsed);
-      setDesktopView("console");
       realtimeRef.current?.sendSubscribe(parsed);
       void loader.load(false, { serviceIndex: parsed });
     },
-    [loader.load, realtimeRef, setDesktopView, vcpStore]
+    [loader.load, realtimeRef, vcpStore]
   );
 
   const progressLabel = useMemo(

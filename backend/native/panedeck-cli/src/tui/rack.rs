@@ -131,7 +131,11 @@ fn render_displays_list(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 (Some(w), Some(h)) => format!("{w}×{h}"),
                 _ => String::new(),
             };
-            let ddc_tag = if d.ddc_supported { "DDC" } else { "SW" };
+            let ddc_tag = if d.ddc_supported || (selected && state.selected_ddc_supported()) {
+                "DDC"
+            } else {
+                "SW"
+            };
             let name_w = area.width.saturating_sub(20).max(8) as usize;
             let name = truncate_visible(&d.name, name_w);
             disp_lines.push(Line::from(vec![
@@ -233,7 +237,11 @@ pub fn render_compact_overview(frame: &mut Frame, area: Rect, state: &mut AppSta
             .enumerate()
             .map(|(i, d)| {
                 let selected = i == state.selected_display;
-                let tag = if d.ddc_supported { "DDC" } else { "SW" };
+                let tag = if d.ddc_supported || (selected && state.selected_ddc_supported()) {
+                    "DDC"
+                } else {
+                    "SW"
+                };
                 let res = match (d.pixel_width, d.pixel_height) {
                     (Some(w), Some(h)) => format!(" {w}×{h}"),
                     _ => String::new(),

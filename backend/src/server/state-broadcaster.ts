@@ -31,12 +31,37 @@ function normalizeHostsStatusFingerprint(raw: unknown): Array<unknown> {
     });
 }
 
+function redactConfigForFingerprint(cfg: Record<string, unknown>): Record<string, unknown> {
+  const peer = (cfg.peerRelay ?? null) as Record<string, unknown> | null;
+  const primary = (cfg.primaryRelay ?? null) as Record<string, unknown> | null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(cfg)) {
+    if (k === "peerRelay" && peer && typeof peer === "object") {
+      out.peerRelay = {
+        enabled: Boolean(peer.enabled),
+        windowsUrl: peer.windowsUrl ?? "",
+        hasToken: Boolean(peer.hasToken || (typeof peer.token === "string" && peer.token.trim().length > 0)),
+      };
+    } else if (k === "primaryRelay" && primary && typeof primary === "object") {
+      out.primaryRelay = {
+        enabled: Boolean(primary.enabled),
+        url: primary.url ?? "",
+        hasToken: Boolean(primary.hasToken || (typeof primary.token === "string" && primary.token.trim().length > 0)),
+      };
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 export function computeStateFingerprint(state: Record<string, unknown>): string {
   const disp = (state.display ?? {}) as Record<string, unknown>;
   const usb = (state.usbHub ?? {}) as Record<string, unknown>;
   const kvm = (state.kvm ?? {}) as Record<string, unknown>;
   const audio = (state.audio ?? {}) as Record<string, unknown>;
   const peer = (state.peerHealth ?? {}) as Record<string, unknown>;
+  const primary = (state.primaryHealth ?? {}) as Record<string, unknown>;
   const ddc = (state.ddc ?? {}) as Record<string, unknown>;
   const vals = (ddc.values ?? {}) as Record<string, { current?: number }>;
   const cfg = (state.config ?? {}) as Record<string, unknown>;
@@ -73,10 +98,24 @@ export function computeStateFingerprint(state: Record<string, unknown>): string 
       Boolean(disp.mirrored),
       disp.physicalCount ?? null,
     ],
-    usb: [Boolean(usb.hubAttachedToMac), normalizePeripheralsIdentity(usb.peripherals)],
+    usb: [
+      Boolean(usb.hubAttachedToMac),
+      Boolean(usb.webcamDetected),
+      Boolean(usb.monitorLanDetected),
+      normalizePeripheralsIdentity(usb.peripherals),
+    ],
     kvm: [kvm.serverRunning, kvm.windowsClientConnected, kvm.layout],
-    audio: [audio.active, audio.state, audio.direction, audio.outputDevice],
+    audio: [
+      audio.active,
+      audio.state,
+      audio.direction,
+      audio.outputDevice,
+      Boolean(audio.installed),
+      audio.macDefaultOutput ?? null,
+      Boolean(audio.outputDeviceOnMac),
+    ],
     peer: [peer.reachable],
+    primary: [primary.configured ?? null, primary.reachable ?? null],
     ddc: [
       ddc.ok,
       ddc.via,
@@ -93,6 +132,7 @@ export function computeStateFingerprint(state: Record<string, unknown>): string 
     hosts: normalizeHostsStatusFingerprint(state.hostsStatus),
     layout: split.layout ?? null,
     profileId: cfg.profileId ?? null,
+    config: redactConfigForFingerprint(cfg),
   });
 }
 

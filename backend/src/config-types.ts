@@ -1,10 +1,19 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-export const BACKEND_ROOT = join(import.meta.dir, "..");
-export const REPO_ROOT = join(BACKEND_ROOT, "..");
-export const DATA_DIR = join(BACKEND_ROOT, "data");
-export const DEFAULT_CONFIG_PATH = join(DATA_DIR, "config.default.json");
+const IS_COMPILED_BUN = import.meta.dir.startsWith("/$bunfs") || import.meta.dir.startsWith("\\$bunfs");
+const EXEC_DIR = dirname(process.execPath);
+const STANDALONE_ROOT = process.env.PANEDECK_ROOT?.trim() || EXEC_DIR;
+
+export const BACKEND_ROOT = IS_COMPILED_BUN ? join(STANDALONE_ROOT, "backend") : join(import.meta.dir, "..");
+export const REPO_ROOT = IS_COMPILED_BUN ? STANDALONE_ROOT : join(BACKEND_ROOT, "..");
+export const DATA_DIR = IS_COMPILED_BUN ? STANDALONE_ROOT : join(BACKEND_ROOT, "data");
+export const DEFAULT_CONFIG_PATH =
+  process.env.PANEDECK_DEFAULT_CONFIG_PATH?.trim() ||
+  (existsSync(join(DATA_DIR, "config.default.json"))
+    ? join(DATA_DIR, "config.default.json")
+    : join(REPO_ROOT, "config.default.json"));
 export const LEGACY_USER_CONFIG_PATH = join(DATA_DIR, "config.json");
 
 export function resolveUserConfigDir(

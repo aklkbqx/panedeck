@@ -85,4 +85,50 @@ describe("Browser-Only DemoTransport", () => {
     expect(resetCfgJson.config.split.layout).toBe("mac-left");
     expect(resetCfgJson.config.modes.mac.usbBounceInputVcp).toBe(16);
   });
+
+  it("handles POST /api/usb/learn validation, usbHubBinding parity, and primary host sync", async () => {
+    const invalid = await demoFetch("/api/usb/learn", {
+      method: "POST",
+      body: JSON.stringify({ vidPid: "not-a-vid-pid" }),
+    });
+    expect(invalid.status).toBe(400);
+    const invalidJson = (await invalid.json()) as { ok: boolean; error: string };
+    expect(invalidJson.ok).toBe(false);
+    expect(invalidJson.error).toBe("invalid_vid_pid");
+
+    const bound = await demoFetch("/api/usb/learn", {
+      method: "POST",
+      body: JSON.stringify({ vidPid: "0451:8142", label: "Monitor USB Hub" }),
+    });
+    expect(bound.status).toBe(200);
+    const boundJson = (await bound.json()) as {
+      ok: boolean;
+      usbHubBinding: { vidPid: string; label?: string };
+      usbHub: { hubAttachedToMac: boolean; matchedVidPid: string };
+      config: { hosts: Array<{ id: string; role?: string; usbHubVidPid?: string }> };
+    };
+    expect(boundJson.ok).toBe(true);
+    expect(boundJson.usbHubBinding).toEqual({ vidPid: "0451:8142", label: "Monitor USB Hub" });
+    expect(typeof boundJson.usbHub.hubAttachedToMac).toBe("boolean");
+    expect(boundJson.usbHub.matchedVidPid).toBe("0451:8142");
+    const primaryAfterBind = boundJson.config.hosts.find((h) => h.id === "primary" || h.role === "primary");
+    expect(primaryAfterBind?.usbHubVidPid).toBe("0451:8142");
+
+    const cleared = await demoFetch("/api/usb/learn", {
+      method: "POST",
+      body: JSON.stringify({ clear: true }),
+    });
+    expect(cleared.status).toBe(200);
+    const clearedJson = (await cleared.json()) as {
+      ok: boolean;
+      usbHubBinding: { vidPid: string; label?: string };
+      usbHub: { hubAttachedToMac: boolean; matchedVidPid: string };
+      config: { hosts: Array<{ id: string; role?: string; usbHubVidPid?: string }> };
+    };
+    expect(clearedJson.ok).toBe(true);
+    expect(clearedJson.usbHubBinding).toEqual({ vidPid: "" });
+    expect(clearedJson.usbHub.matchedVidPid).toBe("");
+    const primaryAfterClear = clearedJson.config.hosts.find((h) => h.id === "primary" || h.role === "primary");
+    expect(primaryAfterClear?.usbHubVidPid).toBeUndefined();
+  });
 });

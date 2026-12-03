@@ -37,6 +37,7 @@ pub struct AppState {
     pub selected_peer: usize,
     pub doctor: Option<DoctorReport>,
     pub sse_connected: bool,
+    pub sse_dirty: bool,
     pub loading: bool,
     pub initial_loaded: bool,
     pub inflight_count: usize,
@@ -91,6 +92,7 @@ impl AppState {
             selected_peer: 0,
             doctor: None,
             sse_connected: false,
+            sse_dirty: false,
             loading: !initial_loaded,
             initial_loaded,
             inflight_count: 0,
@@ -401,6 +403,14 @@ mod tests {
         let needs_poll = handle_sse_event("vcp_confirmed", r#"{"code":"0x10","value":95}"#, &mut app);
         assert!(!needs_poll);
         assert_eq!(app.snapshot.ddc.values["0x10"].current, 95);
+
+        // SSE log_entry unwraps backend {"entry":{...}} envelope and rejects empty objects
+        let wrapped_log = r#"{"entry":{"id":"e-1","ts":"2026-12-03T07:00:00Z","level":"info","category":"mode","action":"mode.switch","ok":true,"message":"Split active"}}"#;
+        assert!(!handle_sse_event("log_entry", wrapped_log, &mut app));
+        assert_eq!(app.logs.len(), 1);
+        assert_eq!(app.logs[0].message, "Split active");
+        assert!(!handle_sse_event("log_entry", r#"{"unrelated":true}"#, &mut app));
+        assert_eq!(app.logs.len(), 1);
     }
 
     #[test]

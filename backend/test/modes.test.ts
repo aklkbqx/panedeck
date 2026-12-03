@@ -108,9 +108,11 @@ describe("PaneDeck Mode Orchestration & USB-C KVM Workflows", () => {
     expect(calls).toEqual([
       ["set", "0x60", "16"],
       ["set", "0x60", "15"],
+      ["wake"],
       ["set", "0xA5", "512"],
       ["mirror"],
       ["get", "0x60"],
+      ["wake"],
     ]);
 
     // User can still toggle Deskflow ON manually anytime while in Split

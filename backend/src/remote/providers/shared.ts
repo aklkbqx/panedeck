@@ -153,24 +153,42 @@ export function resolveMediaGatewayNetworkConfig(): {
   return { mediaBindIp, udpMinPort, udpMaxPort };
 }
 
+function resolveRawPeerOrRelayUrl(host: HostNode, config?: MonitorConfig): string {
+  const direct = host.peerUrl?.trim() ?? "";
+  if (direct) return direct;
+  if (!config) return "";
+  if (host.role === "primary") {
+    if (config.primaryRelay?.enabled && config.primaryRelay.url?.trim()) {
+      return config.primaryRelay.url.trim();
+    }
+    return process.env.PANEDECK_PRIMARY_RELAY_URL?.trim() ?? "";
+  }
+  if (config.peerRelay?.enabled && config.peerRelay.windowsUrl?.trim()) {
+    return config.peerRelay.windowsUrl.trim();
+  }
+  return "";
+}
+
 /**
  * Validates that a target workstation address is a private LAN / Tailscale IPv4 or non-localhost `.local` host.
  * Rejects loopback (`127/8`, `localhost`, `::1`), link-local (`169.254/16`), multicast (`224/4`), and public IPs.
+ * Falls back to configured `primaryRelay` / `peerRelay` URLs when `host.ip` & `host.peerUrl` are unset and `config` is provided.
  */
-export function resolveValidatedTargetHost(host: HostNode): string | null {
+export function resolveValidatedTargetHost(host: HostNode, config?: MonitorConfig): string | null {
   if (host.ip) {
     const valid = sanitizeHostIp(host.ip);
     if (valid) return valid;
   }
-  if (host.peerUrl) {
-    const normalized = normalizeAllowedPeerUrl(host.peerUrl);
+  const rawUrl = resolveRawPeerOrRelayUrl(host, config);
+  if (rawUrl) {
+    const normalized = normalizeAllowedPeerUrl(rawUrl);
     if (normalized) {
       try {
         const u = new URL(normalized);
         const valid = sanitizeHostIp(u.hostname);
         if (valid) return valid;
       } catch {
-        // Fail-closed: unparseable peerUrl cannot resolve a valid LAN target host.
+        // Fail-closed: unparseable peer/relay URL cannot resolve a valid LAN target host.
         return null;
       }
     }
@@ -183,18 +201,7 @@ export function resolveValidatedTargetHost(host: HostNode): string | null {
  * Falls back to configured `primaryRelay` / `peerRelay` URLs when `host.peerUrl` is unset and `config` is provided.
  */
 export function resolveValidatedAgentOrigin(host: HostNode, config?: MonitorConfig): string | null {
-  let rawUrl = host.peerUrl?.trim() ?? "";
-  if (!rawUrl && config) {
-    if (host.role === "primary") {
-      if (config.primaryRelay?.enabled && config.primaryRelay.url?.trim()) {
-        rawUrl = config.primaryRelay.url.trim();
-      } else if (process.env.PANEDECK_PRIMARY_RELAY_URL?.trim()) {
-        rawUrl = process.env.PANEDECK_PRIMARY_RELAY_URL.trim();
-      }
-    } else if (config.peerRelay?.enabled && config.peerRelay.windowsUrl?.trim()) {
-      rawUrl = config.peerRelay.windowsUrl.trim();
-    }
-  }
+  const rawUrl = resolveRawPeerOrRelayUrl(host, config);
   if (!rawUrl) return null;
   const normalized = normalizeAllowedPeerUrl(rawUrl);
   if (!normalized) return null;

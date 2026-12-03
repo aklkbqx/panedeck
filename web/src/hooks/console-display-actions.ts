@@ -186,7 +186,13 @@ export function scheduleSliderChange(
         syncAllDisplays: vcp === "0x10" && syncAllBrightnessRef.current,
       });
       if (!isStillSameDisplay()) return;
-      const confirmed = res.ok && typeof res.current === "number" ? res.current : null;
+      const confirmedVal =
+        typeof res.current === "number"
+          ? res.current
+          : typeof res.written === "number"
+            ? res.written
+            : null;
+      const confirmed = res.ok ? confirmedVal : null;
       vcpStore.completeWrite(vcp, writeSeq, confirmed);
       if (!res.ok) toast.error(t("appToast.vcpFailed", { vcp }));
     }, 65)

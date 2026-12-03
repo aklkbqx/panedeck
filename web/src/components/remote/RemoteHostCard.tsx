@@ -1,4 +1,4 @@
-import { Laptop, Monitor, MonitorPlay, Touchpad, Zap } from "lucide-react";
+import { AlertTriangle, Laptop, Monitor, MonitorPlay, Touchpad, Zap } from "lucide-react";
 import { useI18n, type MessageKey } from "../../i18n";
 import type { HostNode, HostRuntimeStatus, RemoteProvider } from "../../lib/api";
 import { useConfirm } from "../../state";
@@ -49,6 +49,7 @@ export interface RemoteHostCardProps {
   host: HostNode;
   runtime?: HostRuntimeStatus;
   defaultProvider: RemoteProvider;
+  gatewayConfigured?: boolean;
   isWaking: boolean;
   isConnecting: boolean;
   onWakeAndRemote: () => void;
@@ -57,10 +58,18 @@ export interface RemoteHostCardProps {
   onWakeOnly: () => void;
 }
 
+const GATEWAY_VIDEO_PROVIDERS = new Set<RemoteProvider>([
+  "apollo-webrtc",
+  "sunshine-webrtc",
+  "guacd-rdp-vnc",
+  "ironrdp-sidecar",
+]);
+
 export function RemoteHostCard({
   host,
   runtime,
   defaultProvider,
+  gatewayConfigured,
   isWaking,
   isConnecting,
   onWakeAndRemote,
@@ -77,6 +86,19 @@ export function RemoteHostCard({
     host.remote?.provider && host.remote.provider !== "none"
       ? host.remote.provider
       : defaultProvider;
+  const requiresGateway = GATEWAY_VIDEO_PROVIDERS.has(provider);
+  const gatewayMissing = requiresGateway && gatewayConfigured === false;
+  const remoteNotReady = Boolean(runtime && runtime.remoteReady === false);
+  const isStreamReady = isOnline && !gatewayMissing && !remoteNotReady;
+  const readinessHintKey: MessageKey | null = !isOnline
+    ? null
+    : gatewayMissing
+      ? "remote.gatewayNotConfiguredHint"
+      : remoteNotReady
+        ? provider === "touchpad-only"
+          ? "remote.touchpadNotReadyHint"
+          : "remote.notReadyHint"
+        : null;
   const display = runtime?.detectedDisplay;
   const displayMeta = display
     ? `${display.width}×${display.height}${display.aspectRatio ? ` · ${display.aspectRatio}` : ""}`
@@ -105,19 +127,36 @@ export function RemoteHostCard({
           </div>
         </div>
 
-        <StatusChip tone={powerChipTone(powerState)} size="sm" className="shrink-0">
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              isOnline
-                ? "status-pulse bg-lock"
-                : powerState === "waking"
-                  ? "animate-pulse bg-signal"
-                  : "bg-ink-4"
-            }`}
-          />
-          <span>{t(powerLabelKey(powerState))}</span>
-        </StatusChip>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {isOnline && runtime && (
+            <StatusChip tone={isStreamReady ? "lock" : "signal"} size="sm">
+              <span>{t(isStreamReady ? "remote.readyChip" : "remote.notReadyChip")}</span>
+            </StatusChip>
+          )}
+          <StatusChip tone={powerChipTone(powerState)} size="sm" className="shrink-0">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isOnline
+                  ? "status-pulse bg-lock"
+                  : powerState === "waking"
+                    ? "animate-pulse bg-signal"
+                    : "bg-ink-4"
+              }`}
+            />
+            <span>{t(powerLabelKey(powerState))}</span>
+          </StatusChip>
+        </div>
       </div>
+
+      {readinessHintKey && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-[10px] bg-signal-dim/75 px-3 py-2 text-[11.5px] leading-[1.45] text-ink-2"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-signal" />
+          <span>{t(readinessHintKey)}</span>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-2.5 rounded-[10px] bg-chassis/65 p-3 font-mono text-[11px] tabular-nums">
         <div className="min-w-0">
@@ -158,7 +197,7 @@ export function RemoteHostCard({
           </ActionButton>
         ) : (
           <ActionButton
-            variant="signal"
+            variant={readinessHintKey ? "bay" : "signal"}
             size="md"
             loading={isConnecting}
             onClick={() =>

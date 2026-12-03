@@ -71,6 +71,14 @@ pub fn dispatch_native(args: &[String]) -> String {
     if cmd == "wol" {
         return dispatch_native_wol(args);
     }
+    if cmd == "input" && args.get(1).map(|s| s.as_str()) == Some("ping") {
+        if let Ok(mut guard) = input::global_deadman().lock() {
+            if guard.has_held() {
+                guard.last_activity = Some(Instant::now());
+            }
+        }
+        return "{\"ok\":true,\"via\":\"deadman-keepalive\",\"action\":\"ping\"}".to_string();
+    }
     let parsed_input = if cmd == "input" {
         match input::parse_input_args(args) {
             Ok(parsed) => Some(parsed),
@@ -221,5 +229,21 @@ mod tests {
         assert!(dispatch_native(&["set".into(), "0x10".into(), "70000".into()]).contains("invalid_vcp_value"));
         assert!(dispatch_native(&["get".into(), "abc".into()]).contains("invalid_vcp_code"));
         assert!(dispatch_native(&["wol".into(), "02:11:22:33:44:55".into(), "192.168.1.255".into(), "9".into(), "99".into()]).contains("invalid_wol_burst"));
+    }
+
+    #[test]
+    fn input_ping_refreshes_held_deadman_timestamp() {
+        let past = Instant::now() - Duration::from_millis(1900);
+        {
+            let mut guard = input::global_deadman().lock().unwrap();
+            guard.record(&input::InputCommand::MouseBtn { button: 1, down: true }, past);
+        }
+        let resp = dispatch_native(&["input".into(), "ping".into()]);
+        assert!(resp.contains("\"ok\":true") && resp.contains("\"ping\""), "{resp}");
+        {
+            let mut guard = input::global_deadman().lock().unwrap();
+            assert!(!guard.is_expired(Instant::now() + Duration::from_millis(200)));
+            let _ = guard.take_release_all();
+        }
     }
 }

@@ -66,16 +66,18 @@ async function syncBrightnessToOtherDisplays(
 ): Promise<number> {
   let count = 0;
   const allDisplays = await readConnectedDisplays(ctx, { full: false, bypass: false, skipProbe: true });
+  const targetSvcIdx = typeof serviceIndex === "number" ? serviceIndex : (statusServiceIdxFrom(writtenRaw) ?? 0);
+  const primaryExternalId =
+    serviceIndex === undefined
+      ? (allDisplays.find((d) => !d.builtin && d.serviceIndex === targetSvcIdx)?.id ??
+        allDisplays.find((d) => !d.builtin && d.isMain)?.id ??
+        allDisplays.find((d) => !d.builtin)?.id ??
+        null)
+      : null;
   for (const disp of allDisplays) {
     if (disp.asleep || disp.mirrored) continue;
-    if (typeof serviceIndex === "number" && disp.serviceIndex === serviceIndex) continue;
-    if (
-      serviceIndex === undefined &&
-      typeof statusServiceIdxFrom(writtenRaw) === "number" &&
-      disp.serviceIndex === statusServiceIdxFrom(writtenRaw)
-    ) {
-      continue;
-    }
+    if (disp.serviceIndex === targetSvcIdx) continue;
+    if (primaryExternalId && disp.id === primaryExternalId) continue;
     const r =
       disp.ddcSupported && disp.serviceIndex !== null
         ? await ctx.ddc.run(["set", "0x10", String(value), "--service", String(disp.serviceIndex)])
@@ -239,16 +241,18 @@ function classifyConfigChanges(prev: MonitorConfig, patch: Partial<MonitorConfig
     (patch.publicHost !== undefined && patch.publicHost !== prev.publicHost) ||
     (patch.securityTier !== undefined && patch.securityTier !== prev.securityTier) ||
     (patch.authAccess !== undefined &&
-      (patch.authAccess.autoUnlockLocalhost !== prev.authAccess.autoUnlockLocalhost ||
-        patch.authAccess.autoUnlockLan !== prev.authAccess.autoUnlockLan)) ||
+      ((patch.authAccess.autoUnlockLocalhost !== undefined &&
+        patch.authAccess.autoUnlockLocalhost !== prev.authAccess.autoUnlockLocalhost) ||
+        (patch.authAccess.autoUnlockLan !== undefined &&
+          patch.authAccess.autoUnlockLan !== prev.authAccess.autoUnlockLan))) ||
     (patch.peerRelay !== undefined &&
       ((patch.peerRelay.enabled ?? prev.peerRelay.enabled) !== prev.peerRelay.enabled ||
         (patch.peerRelay.windowsUrl ?? prev.peerRelay.windowsUrl) !== prev.peerRelay.windowsUrl ||
-        Boolean(patch.peerRelay.token))) ||
+        patch.peerRelay.token !== undefined)) ||
     (patch.primaryRelay !== undefined &&
       ((patch.primaryRelay.enabled ?? prev.primaryRelay?.enabled ?? false) !== (prev.primaryRelay?.enabled ?? false) ||
         (patch.primaryRelay.url ?? prev.primaryRelay?.url ?? "") !== (prev.primaryRelay?.url ?? "") ||
-        Boolean(patch.primaryRelay.token)));
+        patch.primaryRelay.token !== undefined));
   return { hostsChanged, modulesRemoteChanged, securitySensitiveChanged };
 }
 

@@ -40,6 +40,7 @@ export type RemoteClientConnectionState =
 
 export interface RemoteClientCallbacks {
   onStateChange: (state: RemoteClientConnectionState, reason?: string) => void;
+  onNonFatalError?: (reason: string) => void;
   onDisplayInfo: (info: RemoteDisplayInfo) => void;
   onTelemetry: (patch: Partial<ExtendedRemoteTelemetryStats>) => void;
   onClipboardData?: (text: string) => void;
@@ -80,6 +81,7 @@ export class RemoteWebRtcClient {
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private lastPingSentAt = 0;
   private clipboardResolver: ((text: string | null) => void) | null = null;
+  private clipboardTimer: ReturnType<typeof setTimeout> | null = null;
   private loupeBitmapHandler: ((bitmap: ImageBitmap) => void) | null = null;
   private statsCursor: StatsPollCursor = {
     lastBytesReceived: 0,
@@ -99,7 +101,7 @@ export class RemoteWebRtcClient {
       onWorkerError: (message) => {
         if (this.closed) return;
         if (message === "webcodecs_unavailable") {
-          this.opts.callbacks.onStateChange("error", message);
+          this.failFatal(message);
         } else {
           this.signal.sendJson({ type: "request_pli", reason: message });
         }
@@ -116,7 +118,7 @@ export class RemoteWebRtcClient {
       onTrackStream: (stream) => {
         this.remoteStream = stream;
         if (this.videoEl) {
-          this.videoEl.srcObject = stream;
+          if (this.videoEl.srcObject !== stream) this.videoEl.srcObject = stream;
           this.videoEl.muted = this.opts.audioMuted;
           void this.videoEl.play().catch(() => undefined);
         }
@@ -131,12 +133,24 @@ export class RemoteWebRtcClient {
         this.opts.callbacks.onTelemetry(patch);
       },
       onTelemetry: (patch) => this.opts.callbacks.onTelemetry(patch),
-      onError: (reason) => this.opts.callbacks.onStateChange("error", reason),
+      onError: (reason) => this.failFatal(reason),
     });
 
     this.signal = new RemoteSignalTransport({
       onAuthenticated: (isResume) => this.handleAuthenticated(isResume),
-      onSignalError: (reason) => this.opts.callbacks.onStateChange("error", reason),
+      onSignalError: (reason) => this.failFatal(reason),
+      onNonFatalError: (reason) => {
+        if (this.closed) return;
+        if (
+          reason.startsWith("clipboard_") ||
+          reason === "invalid_clipboard_text" ||
+          reason === "forbidden_control_char" ||
+          reason === "rate_limited"
+        ) {
+          this.resolveClipboard(null);
+        }
+        this.opts.callbacks.onNonFatalError?.(reason);
+      },
       onAnswer: (sdp) => this.rtc.applyAnswer(sdp),
       onIceCandidate: (c) => this.rtc.addIceCandidate(c),
       onIceServers: (iceServers) => {
@@ -156,8 +170,20 @@ export class RemoteWebRtcClient {
         this.opts.callbacks.onSessionKilled?.(reason);
         this.close();
       },
-      onSocketDropped: () => {
-        if (this.opts.provider === "touchpad-only" || this.wssFallbackActive) void this.triggerIceRestart();
+      onSocketDropped: ({ code, reason, wasAuthenticated }) => {
+        if (this.closed) return;
+        if (!wasAuthenticated) {
+          this.failFatal(reason || (code === 1006 ? "signal_connect_failed" : "signal_closed"));
+          return;
+        }
+        const ice = this.rtc.iceState;
+        const needsSignal =
+          this.opts.provider === "touchpad-only" ||
+          this.wssFallbackActive ||
+          !ice ||
+          ice === "new" ||
+          ice === "checking";
+        if (needsSignal) void this.triggerIceRestart();
       },
       onTelemetry: (patch) => this.opts.callbacks.onTelemetry(patch),
     });
@@ -239,10 +265,12 @@ export class RemoteWebRtcClient {
     return true;
   }
   requestClipboardGet(): Promise<string | null> {
+    this.resolveClipboard(null);
     return new Promise((resolve) => {
       this.clipboardResolver = resolve;
       this.sendControlJson({ type: "clipboard_get" });
-      setTimeout(() => {
+      this.clipboardTimer = setTimeout(() => {
+        this.clipboardTimer = null;
         if (this.clipboardResolver === resolve) {
           this.clipboardResolver = null;
           resolve(null);
@@ -277,16 +305,22 @@ export class RemoteWebRtcClient {
       const res = await postResumeRemoteSession(this.opts.sessionId);
       if (this.closed) return;
       if (!res.ok || !res.ticket) {
-        this.opts.callbacks.onStateChange("error", res.error ?? "resume_failed");
+        this.failFatal(res.error ?? "resume_failed");
         return;
       }
       if (Array.isArray(res.iceServers) && res.iceServers.length > 0) this.opts.iceServers = res.iceServers;
       this.signal.open(res.ticket, true);
     } catch {
-      if (!this.closed) this.opts.callbacks.onStateChange("error", "network_error");
+      if (!this.closed) this.failFatal("network_error");
     } finally {
       this.resuming = false;
     }
+  }
+
+  private failFatal(reason: string): void {
+    if (this.closed) return;
+    this.opts.callbacks.onStateChange("error", reason);
+    this.close();
   }
 
   close(): void {
@@ -307,7 +341,8 @@ export class RemoteWebRtcClient {
     this.rtc.teardown();
     this.signal.close();
     this.loupeBitmapHandler = null;
-    this.workerBridge.dispose();
+    this.resolveClipboard(null);
+    this.workerBridge.dispose(true);
     if (this.videoEl) this.videoEl.srcObject = null;
     this.remoteStream = null;
     this.opts.callbacks.onWssFallbackChange?.(false);
@@ -372,9 +407,13 @@ export class RemoteWebRtcClient {
     }
   }
 
-  private resolveClipboard(text: string): void {
-    const trimmed = text.slice(0, MAX_CLIPBOARD_BYTES);
-    this.opts.callbacks.onClipboardData?.(trimmed);
+  private resolveClipboard(text: string | null): void {
+    const trimmed = text !== null ? text.slice(0, MAX_CLIPBOARD_BYTES) : null;
+    if (trimmed !== null) this.opts.callbacks.onClipboardData?.(trimmed);
+    if (this.clipboardTimer) {
+      clearTimeout(this.clipboardTimer);
+      this.clipboardTimer = null;
+    }
     if (this.clipboardResolver) {
       const fn = this.clipboardResolver;
       this.clipboardResolver = null;

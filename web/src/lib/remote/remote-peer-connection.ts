@@ -26,6 +26,7 @@ export class RemotePeerConnectionBridge {
   private pc: RTCPeerConnection | null = null;
   private ch1: RTCDataChannel | null = null;
   private ch2: RTCDataChannel | null = null;
+  private assembledStream: MediaStream | null = null;
   private readonly callbacks: PeerConnectionBridgeCallbacks;
 
   constructor(callbacks: PeerConnectionBridgeCallbacks) {
@@ -71,9 +72,24 @@ export class RemotePeerConnectionBridge {
     this.ch2.onmessage = (ev) => this.handleControlMessage(ev.data);
 
     pc.ontrack = (ev) => {
-      const stream = ev.streams[0] ?? new MediaStream([ev.track]);
       applyLowLatencyReceiverHints(ev.receiver);
-      this.callbacks.onTrackStream(stream);
+      if (!this.assembledStream) this.assembledStream = new MediaStream();
+      const incomingTracks =
+        ev.streams[0] && ev.streams[0].getTracks().length > 0
+          ? ev.streams[0].getTracks()
+          : [ev.track];
+      for (const track of incomingTracks) {
+        const existingSameKind = this.assembledStream
+          .getTracks()
+          .filter((t) => t.kind === track.kind && t.id !== track.id);
+        for (const oldTrack of existingSameKind) {
+          this.assembledStream.removeTrack(oldTrack);
+        }
+        if (!this.assembledStream.getTracks().some((t) => t.id === track.id)) {
+          this.assembledStream.addTrack(track);
+        }
+      }
+      this.callbacks.onTrackStream(this.assembledStream);
     };
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
@@ -151,6 +167,7 @@ export class RemotePeerConnectionBridge {
     this.ch1 = null;
     this.ch2 = null;
     this.pc = null;
+    this.assembledStream = null;
   }
 
   private handleControlMessage(data: unknown): void {

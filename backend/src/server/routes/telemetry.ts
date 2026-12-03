@@ -19,11 +19,11 @@ async function handleUsbLearn(
   body: { vidPid?: string; label?: string; clear?: boolean },
   set: { status?: number | string }
 ) {
-  const { platform, store, logger, emitEvent } = ctx;
+  const { checkUsb, store, logger, emitEvent } = ctx;
   if (body.clear) {
     const next = store.update(() => ({ usbHubBinding: { vidPid: "" } }));
     invalidateStateProbeCaches(ctx.runtime);
-    const usbHub = await platform.inspectUsbHub(next.usbHubBinding);
+    const usbHub = await checkUsb();
     emitEvent("state_changed", { reason: "usb_learn_cleared" });
     return { ok: true as const, usbHubBinding: next.usbHubBinding, usbHub, config: redactConfig(next) };
   }
@@ -41,7 +41,7 @@ async function handleUsbLearn(
     },
   }));
   invalidateStateProbeCaches(ctx.runtime);
-  const usbHub = await platform.inspectUsbHub(next.usbHubBinding);
+  const usbHub = await checkUsb();
   logger.info("usb", "usb.learn", `Bound monitor USB hub VID:PID ${cleanVidPid}`, {
     meta: { vidPid: cleanVidPid, label, attached: usbHub.hubAttachedToMac },
   });
@@ -298,17 +298,34 @@ async function handlePostGamma(
 
 async function handleGetPlatform(ctx: AppContext) {
   const config = ctx.store.read();
-  const audioInv = await (ctx.audio.listNativeOutputs?.() ?? ctx.platform.inspectAudioDevices());
+  const [remoteInfo, audioInv] = await Promise.all([
+    ctx.platform.resolveRemotePlatform ? ctx.platform.resolveRemotePlatform().catch(() => null) : Promise.resolve(null),
+    ctx.audio.listNativeOutputs?.() ?? ctx.platform.inspectAudioDevices(),
+  ]);
+  const platformName = remoteInfo?.platform ?? ctx.platform.platform;
+  const displayName =
+    remoteInfo?.platform === "macos"
+      ? "macOS"
+      : remoteInfo?.platform === "windows"
+        ? "Windows"
+        : remoteInfo?.platform === "linux"
+          ? "Linux"
+          : ctx.platform.displayName;
   return {
     ok: true as const,
-    platform: ctx.platform.platform,
-    displayName: ctx.platform.displayName,
+    platform: platformName,
+    displayName,
     modules: config.modules,
     usbHubBinding: config.usbHubBinding,
-    kvmProviders: {
-      deskflow: Boolean(ctx.platform.detectKvmBinary("deskflow")),
-      inputLeap: Boolean(ctx.platform.detectKvmBinary("input-leap")),
-    },
+    kvmProviders: remoteInfo
+      ? {
+          deskflow: Boolean(remoteInfo.kvmBinaries.deskflow),
+          inputLeap: Boolean(remoteInfo.kvmBinaries.inputLeap),
+        }
+      : {
+          deskflow: Boolean(ctx.platform.detectKvmBinary("deskflow")),
+          inputLeap: Boolean(ctx.platform.detectKvmBinary("input-leap")),
+        },
     audio: audioInv ?? { defaultOutput: "", outputs: [], inputs: [] },
   };
 }

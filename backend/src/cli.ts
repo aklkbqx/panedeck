@@ -226,7 +226,7 @@ function renderServiceTemplate(platform: NodeJS.Platform): {
       `    <string>${escapeXml(join(BACKEND_ROOT, "src", "index.ts"))}</string>`,
       `  </array>`,
       `  <key>WorkingDirectory</key><string>${escapeXml(BACKEND_ROOT)}</string>`,
-      `  <key>EnvironmentVariables</key><dict><key>HOST</key><string>127.0.0.1</string><key>PORT</key><string>${LISTEN_PORT}</string></dict>`,
+      `  <key>EnvironmentVariables</key><dict><key>HOST</key><string>127.0.0.1</string><key>PORT</key><string>${LISTEN_PORT}</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>`,
       `  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>`,
       `</dict></plist>`,
     ].join("\n");
@@ -242,12 +242,17 @@ function renderServiceTemplate(platform: NodeJS.Platform): {
   const raw = existsSync(templatePath)
     ? readFileSync(templatePath, "utf8")
     : `[Unit]\nDescription=PaneDeck Universal Display & KVM Console\nAfter=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=%h/.local/share/panedeck/backend\nExecStart=/usr/local/bin/panedeck\nRestart=on-failure\n\n[Install]\nWantedBy=default.target`;
+  const quoteSystemd = (arg: string) =>
+    /[\s"\\]/.test(arg) ? `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : arg;
   return {
     manager: "systemd-user",
     targetPath,
     content: raw
-      .replace(/\/usr\/local\/bin\/panedeck/g, `${bunBin} run ${join(BACKEND_ROOT, "src", "index.ts")}`)
-      .replace(/%h\/\.local\/share\/panedeck\/backend/g, BACKEND_ROOT),
+      .replace(
+        /\/usr\/local\/bin\/panedeck/g,
+        `${quoteSystemd(bunBin)} run ${quoteSystemd(join(BACKEND_ROOT, "src", "index.ts"))}`
+      )
+      .replace(/%h\/\.local\/share\/panedeck\/backend/g, quoteSystemd(BACKEND_ROOT)),
   };
 }
 

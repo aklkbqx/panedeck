@@ -36,15 +36,6 @@ export function isBearerBlockedInTunnel(
   return authCtx.viaBearer && tier === "tunnel" && process.env.PANEDECK_ALLOW_BEARER_REMOTE !== "1";
 }
 
-function isTunnelOriginAllowed(origin: string, publicHost: string): boolean {
-  try {
-    return new URL(origin).origin === new URL(publicHost).origin;
-  } catch {
-    // Fail-closed: malformed Origin or publicHost URL denies the tunnel WS upgrade.
-    return false;
-  }
-}
-
 export function sanitizeViewportInput(raw: unknown): RemoteViewportSpec | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const v = raw as Record<string, unknown>;
@@ -104,6 +95,9 @@ export function guardRemoteWsUpgrade(
   server: Parameters<RemoteRouteContext["resolvePeerIp"]>[1],
   upgradeMeta: WeakMap<Request, RemoteWsUpgradeMeta>
 ) {
+  // Elysia's Bun WS adapter runs route beforeHandle twice (lifecycle + handler); stay idempotent per Request.
+  if (upgradeMeta.has(request)) return undefined;
+
   const reqUrl = new URL(request.url);
   if (reqUrl.searchParams.has("token") || reqUrl.searchParams.has("ticket")) {
     set.status = 410;
@@ -120,10 +114,20 @@ export function guardRemoteWsUpgrade(
   const tier = ctx.securityTierOverride ?? cfg.securityTier;
   const origin = request.headers.get("origin");
   if (origin) {
-    const allowed =
-      tier === "tunnel"
-        ? isTunnelOriginAllowed(origin, cfg.publicHost)
-        : ctx.isAllowedOrigin(origin, request.headers.get("host"));
+    let allowed = ctx.isAllowedOrigin(origin, request.headers.get("host"));
+    if (allowed && tier === "tunnel") {
+      try {
+        const u = new URL(origin);
+        const h = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        const isLoopback = h === "localhost" || h === "127.0.0.1" || h === "::1";
+        if (u.protocol !== "https:" && !isLoopback) {
+          allowed = false;
+        }
+      } catch {
+        // Fail-closed: malformed Origin header denies tunnel WS upgrade.
+        allowed = false;
+      }
+    }
     if (!allowed) {
       set.status = 403;
       return { ok: false as const, error: "origin_not_allowed" };

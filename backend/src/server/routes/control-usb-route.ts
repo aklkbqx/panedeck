@@ -56,55 +56,85 @@ async function routeUsbToMac(
   const finalInput = parseIntStrict(body.returnToInput, 0, 255) ?? config.modes.mac.inputVcp;
   const firstInput = configuredBounce !== null ? configuredBounce : finalInput;
 
-  const r1 = await sendVcpWithRelay("0x60", firstInput);
-  if (!r1.ok) {
-    const durationMs = Date.now() - startedAt;
-    ctx.logger.error("usb", "usb.route", "Failed USB bounce to Primary Host", {
-      durationMs,
-      meta: { target: "mac", error: r1.error },
-    });
-    set.status = 502;
-    return { ok: false, moved: false, error: String(r1.error ?? "usb_bounce_failed") };
-  }
-
-  let hubAttached = false;
-  await ctx.waitMs(700);
-  for (let i = 0; i < 12; i++) {
-    const hub = await ctx.checkUsb();
-    if (hub.hubAttachedToMac) {
-      hubAttached = true;
-      break;
+  ctx.armLocalDdcQuietWindow(5500);
+  const releaseWake = ctx.holdWake(14);
+  try {
+    const r1 = await sendVcpWithRelay("0x60", firstInput);
+    if (!r1.ok) {
+      const durationMs = Date.now() - startedAt;
+      ctx.logger.error("usb", "usb.route", "Failed USB bounce to Primary Host", {
+        durationMs,
+        meta: { target: "mac", error: r1.error },
+      });
+      set.status = 502;
+      return { ok: false, moved: false, error: String(r1.error ?? "usb_bounce_failed") };
     }
-    await ctx.waitMs(320);
+
+    let hubAttached = false;
+    await ctx.waitMs(700);
+    for (let i = 0; i < 12; i++) {
+      const hub = await ctx.checkUsb();
+      if (hub.hubAttachedToMac) {
+        hubAttached = true;
+        break;
+      }
+      await ctx.waitMs(320);
+    }
+
+    let returnFailed: string | undefined;
+    if (finalInput !== firstInput) {
+      const rFinal = await sendVcpWithRelay("0x60", finalInput);
+      if (!rFinal.ok) returnFailed = String(rFinal.error ?? "return_input_failed");
+    }
+
+    const finalHub = await ctx.checkUsb();
+    const moved = hubAttached || finalHub.hubAttachedToMac;
+    const durationMs = Date.now() - startedAt;
+    if (returnFailed) {
+      ctx.logger.error("usb", "usb.route", `USB bounce moved, but failed returning input to ${toHexByte(finalInput)}`, {
+        durationMs,
+        meta: { target: "mac", error: returnFailed, moved, finalInputHex: toHexByte(finalInput) },
+      });
+      set.status = 502;
+      return {
+        ok: false,
+        target: "mac" as const,
+        ...(configuredBounce !== null ? { bouncedVia: toHexByte(configuredBounce) } : {}),
+        finalInputHex: toHexByte(finalInput),
+        hubAttachedToMac: finalHub.hubAttachedToMac,
+        usbVcpSent,
+        moved,
+        error: returnFailed,
+        usbHub: finalHub,
+        durationMs,
+      };
+    }
+
+    ctx.logger.record({
+      level: moved ? "info" : "warn",
+      category: "usb",
+      action: "usb.route",
+      ok: moved,
+      durationMs,
+      message: moved ? "USB hub routed to Primary Host" : "USB hub stayed on Peer Host (OSD KVM locked)",
+      meta: { target: "mac", usbVcpSent, moved, peripherals: finalHub.peripherals.length },
+    });
+    ctx.emitEvent("state_changed", { reason: "usb_route", target: "mac", moved });
+    return {
+      ok: true,
+      target: "mac" as const,
+      ...(configuredBounce !== null ? { bouncedVia: toHexByte(configuredBounce) } : {}),
+      finalInputHex: toHexByte(finalInput),
+      hubAttachedToMac: finalHub.hubAttachedToMac,
+      usbVcpSent,
+      moved,
+      reason: moved ? undefined : "osd_kvm_locked_on_windows",
+      usbHub: finalHub,
+      durationMs,
+    };
+  } finally {
+    releaseWake();
   }
-
-  if (finalInput !== firstInput) await sendVcpWithRelay("0x60", finalInput);
-
-  const finalHub = await ctx.checkUsb();
-  const moved = hubAttached || finalHub.hubAttachedToMac;
-  const durationMs = Date.now() - startedAt;
-  ctx.logger.record({
-    level: moved ? "info" : "warn",
-    category: "usb",
-    action: "usb.route",
-    ok: moved,
-    durationMs,
-    message: moved ? "USB hub routed to Primary Host" : "USB hub stayed on Peer Host (OSD KVM locked)",
-    meta: { target: "mac", usbVcpSent, moved, peripherals: finalHub.peripherals.length },
-  });
-  ctx.emitEvent("state_changed", { reason: "usb_route", target: "mac", moved });
-  return {
-    ok: true,
-    target: "mac" as const,
-    ...(configuredBounce !== null ? { bouncedVia: toHexByte(configuredBounce) } : {}),
-    finalInputHex: toHexByte(finalInput),
-    hubAttachedToMac: finalHub.hubAttachedToMac,
-    usbVcpSent,
-    moved,
-    reason: moved ? undefined : "osd_kvm_locked_on_windows",
-    usbHub: finalHub,
-    durationMs,
-  };
 }
 
 async function routeUsbToWindows(
@@ -160,11 +190,34 @@ async function routeUsbToWindows(
     await ctx.waitMs(300);
   }
 
-  if (returnTo !== null && returnTo !== winInput) await sendVcpWithRelay("0x60", returnTo);
+  let returnFailed: string | undefined;
+  if (returnTo !== null && returnTo !== winInput) {
+    const rReturn = await sendVcpWithRelay("0x60", returnTo);
+    if (!rReturn.ok) returnFailed = String(rReturn.error ?? "return_input_failed");
+  }
   ctx.invalidateDdcCache();
   const finalHub = await ctx.checkUsb();
   const moved = movedToWin || !finalHub.hubAttachedToMac;
   const durationMs = Date.now() - startedAt;
+  if (returnFailed) {
+    ctx.logger.error("usb", "usb.route", `USB routed to Peer Host, but failed returning input to ${toHexByte(returnTo!)}`, {
+      durationMs,
+      meta: { target: "windows", error: returnFailed, moved, finalInputHex: toHexByte(returnTo!) },
+    });
+    set.status = 502;
+    return {
+      ok: false,
+      target: "windows" as const,
+      ...(bouncedVia ? { bouncedVia } : {}),
+      finalInputHex: toHexByte(returnTo ?? winInput),
+      hubAttachedToMac: finalHub.hubAttachedToMac,
+      usbVcpSent,
+      moved,
+      error: returnFailed,
+      usbHub: finalHub,
+      durationMs,
+    };
+  }
   ctx.logger.record({
     level: moved ? "info" : "warn",
     category: "usb",

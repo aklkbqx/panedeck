@@ -87,6 +87,8 @@ export interface CreateRemoteSessionResponse {
 export interface RemoteSessionsListResponse {
   ok: boolean;
   sessions?: RemoteSessionView[];
+  maxSessions?: number;
+  gatewayConfigured?: boolean;
   error?: string;
 }
 

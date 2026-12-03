@@ -297,14 +297,19 @@ function handleRemoteRequest(
   body: Record<string, unknown>
 ): Response | null {
   if (method === "GET" && path === "/api/remote/sessions") {
-    return store.bridge.jsonResponse({ ok: true, sessions: store.remoteSessions });
+    return store.bridge.jsonResponse({
+      ok: true,
+      maxSessions: 2,
+      gatewayConfigured: true,
+      sessions: store.remoteSessions,
+    });
   }
   if (method === "POST" && path === "/api/remote/sessions/kill-all") {
-    const killedCount = store.remoteSessions.length;
+    const killed = store.remoteSessions.length;
     store.remoteSessions = [];
     store.bridge.emitEvent("remote_sessions_changed", { sessions: store.remoteSessions });
-    store.bridge.appendLog("warn", "system", "remote.killAll", true, `Terminated ${killedCount} demo remote session(s)`);
-    return store.bridge.jsonResponse({ ok: true, killedCount });
+    store.bridge.appendLog("warn", "system", "remote.killAll", true, `Terminated ${killed} demo remote session(s)`);
+    return store.bridge.jsonResponse({ ok: true, killed, ticketsCleared: 0 });
   }
   const resumeMatch = path.match(/^\/api\/remote\/sessions\/([^/]+)\/resume$/);
   if (resumeMatch && method === "POST") {

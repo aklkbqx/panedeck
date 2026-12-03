@@ -156,7 +156,8 @@ export async function runActivateMode(cs: ConsoleActionDeps, modeId: "mac" | "sp
 
   let res: ModeSwitchRes;
   try {
-    res = await postMode(modeId);
+    const svc = cs.activeDisplayRef.current.serviceIndex;
+    res = await postMode(modeId, typeof svc === "number" ? { serviceIndex: svc } : undefined);
   } catch {
     res = { ok: false, error: "network_error" };
   } finally {

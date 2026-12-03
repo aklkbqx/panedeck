@@ -1,4 +1,4 @@
-import { client, deckFetch, origin } from "./api-client";
+import { deckFetch, origin } from "./api-client";
 import type {
   AudioDirection,
   AudioState,
@@ -101,6 +101,7 @@ export async function postVcp(
     error?: string;
     message?: string;
     current?: number;
+    written?: number;
     syncedCount?: number;
   }>("/api/vcp", {
     method: "POST",
@@ -141,15 +142,24 @@ export function extractEdenError(errValue: unknown, fallback: string): string {
   return fallback;
 }
 
-export async function getVcpDirect(code: string) {
-  const { data, error } = await client.api.vcp({ code }).get();
-  if (error) return { ok: false, error: extractEdenError(error.value, "request_failed") };
-  return data as Record<string, unknown>;
+export async function getVcpDirect(
+  code: string,
+  opts?: { serviceIndex?: number | null }
+) {
+  const qs =
+    typeof opts?.serviceIndex === "number" ? `?service=${opts.serviceIndex}` : "";
+  const { data } = await deckFetch<Record<string, unknown>>(
+    `/api/vcp/${encodeURIComponent(code)}${qs}`
+  );
+  if (!data || typeof data !== "object") {
+    return { ok: false, error: "request_failed" };
+  }
+  return data;
 }
 
 export async function postMode(
   modeId: "mac" | "split" | "windows",
-  opts?: number | { inputVcp?: number; sync?: boolean }
+  opts?: number | { inputVcp?: number; sync?: boolean; serviceIndex?: number | null }
 ) {
   const payload =
     typeof opts === "number"
@@ -158,11 +168,10 @@ export async function postMode(
         ? {
             ...(opts.inputVcp !== undefined ? { inputVcp: opts.inputVcp } : {}),
             ...(opts.sync !== undefined ? { sync: opts.sync } : {}),
+            ...(typeof opts.serviceIndex === "number" ? { serviceIndex: opts.serviceIndex } : {}),
           }
         : {};
-  const { data, error } = await client.api.mode({ modeId }).post(payload);
-  if (error) return { ok: false, error: extractEdenError(error.value, "mode_switch_failed") };
-  return data as {
+  const { data } = await deckFetch<{
     ok: boolean;
     mode?: "mac" | "split" | "windows";
     syncing?: boolean;
@@ -201,13 +210,21 @@ export async function postMode(
     durationMs?: number;
     timings?: Record<string, number>;
     error?: string;
-  };
+  }>(`/api/mode/${encodeURIComponent(modeId)}`, {
+    method: "POST",
+    body: payload,
+  });
+  return data;
 }
 
 export async function postFixMirror() {
-  const { data, error } = await client.api.display.mirror.post();
-  if (error) return { ok: false, error: extractEdenError(error.value, "mirror_failed") };
-  return data as { ok: boolean; mirroredCount?: number; panelCount?: number; error?: string };
+  const { data } = await deckFetch<{
+    ok: boolean;
+    mirroredCount?: number;
+    panelCount?: number;
+    error?: string;
+  }>("/api/display/mirror", { method: "POST" });
+  return data;
 }
 
 export async function postRetrainDisplay() {
@@ -218,101 +235,88 @@ export async function postRetrainDisplay() {
     display?: DisplaySummary;
     durationMs?: number;
     error?: string;
-  }>("/api/display/retrain", { method: "POST", timeoutMs: 18_000 });
+  }>("/api/display/retrain", { method: "POST", timeoutMs: 30_000 });
   return data;
 }
 
 export async function postKvmStart() {
-  const { data, error } = await client.api.kvm.start.post();
-  if (error) {
-    const val = (error.value && typeof error.value === "object" ? error.value : {}) as {
-      kvm?: KvmStatus;
-    };
-    return {
-      ok: false,
-      running: Boolean(val.kvm?.serverRunning),
-      ...(val.kvm ? { kvm: val.kvm } : {}),
-      error: extractEdenError(error.value, "kvm_start_failed"),
-    };
-  }
-  return data as {
+  const { data } = await deckFetch<{
     ok: boolean;
-    running: boolean;
+    running?: boolean;
     windowsSynced?: boolean;
     kvm?: KvmStatus;
     error?: string;
+  }>("/api/kvm/start", { method: "POST" });
+  return {
+    ...data,
+    ok: Boolean(data?.ok),
+    running: Boolean(data?.running ?? data?.kvm?.serverRunning),
   };
 }
 
 export async function postKvmStop() {
-  const { data, error } = await client.api.kvm.stop.post();
-  if (error) return { ok: false, running: false, error: extractEdenError(error.value, "kvm_stop_failed") };
-  return data as {
+  const { data } = await deckFetch<{
     ok: boolean;
-    running: boolean;
+    running?: boolean;
     windowsSynced?: boolean;
     kvm?: KvmStatus;
     error?: string;
+  }>("/api/kvm/stop", { method: "POST" });
+  return {
+    ...data,
+    ok: Boolean(data?.ok),
+    running: Boolean(data?.running ?? data?.kvm?.serverRunning),
   };
 }
 
 export async function postAudioStart() {
-  const { data, error } = await client.api.audio.start.post();
-  if (error) {
-    const val = (error.value && typeof error.value === "object" ? error.value : {}) as {
-      audio?: AudioStatus;
-      active?: boolean;
-      state?: AudioState;
-    };
-    return {
-      ok: false,
-      active: Boolean(val.active),
-      state: (val.state ?? "stopped") as AudioState,
-      ...(val.audio ? { audio: val.audio } : {}),
-      error: extractEdenError(error.value, "audio_start_failed"),
-    };
-  }
-  return data as {
+  const { data } = await deckFetch<{
     ok: boolean;
-    active: boolean;
-    state: AudioState;
+    active?: boolean;
+    state?: AudioState;
     direction?: AudioDirection;
     windowsSynced?: boolean;
     audio?: AudioStatus;
     error?: string;
+  }>("/api/audio/start", { method: "POST" });
+  return {
+    ...data,
+    ok: Boolean(data?.ok),
+    active: Boolean(data?.active ?? data?.audio?.active),
+    state: (data?.state ?? data?.audio?.state ?? "stopped") as AudioState,
   };
 }
 
 export async function postAudioStop() {
-  const { data, error } = await client.api.audio.stop.post();
-  if (error)
-    return {
-      ok: false,
-      active: false,
-      state: "stopped" as AudioState,
-      error: extractEdenError(error.value, "audio_stop_failed"),
-    };
-  return data as {
+  const { data } = await deckFetch<{
     ok: boolean;
-    active: boolean;
-    state: AudioState;
+    active?: boolean;
+    state?: AudioState;
     windowsSynced?: boolean;
     windowsRestoredMonitor?: boolean;
     audio?: AudioStatus;
     error?: string;
+  }>("/api/audio/stop", { method: "POST" });
+  return {
+    ...data,
+    ok: Boolean(data?.ok),
+    active: Boolean(data?.active ?? data?.audio?.active),
+    state: (data?.state ?? data?.audio?.state ?? "stopped") as AudioState,
   };
 }
 
 export async function postWorkflowStopAll() {
-  const { data, error } = await client.api.workflow["stop-all"].post();
-  if (error) return { ok: false, error: extractEdenError(error.value, "workflow_stop_failed") };
-  return data as { ok: boolean; kvm?: KvmStatus; audio?: AudioStatus; error?: string };
+  const { data } = await deckFetch<{
+    ok: boolean;
+    kvm?: KvmStatus;
+    audio?: AudioStatus;
+    error?: string;
+  }>("/api/workflow/stop-all", { method: "POST" });
+  return data;
 }
 
 export async function postKvmSwapLayout() {
-  const { data, error } = await client.api.kvm["swap-layout"].post();
-  if (error) return { ok: false, error: extractEdenError(error.value, "swap_failed") };
-  return data as {
+  const { data } = await deckFetch<{
     ok: boolean;
     layout?: SplitLayout;
     pbpSwapped?: boolean;
@@ -322,31 +326,46 @@ export async function postKvmSwapLayout() {
     kvm?: KvmStatus;
     config?: PublicMonitorConfig;
     error?: string;
-  };
+  }>("/api/kvm/swap-layout", { method: "POST" });
+  return data;
 }
 
 export async function postWakeWindows() {
-  const { data, error } = await client.api.windows.wake.post();
-  if (error) return { ok: false, via: "error", error: extractEdenError(error.value, "wake_failed") };
-  return data as { ok: boolean; via: string; output?: string; error?: string };
+  const { data } = await deckFetch<{
+    ok: boolean;
+    via?: string;
+    output?: string;
+    error?: string;
+  }>("/api/windows/wake", { method: "POST" });
+  return {
+    ...data,
+    ok: Boolean(data?.ok),
+    via: data?.via ?? (data?.ok ? "wol" : "error"),
+  };
 }
 
 export async function postUsbRoute(target: "mac" | "windows", returnToInput?: number) {
-  const { data, error } = await client.api["usb-route"].post({
-    target,
-    ...(returnToInput !== undefined ? { returnToInput } : {}),
-  });
-  if (error) return { ok: false, moved: false, error: extractEdenError(error.value, "usb_route_failed") };
-  return data as {
+  const { data } = await deckFetch<{
     ok: boolean;
     target?: "mac" | "windows";
     bouncedVia?: string;
     finalInputHex?: string;
     hubAttachedToMac?: boolean;
-    moved: boolean;
+    moved?: boolean;
     reason?: string;
     usbHub?: UsbHubStatus;
     error?: string;
+  }>("/api/usb-route", {
+    method: "POST",
+    body: {
+      target,
+      ...(returnToInput !== undefined ? { returnToInput } : {}),
+    },
+  });
+  return {
+    ...data,
+    ok: Boolean(data?.ok),
+    moved: Boolean(data?.moved),
   };
 }
 
@@ -364,22 +383,32 @@ export async function postMacro(
   return data;
 }
 
-export async function postScan() {
-  const { data, error } = await client.api.scan.post();
-  if (error) return { ok: false, error: extractEdenError(error.value, "scan_failed") };
-  return data as {
+export async function postScan(opts?: { serviceIndex?: number | null }) {
+  const qs =
+    typeof opts?.serviceIndex === "number" ? `?service=${opts.serviceIndex}` : "";
+  const { data } = await deckFetch<{
     ok: boolean;
     values?: Record<string, { current: number; max: number }>;
     results?: Array<Record<string, unknown>>;
     error?: string;
-  };
+  }>(`/api/scan${qs}`, { method: "POST" });
+  return data;
 }
 
-export async function fetchCapabilities(refresh = false) {
-  const { data, error } = await client.api.capabilities.get({
-    query: refresh ? { refresh: "1" } : {},
-  });
-  if (error) return { ok: false, error: extractEdenError(error.value, "caps_failed") };
-  return data as { ok: boolean; capabilities?: string; cached?: boolean; error?: string };
+export async function fetchCapabilities(
+  refresh = false,
+  opts?: { serviceIndex?: number | null }
+) {
+  const qs = new URLSearchParams();
+  if (refresh) qs.set("refresh", "1");
+  if (typeof opts?.serviceIndex === "number") qs.set("service", String(opts.serviceIndex));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const { data } = await deckFetch<{
+    ok: boolean;
+    capabilities?: string;
+    cached?: boolean;
+    error?: string;
+  }>(`/api/capabilities${suffix}`);
+  return data;
 }
 export const getCapabilities = fetchCapabilities;

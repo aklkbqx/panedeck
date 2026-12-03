@@ -104,7 +104,16 @@ pub fn parse_json_string(src: &str, pos: usize) -> Option<(String, usize)> {
     None
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 fn skip_json_value(src: &str, pos: usize) -> Option<usize> {
+    skip_json_value_depth(src, pos, 0)
+}
+
+fn skip_json_value_depth(src: &str, pos: usize, depth: usize) -> Option<usize> {
+    if depth >= MAX_JSON_DEPTH {
+        return None;
+    }
     let bytes = src.as_bytes();
     let i = skip_ws(bytes, pos);
     let b = *bytes.get(i)?;
@@ -121,7 +130,7 @@ fn skip_json_value(src: &str, pos: usize) -> Option<usize> {
                 if bytes.get(cur) != Some(&b':') {
                     return None;
                 }
-                cur = skip_json_value(src, cur + 1)?;
+                cur = skip_json_value_depth(src, cur + 1, depth + 1)?;
                 cur = skip_ws(bytes, cur);
                 match bytes.get(cur) {
                     Some(&b',') => cur = skip_ws(bytes, cur + 1),
@@ -136,7 +145,7 @@ fn skip_json_value(src: &str, pos: usize) -> Option<usize> {
                 return Some(cur + 1);
             }
             loop {
-                cur = skip_json_value(src, cur)?;
+                cur = skip_json_value_depth(src, cur, depth + 1)?;
                 cur = skip_ws(bytes, cur);
                 match bytes.get(cur) {
                     Some(&b',') => cur = skip_ws(bytes, cur + 1),
@@ -296,5 +305,18 @@ mod tests {
         assert_eq!(extract_json_scalar(body, "broadcast"), Some(JsonScalar::Null));
         assert_eq!(extract_json_scalar(body, "serviceIndex"), Some(JsonScalar::Number("1".into())));
         assert_eq!(extract_json_scalar(body, "missing"), None);
+    }
+
+    #[test]
+    fn rejects_deeply_nested_json_without_stack_overflow() {
+        let nested_arr = format!("{{\"x\":{}{},\"code\":\"0x10\"}}", "[".repeat(128), "]".repeat(128));
+        assert_eq!(extract_json_scalar(&nested_arr, "code"), None);
+        assert_eq!(parse_rpc_line(&nested_arr), None);
+
+        let nested_obj = format!("{{\"a\":{}\"z\":1{},\"code\":\"0x10\"}}", "{\"k\":".repeat(128), "}".repeat(128));
+        assert_eq!(extract_json_scalar(&nested_obj, "code"), None);
+
+        let ok_shallow = format!("{{\"x\":{}{},\"code\":\"0x10\"}}", "[".repeat(8), "]".repeat(8));
+        assert_eq!(extract_json_scalar(&ok_shallow, "code"), Some(JsonScalar::String("0x10".into())));
     }
 }

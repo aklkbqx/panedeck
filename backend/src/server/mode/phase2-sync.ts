@@ -24,6 +24,38 @@ export interface Phase2SharedParams {
   timings: Record<string, number>;
 }
 
+const activeSyncMonitors = new WeakMap<AppContext["runtime"], { syncId: number; monitorKey: string }>();
+
+/** Records which monitor owns the active Phase 2 sync slot so superseded Phase 1 failures can clean it safely. */
+export function markActiveSyncMonitor(
+  runtime: AppContext["runtime"],
+  syncId: number,
+  monitorKey: string
+): void {
+  activeSyncMonitors.set(runtime, { syncId, monitorKey });
+}
+
+/** Clears stale activeSyncState when a superseding transition on the same monitor fails or aborts before Phase 2. */
+export function clearStaleActiveSyncForMonitor(
+  ctx: AppContext,
+  monitorKey: string,
+  myGen: number
+): void {
+  if (!ctx.runtime.activeSyncState.active) return;
+  const tracked = activeSyncMonitors.get(ctx.runtime);
+  if (tracked && tracked.monitorKey !== monitorKey) return;
+  if (ctx.runtime.activeSyncState.syncId > myGen) return;
+  activeSyncMonitors.delete(ctx.runtime);
+  ctx.emitSyncStatus({
+    active: false,
+    syncId: myGen,
+    mode: null,
+    phase: null,
+    startedAt: null,
+    targets: { usb: false, kvm: false, audio: false },
+  });
+}
+
 /** Releases wake lock, clears active Phase 2 controller & sync state, and refreshes caches. */
 export function finalizePhase2(
   ctx: AppContext,
@@ -37,6 +69,9 @@ export function finalizePhase2(
 ) {
   wake.release();
   clearPhase2Controller(ctx.runtime, monitorKey, controller);
+  if (activeSyncMonitors.get(ctx.runtime)?.syncId === myGen) {
+    activeSyncMonitors.delete(ctx.runtime);
+  }
   if (!isStale() && ctx.runtime.activeSyncState.active && ctx.runtime.activeSyncState.syncId === myGen) {
     ctx.emitSyncStatus({
       active: false,

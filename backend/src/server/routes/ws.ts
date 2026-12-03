@@ -54,6 +54,7 @@ function guardWsUpgrade(
   upgradeMeta: WeakMap<Request, WsUpgradeMeta>,
   upgradeLimiter: SlidingRateLimiter
 ) {
+  if (upgradeMeta.has(request)) return undefined;
   const reqUrl = new URL(request.url);
   if (reqUrl.searchParams.has("token")) {
     set.status = 410;

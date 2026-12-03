@@ -19,6 +19,12 @@ echo "==> Building native workers, Rust CLI/TUI + web bundle..."
 cd "$REPO_ROOT"
 bun run build
 
+UNAME_S="$(uname -s)"
+EXT=""
+if [[ "${UNAME_S}" == MINGW* || "${UNAME_S}" == MSYS* || "${UNAME_S}" == CYGWIN* || "${OS:-}" == "Windows_NT" ]]; then
+  EXT=".exe"
+fi
+
 export COPYFILE_DISABLE=1
 TAR_ITEMS=(
   LICENSE
@@ -35,8 +41,8 @@ TAR_ITEMS=(
   backend/package.json
   backend/src
   backend/data/config.default.json
-  backend/native/panedeck-hw-bin
-  backend/native/panedeck-bin
+  "backend/native/panedeck-hw-bin${EXT}"
+  "backend/native/panedeck-bin${EXT}"
   web/dist
 )
 
@@ -51,11 +57,15 @@ fi
 VERIFY_DIR="$(mktemp -d)"
 trap 'rm -rf "$VERIFY_DIR"' EXIT
 tar -xzf "$TARBALL" -C "$VERIFY_DIR"
-"${VERIFY_DIR}/backend/native/panedeck-hw-bin" info | grep -q '"ok":true'
-"${VERIFY_DIR}/backend/native/panedeck-bin" --version >/dev/null
-PANEDECK_HW_SIM=1 "${VERIFY_DIR}/backend/native/panedeck-bin" status --direct --json | grep -q '"ok":true'
+"${VERIFY_DIR}/backend/native/panedeck-hw-bin${EXT}" info | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
+"${VERIFY_DIR}/backend/native/panedeck-bin${EXT}" --version >/dev/null
+PANEDECK_HW_SIM=1 "${VERIFY_DIR}/backend/native/panedeck-bin${EXT}" status --direct --json | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
 
-(cd "$DIST_DIR" && shasum -a 256 "$(basename "$TARBALL")" > SHA256SUMS.txt)
+if command -v shasum >/dev/null 2>&1; then
+  (cd "$DIST_DIR" && shasum -a 256 "$(basename "$TARBALL")" > SHA256SUMS.txt)
+else
+  (cd "$DIST_DIR" && sha256sum "$(basename "$TARBALL")" > SHA256SUMS.txt)
+fi
 echo "==> Release archive verified & ready: ${TARBALL}"
 echo "==> Optional standalone binary bundle: bun run package:standalone -- --version ${VERSION}"
 echo "==> Next: inspect SHA256SUMS.txt and publish via: gh release create ${VERSION} ${DIST_DIR}/*"

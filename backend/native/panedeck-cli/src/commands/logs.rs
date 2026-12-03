@@ -137,7 +137,11 @@ fn parse_matching_log_entry(
     search_filter: Option<&str>,
 ) -> Option<crate::transport::LogEntry> {
     let val = serde_json::from_str::<Value>(data).ok()?;
-    let entry = serde_json::from_value::<crate::transport::LogEntry>(val).ok()?;
+    let inner = val.get("entry").unwrap_or(&val);
+    let entry = serde_json::from_value::<crate::transport::LogEntry>(inner.clone()).ok()?;
+    if entry.id.is_empty() && entry.message.is_empty() && entry.action.is_empty() {
+        return None;
+    }
     if let Some(lf) = level_filter {
         if entry.level.to_ascii_lowercase() != lf {
             return None;
@@ -156,4 +160,25 @@ fn parse_matching_log_entry(
         }
     }
     Some(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unwraps_sse_log_entry_envelope_and_supports_bare_fallback() {
+        let wrapped = r#"{"entry":{"id":"l-1","ts":"2026-12-03T07:00:00Z","level":"warn","category":"ddc","action":"vcp.set","ok":true,"message":"DDC retry succeeded"}}"#;
+        let parsed = parse_matching_log_entry(wrapped, Some("warn"), Some("ddc"), Some("retry")).unwrap();
+        assert_eq!(parsed.id, "l-1");
+        assert_eq!(parsed.message, "DDC retry succeeded");
+        assert!(parse_matching_log_entry(wrapped, Some("error"), None, None).is_none());
+
+        let bare = r#"{"id":"l-2","ts":"2026-12-03T07:00:01Z","level":"info","category":"mode","action":"mode.switch","ok":true,"message":"Switched to split"}"#;
+        let parsed_bare = parse_matching_log_entry(bare, None, Some("mode"), None).unwrap();
+        assert_eq!(parsed_bare.id, "l-2");
+
+        // Unrelated/empty payloads must not produce blank ghost log entries
+        assert!(parse_matching_log_entry(r#"{"foo":"bar"}"#, None, None, None).is_none());
+    }
 }

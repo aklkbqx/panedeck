@@ -192,6 +192,12 @@ function mergeOptVcpPair(
   return sanitizeOptVcpPair(code, val);
 }
 
+function cleanServiceLabel(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(trimmed) ? trimmed : fallback;
+}
+
 export function sanitizeSplit(
   input: Partial<SplitModeConfig> | undefined,
   fallback: SplitModeConfig
@@ -243,7 +249,7 @@ export function sanitizeSplit(
     deskflowPort: parseIntStrict(input.deskflowPort, 1024, 65535) ?? fallback.deskflowPort,
     windowsHost: cleanHost(input.windowsHost, fallback.windowsHost),
     windowsToolsDir: sanitizeWindowsToolsDir(input.windowsToolsDir, fallback.windowsToolsDir),
-    launchAgentLabel: fallback.launchAgentLabel,
+    launchAgentLabel: cleanServiceLabel(input.launchAgentLabel, fallback.launchAgentLabel),
   };
 }
 
@@ -268,9 +274,9 @@ export function sanitizeAudio(input: Partial<AudioShareConfig> | undefined, fall
     windowsUdpPort: parseIntStrict(input.windowsUdpPort, 1024, 65535) ?? fallback.windowsUdpPort,
     outputDevice: typeof input.outputDevice === "string" && input.outputDevice.trim() ? input.outputDevice.trim().slice(0, 64) : fallback.outputDevice,
     macLoopbackDevice: typeof input.macLoopbackDevice === "string" && input.macLoopbackDevice.trim() ? input.macLoopbackDevice.trim().slice(0, 64) : fallback.macLoopbackDevice ?? "BlackHole 2ch",
-    serverLabel: fallback.serverLabel,
-    receiverLabel: fallback.receiverLabel,
-    windowsTaskName: fallback.windowsTaskName,
+    serverLabel: cleanServiceLabel(input.serverLabel, fallback.serverLabel),
+    receiverLabel: cleanServiceLabel(input.receiverLabel, fallback.receiverLabel),
+    windowsTaskName: cleanServiceLabel(input.windowsTaskName, fallback.windowsTaskName),
   };
 }
 

@@ -16,6 +16,7 @@ import { readHostRemoteSecret } from "../remote/providers/shared";
 import { resolveEffectivePrimaryRelay } from "../remote-primary";
 import {
   deriveSubnet24Broadcast,
+  isContainerIsolatedBridge,
   parseArpOutputForIp,
   type TcpProbeOutcome,
 } from "./network-probes";
@@ -311,6 +312,7 @@ export async function dispatchThreeTierWol(deps: {
   fetchImpl: typeof fetch;
   now: () => number;
   knownOfflineHostIds?: ReadonlySet<string>;
+  isContainerIsolated?: () => boolean;
   getWolRelayConfig: () => { url: string; token: string };
   sendUdpWol: (
     mac: string,
@@ -391,6 +393,16 @@ export async function dispatchThreeTierWol(deps: {
         : ["wol", mac];
     const hwRes = await ddc.run(wolArgs);
     if (hwRes.ok) return { ok: true, via: "panedeck-hw", targets: [broadcast] };
+  }
+  if (runtimeMode === "hub") {
+    const isolated = deps.isContainerIsolated ? deps.isContainerIsolated() : isContainerIsolatedBridge();
+    if (isolated) {
+      return {
+        ok: false,
+        via: "none",
+        error: "wol_no_lan_relay_in_container",
+      };
+    }
   }
   const udp = await sendUdpWol(mac, host.broadcastIp ? [host.broadcastIp] : [], port, burst);
   return {

@@ -4,7 +4,9 @@ import type { AuthContext, AuthManager } from "../auth";
 import { BACKEND_ROOT, isPrivateLanHost, type MonitorConfig } from "../config";
 import { getLocalInterfaceIps, type DdcStatusResponse } from "../ddc";
 
-export const WEB_DIST_DIR = resolve(BACKEND_ROOT, "..", "web", "dist");
+export const WEB_DIST_DIR = process.env.PANEDECK_WEB_DIST_DIR?.trim()
+  ? resolve(process.env.PANEDECK_WEB_DIST_DIR.trim())
+  : resolve(BACKEND_ROOT, "..", "web", "dist");
 
 export const LINK_PREVIEW_CRAWLERS =
   /Linespider|line-poker|facebookexternalhit|Slackbot|Twitterbot|Discordbot|WhatsApp|TelegramBot|LinkedInBot|SkypeUriPreview|bingpreview/i;
@@ -173,7 +175,7 @@ export function createSecurityPolicyHelpers(opts: {
       const u = new URL(originHeader);
       if (u.protocol !== "https:" && u.protocol !== "http:") return false;
       const cfg = store.read();
-      const host = u.hostname.toLowerCase();
+      const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
       let pub: URL | null = null;
       try {
         pub = new URL(cfg.publicHost);
@@ -200,7 +202,7 @@ export function createSecurityPolicyHelpers(opts: {
       if (requestHost && u.host.toLowerCase() === requestHost.trim().toLowerCase() && isHostAllowed(host)) {
         return true;
       }
-      if (host === "localhost" || host === "127.0.0.1") {
+      if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
         return u.port === "" || u.port === String(port) || u.port === "8190";
       }
       if (isPrivateLanHost(host) && (u.port === "" || u.port === String(port) || u.port === "8190")) {

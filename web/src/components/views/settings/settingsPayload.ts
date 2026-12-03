@@ -22,6 +22,7 @@ export interface HostDraft {
   wolPort: 7 | 9;
   wolRelayHostId: string;
   wakeProbePortsRaw: string;
+  wakeTimeoutMs?: number;
   powerCapabilities: HostPowerCapability[];
   usbHubVidPid?: string;
   usbBounceInputVcp?: number | null;
@@ -174,6 +175,7 @@ export function hostNodeToDraft(
     wolPort: host.wolPort === 7 ? 7 : 9,
     wolRelayHostId: host.wolRelayHostId ?? "",
     wakeProbePortsRaw: (host.wakeProbePorts ?? []).join(", "),
+    wakeTimeoutMs: host.wakeTimeoutMs,
     powerCapabilities: host.powerCapabilities ?? ["wol", "lock", "sleep", "remote"],
     usbHubVidPid: host.usbHubVidPid,
     usbBounceInputVcp: host.usbBounceInputVcp,
@@ -224,6 +226,7 @@ function buildHostNodePayload(draft: HostDraft): HostNode {
     wolPort: draft.wolPort,
     ...(draft.wolRelayHostId ? { wolRelayHostId: draft.wolRelayHostId } : {}),
     ...(probePorts ? { wakeProbePorts: probePorts } : {}),
+    ...(typeof draft.wakeTimeoutMs === "number" ? { wakeTimeoutMs: draft.wakeTimeoutMs } : {}),
     powerCapabilities: draft.powerCapabilities,
     remote: {
       enabled: draft.remote.enabled,
@@ -244,7 +247,12 @@ function buildHostNodePayload(draft: HostDraft): HostNode {
   };
 }
 
-export function buildSettingsPutPayload(config: PublicMonitorConfig, d: SettingsDraftValues) {
+export function buildSettingsPutPayload(
+  config: PublicMonitorConfig,
+  d: SettingsDraftValues,
+  opts?: { includeHosts?: boolean }
+) {
+  const includeHosts = opts?.includeHosts !== false;
   return {
     modules: {
       pbp: d.modPbp,
@@ -257,7 +265,7 @@ export function buildSettingsPutPayload(config: PublicMonitorConfig, d: Settings
       remote: d.modRemote,
       remoteProvider: d.remoteProvider,
     },
-    hosts: d.hosts.map(buildHostNodePayload),
+    ...(includeHosts ? { hosts: d.hosts.map(buildHostNodePayload) } : {}),
     modes: {
       mac: {
         ...config.modes.mac,

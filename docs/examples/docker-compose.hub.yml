@@ -10,6 +10,7 @@
 services:
   hub:
     build:
+      # Repository root contains `Dockerfile` for the standalone Hub image
       context: ../..
       dockerfile: Dockerfile
     restart: unless-stopped
@@ -26,14 +27,13 @@ services:
       # Tier 2 L2 WoL micro-relay (RFC1918 or 100.64.0.0/10 Tailscale/WireGuard IP only)
       PANEDECK_WOL_RELAY_URL: ${PANEDECK_WOL_RELAY_URL:-http://192.168.1.2:3851}
       PANEDECK_WOL_RELAY_TOKEN: ${PANEDECK_WOL_RELAY_TOKEN:?set PANEDECK_WOL_RELAY_TOKEN}
-      # Optional directed subnet broadcast fallback (RFC1918 literal IPv4 only)
+      # Optional directed subnet broadcast fallback (RFC1918 literal IPv4 only; requires host-routed LAN)
       PANEDECK_WOL_BROADCAST: ${PANEDECK_WOL_BROADCAST:-192.168.1.255}
-      # Server-side Media Gateway IPC (NEVER browser-editable)
-      PANEDECK_REMOTE_GATEWAY_URL: ${PANEDECK_REMOTE_GATEWAY_URL:-http://127.0.0.1:3860}
+      # Server-side Media Gateway IPC (optional loopback/UDS sidecar; leave blank if unused)
+      PANEDECK_REMOTE_GATEWAY_URL: ${PANEDECK_REMOTE_GATEWAY_URL:-}
       PANEDECK_REMOTE_GATEWAY_TOKEN: ${PANEDECK_REMOTE_GATEWAY_TOKEN:-}
-      # Ephemeral HMAC-SHA1 TURN credential minting (shared with coturn `static-auth-secret`)
-      PANEDECK_TURN_URL: ${PANEDECK_TURN_URL:-turn:turn.example.com:3478}
-      PANEDECK_TURNS_URL: ${PANEDECK_TURNS_URL:-turns:turn.example.com:443?transport=tcp}
+      # Ephemeral HMAC-SHA1 TURN credential minting (comma-separated URLs shared with coturn `static-auth-secret`)
+      PANEDECK_TURN_URLS: ${PANEDECK_TURN_URLS:-turn:turn.example.com:3478,turns:turn.example.com:443?transport=tcp}
       PANEDECK_TURN_SECRET: ${PANEDECK_TURN_SECRET:-}
       PANEDECK_MAX_REMOTE_SESSIONS: ${PANEDECK_MAX_REMOTE_SESSIONS:-2}
     volumes:

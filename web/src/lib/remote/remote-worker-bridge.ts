@@ -11,6 +11,13 @@ export interface RemoteWorkerBridgeCallbacks {
   isCanvasVisible: () => boolean;
 }
 
+interface CachedVideoConfig {
+  codec: string;
+  codedWidth: number;
+  codedHeight: number;
+  description?: ArrayBuffer;
+}
+
 /**
  * Owns the same-origin ES module WebCodecs + WebGPU/WebGL2/Canvas2D Worker lifecycle
  * (`worker-src 'self'`, zero `blob:`) and caches the resolved GPU backend tier.
@@ -19,6 +26,9 @@ export class RemoteWorkerBridge {
   private worker: Worker | null = null;
   private transferred = false;
   private _backend: WorkerRendererBackend | null = null;
+  private lastVideoConfig: CachedVideoConfig | null = null;
+  private lastCrop: { u0: number; v0: number; u1: number; v1: number } | null = null;
+  private lastResize: { width: number; height: number } | null = null;
   private readonly callbacks: RemoteWorkerBridgeCallbacks;
 
   constructor(callbacks: RemoteWorkerBridgeCallbacks) {
@@ -47,8 +57,24 @@ export class RemoteWorkerBridge {
           if (this.callbacks.isCanvasVisible()) {
             this.callbacks.onTelemetry({ rendererBackend: msg.backend });
           }
+          if (this.lastResize) {
+            this.worker?.postMessage({
+              type: "resize_canvas",
+              width: this.lastResize.width,
+              height: this.lastResize.height,
+            });
+          }
+          if (this.lastCrop) {
+            this.worker?.postMessage({ type: "set_crop", ...this.lastCrop });
+          }
+          if (this.lastVideoConfig) {
+            this.postCachedConfigure(this.lastVideoConfig);
+            this.callbacks.onRequestPli("worker_canvas_attached");
+          } else if (this.callbacks.isCanvasVisible()) {
+            this.callbacks.onRequestPli("worker_canvas_attached");
+          }
         } else if (msg.type === "renderer_lost") {
-          this.dispose();
+          this.dispose(false);
           this.callbacks.onTelemetry({ rendererBackend: "video" });
           this.callbacks.onRendererLost();
         } else if (msg.type === "request_pli") {
@@ -68,7 +94,7 @@ export class RemoteWorkerBridge {
       };
       worker.onerror = (ev) => {
         const message = ev.message || "worker_crashed";
-        this.dispose();
+        this.dispose(false);
         this.callbacks.onTelemetry({ rendererBackend: "video" });
         this.callbacks.onWorkerError?.(message);
         this.callbacks.onRendererLost();
@@ -79,15 +105,31 @@ export class RemoteWorkerBridge {
     }
   }
 
-  configure(cfg: {
-    codec: string;
-    codedWidth: number;
-    codedHeight: number;
-    description?: ArrayBuffer;
-  }): void {
+  configure(cfg: CachedVideoConfig): void {
+    this.lastVideoConfig = {
+      codec: cfg.codec,
+      codedWidth: cfg.codedWidth,
+      codedHeight: cfg.codedHeight,
+      ...(cfg.description ? { description: cfg.description.slice(0) } : {}),
+    };
     if (!this.worker) return;
-    const transfer = cfg.description ? [cfg.description] : [];
-    this.worker.postMessage({ type: "configure", ...cfg }, transfer);
+    this.postCachedConfigure(this.lastVideoConfig);
+  }
+
+  private postCachedConfigure(cfg: CachedVideoConfig): void {
+    if (!this.worker) return;
+    const descCopy = cfg.description ? cfg.description.slice(0) : undefined;
+    const transfer = descCopy ? [descCopy] : [];
+    this.worker.postMessage(
+      {
+        type: "configure",
+        codec: cfg.codec,
+        codedWidth: cfg.codedWidth,
+        codedHeight: cfg.codedHeight,
+        ...(descCopy ? { description: descCopy } : {}),
+      },
+      transfer
+    );
   }
 
   pushChunk(timestampUs: number, isKey: boolean, data: ArrayBuffer): void {
@@ -95,10 +137,12 @@ export class RemoteWorkerBridge {
   }
 
   setCrop(u0: number, v0: number, u1: number, v1: number): void {
+    this.lastCrop = { u0, v0, u1, v1 };
     this.worker?.postMessage({ type: "set_crop", u0, v0, u1, v1 });
   }
 
   resize(width: number, height: number): void {
+    this.lastResize = { width, height };
     this.worker?.postMessage({ type: "resize_canvas", width, height });
   }
 
@@ -106,7 +150,7 @@ export class RemoteWorkerBridge {
     this.worker?.postMessage({ type: "request_loupe", normX, normY, zoom });
   }
 
-  dispose(): void {
+  dispose(clearCache = false): void {
     if (this.worker) {
       try {
         this.worker.postMessage({ type: "close" });
@@ -118,5 +162,10 @@ export class RemoteWorkerBridge {
     }
     this.transferred = false;
     this._backend = null;
+    if (clearCache) {
+      this.lastVideoConfig = null;
+      this.lastCrop = null;
+      this.lastResize = null;
+    }
   }
 }

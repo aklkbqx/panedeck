@@ -38,7 +38,7 @@ export interface ConnectedDisplay {
   mirrored: boolean;
   edidMissing?: boolean;
   ddcProbed?: boolean;
-  ddcSupported: boolean;
+  ddcSupported: boolean | null;
   transport: string;
 }
 
@@ -156,6 +156,7 @@ const FAST_LANE_CMDS = new Set([
   "gamma-get",
   "gamma-set",
   "input",
+  "lock-screen",
   "wol",
   "wake",
   "mirror",
@@ -499,11 +500,11 @@ export async function inspectConnectedDisplays(
         isGenericDisplayName(rawName) && !d.builtin && cachedMeta?.name ? cachedMeta.name : rawName;
       const id = typeof d.id === "string" ? d.id : `disp-${items.length}`;
       const ddcProbed = typeof d.ddcProbed === "boolean" ? d.ddcProbed : d.ddcSupported !== null;
-      let ddcSupported: boolean;
+      let ddcSupported: boolean | null;
       let transport: string;
       if (d.ddcSupported === null || d.ddcProbed === false) {
         const prev = lastKnownDdcSupport.get(id);
-        ddcSupported = prev ? prev.ddcSupported : false;
+        ddcSupported = prev ? prev.ddcSupported : Boolean(d.builtin) ? false : null;
         transport = prev ? prev.transport : (typeof d.transport === "string" ? d.transport : "ddc-unprobed");
       } else {
         ddcSupported = Boolean(d.ddcSupported);
@@ -754,11 +755,20 @@ export async function sendPeerVcp(
   relay: PeerRelayConfig,
   codeHex: string,
   value: number,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  opts?: { serviceIndex?: number | null; bypassQuiet?: boolean }
 ): Promise<{ ok: boolean; error?: string; data?: unknown; durationMs?: number }> {
+  const body: Record<string, unknown> = {
+    code: codeHex,
+    value,
+    bypassQuiet: opts?.bypassQuiet ?? true,
+  };
+  if (typeof opts?.serviceIndex === "number" && Number.isInteger(opts.serviceIndex)) {
+    body.serviceIndex = opts.serviceIndex;
+  }
   const res = await callPeerRelayAction(relay, "/vcp", {
     method: "POST",
-    body: { code: codeHex, value },
+    body,
     timeoutMs: 2500,
     fetchImpl,
   });

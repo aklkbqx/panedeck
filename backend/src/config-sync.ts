@@ -61,9 +61,9 @@ function applyHostNodeToMode(mode: WorkspaceMode, host: HostNode): WorkspaceMode
       ...mode,
       label: host.label,
       inputVcp: host.inputVcp,
-      ...(host.usbBounceInputVcp !== undefined ? { usbBounceInputVcp: host.usbBounceInputVcp } : {}),
-      ...(host.usbVcp !== undefined ? { usbVcp: host.usbVcp } : {}),
-      ...(host.usbValue !== undefined ? { usbValue: host.usbValue } : {}),
+      usbBounceInputVcp: host.usbBounceInputVcp ?? null,
+      usbVcp: host.usbVcp ?? "",
+      usbValue: host.usbValue ?? null,
     },
     mode
   );

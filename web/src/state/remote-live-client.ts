@@ -4,13 +4,21 @@ import type { RemoteProvider } from "../lib/api";
 import type { CreateRemoteSessionResponse } from "../lib/api-remote";
 import { RemoteWebRtcClient, type RemoteDisplayInfo } from "../lib/remote/remote-webrtc-client";
 import type { RemoteLifecycleStatus } from "./remote-context-types";
+import {
+  resolveKillToastKey,
+  resolveNonFatalToastKey,
+  resolveRemoteErrorKey as resolveRemoteErrorKeyPure,
+  type RemoteErrorMessageKey,
+} from "./remote-error-keys";
 import { updateRemoteTelemetry } from "./remote-telemetry-store";
 
-function resolveKillToastKey(reason: string): MessageKey {
-  if (reason === "idle_timeout") return "remote.errSessionIdleClosed";
-  if (reason === "session_expired") return "remote.errSessionExpired";
-  if (reason === "session_takeover") return "remote.disconnect";
-  return "remote.killAll";
+// Compile-time guard: every remote error key must be a valid i18n MessageKey.
+type _AssertRemoteErrorKeysValid = RemoteErrorMessageKey extends MessageKey ? true : never;
+const _assertRemoteErrorKeysValid: _AssertRemoteErrorKeysValid = true;
+void _assertRemoteErrorKeysValid;
+
+export function resolveRemoteErrorKey(code: string | null): MessageKey {
+  return resolveRemoteErrorKeyPure(code);
 }
 
 export interface LiveRemoteClientHooks {
@@ -46,12 +54,15 @@ export function createLiveRemoteClient(
         } else if (nextState === "error") {
           hooks.setStatus("error");
           hooks.setErrorMessage(reason ?? "stream_error");
-          if (reason === "provider_unavailable") {
-            toast.error(hooks.t("remote.errProviderUnavailable"));
-          }
+          hooks.setSessionId(null);
+          hooks.setMinimized(false);
+          toast.error(hooks.t(resolveRemoteErrorKey(reason ?? null)));
         } else if (nextState === "closed") {
           hooks.setStatus((cur) => (cur === "error" ? cur : "idle"));
         }
+      },
+      onNonFatalError: (reason) => {
+        toast.error(hooks.t(resolveNonFatalToastKey(reason)));
       },
       onDisplayInfo: hooks.setDisplayInfo,
       onTelemetry: updateRemoteTelemetry,

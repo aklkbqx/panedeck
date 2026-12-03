@@ -29,6 +29,12 @@ export function useInspectorState(state: MonitorStatePayload | null, onRefresh: 
   const [capsText, setCapsText] = useState("");
 
   const scanning = scanningStep !== null;
+  const serviceIndex =
+    typeof state?.selectedServiceIndex === "number"
+      ? state.selectedServiceIndex
+      : typeof state?.ddc?.serviceIndex === "number"
+        ? state.ddc.serviceIndex
+        : null;
   const values = state?.ddc?.values;
   const brightCur = typeof values?.["0x10"]?.current === "number" ? values["0x10"].current : null;
   const brightMax = typeof values?.["0x10"]?.max === "number" ? values["0x10"].max : null;
@@ -61,7 +67,7 @@ export function useInspectorState(state: MonitorStatePayload | null, onRefresh: 
     if (scanning) return;
     setScanningStep("snapA");
     try {
-      const res = await postInspectorSnapshot();
+      const res = await postInspectorSnapshot({ serviceIndex });
       if (res.ok && res.values) {
         setSnapA(res.values);
         setSnapAMs(res.elapsedMs ?? null);
@@ -86,7 +92,7 @@ export function useInspectorState(state: MonitorStatePayload | null, onRefresh: 
     }
     setScanningStep("snapB");
     try {
-      const snapBRes = await postInspectorSnapshot();
+      const snapBRes = await postInspectorSnapshot({ serviceIndex });
       if (!snapBRes.ok || !snapBRes.values) {
         toast.error(snapBRes.error ?? "snapshot_b_failed");
         return;
@@ -149,7 +155,7 @@ export function useInspectorState(state: MonitorStatePayload | null, onRefresh: 
     if (rawBusy) return;
     setRawBusy("get");
     try {
-      const res = await getVcpDirect(rawCode.trim());
+      const res = await getVcpDirect(rawCode.trim(), { serviceIndex });
       setRawLog(JSON.stringify(res, null, 2));
     } catch (err) {
       const msg = err instanceof Error ? err.message : "request_failed";
@@ -164,7 +170,7 @@ export function useInspectorState(state: MonitorStatePayload | null, onRefresh: 
     if (rawBusy) return;
     setRawBusy("set");
     try {
-      const res = await postVcp(rawCode.trim(), rawVal.trim());
+      const res = await postVcp(rawCode.trim(), rawVal.trim(), { serviceIndex });
       setRawLog(JSON.stringify(res, null, 2));
       if (res.ok) {
         toast.success(`VCP ${rawCode.trim()} = ${rawVal.trim()}`);
@@ -185,7 +191,7 @@ export function useInspectorState(state: MonitorStatePayload | null, onRefresh: 
     if (rawBusy) return;
     setRawBusy("caps");
     try {
-      const res = await getCapabilities(true);
+      const res = await getCapabilities(true, { serviceIndex });
       setCapsText(res.capabilities ? String(res.capabilities) : JSON.stringify(res));
     } catch (err) {
       const msg = err instanceof Error ? err.message : "request_failed";

@@ -99,7 +99,7 @@ export async function evaluateHostRemoteReadiness(
   const provider = effectiveRemoteProvider(cfg, host);
   if (provider === "none") return false;
   if (provider === "touchpad-only") {
-    return agentInfo.ok && Boolean(agentInfo.capabilities?.includes("input") || agentInfo.remoteReady);
+    return agentInfo.ok && Boolean(agentInfo.capabilities?.includes("input"));
   }
   if (provider === "ipkvm") {
     const port = host.remote?.port ?? 443;
@@ -108,23 +108,26 @@ export async function evaluateHostRemoteReadiness(
     return portOpen ? checkGatewayHealth(pctx) : false;
   }
   const primaryPort = host.remote?.port ?? defaultRemotePortForProvider(provider);
-  let streamPortOpen = agentInfo.remoteReady === true;
-  if (!streamPortOpen && ip && isStreamPortAllowed(primaryPort)) {
-    if (openPorts.has(primaryPort)) {
+  const secondaryPort =
+    provider === "apollo-webrtc" || provider === "sunshine-webrtc"
+      ? 47989
+      : provider === "guacd-rdp-vnc"
+        ? 5900
+        : null;
+  let streamPortOpen = false;
+  if (ip && isStreamPortAllowed(primaryPort)) {
+    if (openPorts.has(primaryPort) || (secondaryPort !== null && openPorts.has(secondaryPort))) {
       streamPortOpen = true;
     } else {
-      const secondaryPort =
-        provider === "apollo-webrtc" || provider === "sunshine-webrtc"
-          ? 47989
-          : provider === "guacd-rdp-vnc"
-            ? 5900
-            : null;
       const probes = [pctx.probeTcp(ip, primaryPort, 350)];
-      if (secondaryPort && secondaryPort !== primaryPort) {
+      if (secondaryPort && secondaryPort !== primaryPort && isStreamPortAllowed(secondaryPort)) {
         probes.push(pctx.probeTcp(ip, secondaryPort, 350));
       }
       streamPortOpen = (await Promise.all(probes)).some((o) => o === "open");
     }
+  } else if (!ip) {
+    // Only trust agentInfo.remoteReady fallback when no IP is available AND input capability didn't set it alone.
+    streamPortOpen = agentInfo.remoteReady === true && !agentInfo.capabilities?.includes("input");
   }
   return streamPortOpen ? checkGatewayHealth(pctx) : false;
 }

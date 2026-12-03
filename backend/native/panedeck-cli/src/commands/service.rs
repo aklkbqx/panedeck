@@ -73,7 +73,9 @@ fn build_macos_plist(
             "  <key>WorkingDirectory</key><string>{}</string>",
             escape_xml(&working_dir.display().to_string())
         ),
-        format!("  <key>EnvironmentVariables</key><dict><key>HOST</key><string>127.0.0.1</string><key>PORT</key><string>{port}</string></dict>"),
+        format!(
+            "  <key>EnvironmentVariables</key><dict><key>HOST</key><string>127.0.0.1</string><key>PORT</key><string>{port}</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>"
+        ),
         r#"  <key>RunAtLoad</key><true/>"#.to_string(),
         r#"  <key>KeepAlive</key><true/>"#.to_string(),
         r#"</dict>"#.to_string(),
@@ -88,6 +90,15 @@ fn build_macos_plist(
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn systemd_quote_arg(arg: &str) -> String {
+    if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\') {
+        format!("\"{}\"", arg.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        arg.to_string()
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn build_systemd_unit(
     home: &std::path::Path,
     working_dir: &std::path::Path,
@@ -98,6 +109,7 @@ fn build_systemd_unit(
         .join("systemd")
         .join("user")
         .join("panedeck.service");
+    let wd_str = working_dir.display().to_string();
     let content = [
         "[Unit]".to_string(),
         "Description=PaneDeck Universal Display & KVM Console".to_string(),
@@ -105,7 +117,7 @@ fn build_systemd_unit(
         String::new(),
         "[Service]".to_string(),
         "Type=simple".to_string(),
-        format!("WorkingDirectory={}", working_dir.display()),
+        format!("WorkingDirectory={}", systemd_quote_arg(&wd_str)),
         format!("ExecStart={exec_start}"),
         "Restart=on-failure".to_string(),
         String::new(),
@@ -179,7 +191,11 @@ fn build_service_template(require_workspace: bool) -> Result<ServiceTemplate, St
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let exec_start = prog_args.join(" ");
+        let exec_start = prog_args
+            .iter()
+            .map(|a| systemd_quote_arg(a))
+            .collect::<Vec<_>>()
+            .join(" ");
         Ok(build_systemd_unit(&home, &working_dir, &exec_start))
     }
 }

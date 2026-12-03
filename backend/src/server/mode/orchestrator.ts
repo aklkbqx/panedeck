@@ -4,7 +4,12 @@ import { invalidateStateProbeCaches } from "../state-snapshot-service";
 import { computeModeBridgePolicy } from "./diagnostics";
 import { runSinglePhase1, type SingleModeId } from "./phase1-single";
 import { runSplitPhase1 } from "./phase1-split";
-import { runSinglePhase2, runSplitPhase2 } from "./phase2-sync";
+import {
+  clearStaleActiveSyncForMonitor,
+  markActiveSyncMonitor,
+  runSinglePhase2,
+  runSplitPhase2,
+} from "./phase2-sync";
 import {
   buildSinglePhase1FastResponse,
   buildSingleSyncResponse,
@@ -71,6 +76,7 @@ async function coordinateSplitMode(rc: RunContext) {
   });
 
   rc.markHandedOff();
+  markActiveSyncMonitor(rc.ctx.runtime, rc.myGen, rc.monitorKey);
   const phase2Promise = runSplitPhase2({
     ctx: rc.ctx, config: rc.config, activeSplit: splitP1.activeSplit, myGen: rc.myGen,
     monitorKey: rc.monitorKey, phase1DisplayMs: splitP1.phase1DisplayMs, isStale: p2Stale,
@@ -122,6 +128,7 @@ async function coordinateSingleMode(rc: RunContext, modeId: SingleModeId, target
   });
 
   rc.markHandedOff();
+  markActiveSyncMonitor(rc.ctx.runtime, rc.myGen, rc.monitorKey);
   const phase2Promise = runSinglePhase2({
     ctx: rc.ctx, config: rc.config, modeId,
     usbVcpConfigured: singleP1.usbVcpConfigured, usbVcpSent: singleP1.usbVcpSent,
@@ -222,6 +229,9 @@ export async function executeModeSwitch(
   } finally {
     if (!handedOffToPhase2) {
       wake.release();
+      if (!isStale()) {
+        clearStaleActiveSyncForMonitor(ctx, monitorKey, myGen);
+      }
       ctx.deps.onModeTransitionEnd?.(modeId, transitionSucceeded);
     }
     ctx.invalidateDdcCache();

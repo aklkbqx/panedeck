@@ -45,7 +45,7 @@ const binDir = join(stageDir, "bin");
 const libexecDir = join(stageDir, "libexec", "panedeck");
 const cliRelPath = `bin/panedeck${binExt}`;
 const serverRelPath = `libexec/panedeck/panedeck-server${binExt}`;
-const hwRelPath = `libexec/panedeck/panedeck-hw${binExt}`;
+const hwRelPath = `libexec/panedeck/backend/native/panedeck-hw-bin${binExt}`;
 
 const requiredPaths = [
   join(REPO_ROOT, "backend", "src", "index.ts"),
@@ -109,7 +109,7 @@ if (missingNativeBins.length > 0) {
 }
 
 mkdirSync(binDir, { recursive: true });
-mkdirSync(libexecDir, { recursive: true });
+mkdirSync(join(libexecDir, "backend", "native"), { recursive: true });
 
 const serverOut = join(stageDir, serverRelPath);
 const compileArgs = [

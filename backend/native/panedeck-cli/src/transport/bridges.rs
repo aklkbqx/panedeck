@@ -56,16 +56,16 @@ impl PaneDeckClient {
         Ok(val)
     }
 
-    /// Reads brightness automatically via DDC/CI (`0x10`) or software gamma (`gamma-get`).
-    pub fn get_brightness_auto(
+    /// Reads brightness + monitor max automatically via DDC/CI (`0x10`) or software gamma (`gamma-get`).
+    pub fn get_brightness_with_max(
         &self,
         service_idx: Option<usize>,
         display_id: Option<&str>,
         ddc_supported: bool,
-    ) -> Result<(u16, &'static str), String> {
+    ) -> Result<(u16, u16, &'static str), String> {
         if !ddc_supported {
             let cur = self.get_gamma(display_id)?;
-            return Ok((cur, "software-gamma"));
+            return Ok((cur, 100, "software-gamma"));
         }
         match self.get_vcp(0x10, service_idx) {
             Ok(val) => {
@@ -74,11 +74,16 @@ impl PaneDeckClient {
                     .and_then(|v| v.as_u64())
                     .ok_or_else(|| "ddc_brightness_missing".to_string())?
                     as u16;
-                Ok((cur, "ddc"))
+                let max_v = val
+                    .get("max")
+                    .and_then(|v| v.as_u64())
+                    .map(|m| (m.min(u16::MAX as u64) as u16).max(1))
+                    .unwrap_or(100);
+                Ok((cur, max_v, "ddc"))
             }
             Err(ddc_err) => {
                 if let Ok(cur) = self.get_gamma(display_id) {
-                    Ok((cur, "software-gamma"))
+                    Ok((cur, 100, "software-gamma"))
                 } else {
                     Err(ddc_err)
                 }
@@ -86,8 +91,21 @@ impl PaneDeckClient {
         }
     }
 
+    /// Reads brightness automatically via DDC/CI (`0x10`) or software gamma (`gamma-get`).
+    #[cfg(test)]
+    pub fn get_brightness_auto(
+        &self,
+        service_idx: Option<usize>,
+        display_id: Option<&str>,
+        ddc_supported: bool,
+    ) -> Result<(u16, &'static str), String> {
+        let (cur, _, via) = self.get_brightness_with_max(service_idx, display_id, ddc_supported)?;
+        Ok((cur, via))
+    }
+
     /// Writes brightness via DDC/CI (`0x10`) or software gamma (`gamma-set`), honoring `sync_all`
-    /// in both Daemon and Direct/Sim modes.
+    /// in both Daemon and Direct/Sim modes. DDC writes preserve full monitor range (`0..=65535`);
+    /// software gamma clamps to `0..=100`.
     pub fn set_brightness_auto(
         &self,
         value: u16,
@@ -96,7 +114,7 @@ impl PaneDeckClient {
         ddc_supported: bool,
         sync_all: bool,
     ) -> Result<&'static str, String> {
-        let clamped = value.min(100);
+        let gamma_val = value.min(100) as u8;
         if sync_all && (!matches!(self.mode, TransportMode::Daemon { .. }) || !ddc_supported) {
             let displays = self.list_displays()?;
             let mut any_ddc = false;
@@ -107,15 +125,15 @@ impl PaneDeckClient {
                     continue;
                 }
                 if d.ddc_supported && d.service_index.is_some() {
-                    match self.set_vcp(0x10, clamped, d.service_index, false) {
+                    match self.set_vcp(0x10, value, d.service_index, false) {
                         Ok(_) => any_ddc = true,
-                        Err(e) => match self.set_gamma(clamped as u8, Some(&d.id)) {
+                        Err(e) => match self.set_gamma(gamma_val, Some(&d.id)) {
                             Ok(_) => any_gamma = true,
                             Err(_) => last_err = Some(e),
                         },
                     }
                 } else {
-                    match self.set_gamma(clamped as u8, Some(&d.id)) {
+                    match self.set_gamma(gamma_val, Some(&d.id)) {
                         Ok(_) => any_gamma = true,
                         Err(e) => last_err = Some(e),
                     }
@@ -131,13 +149,13 @@ impl PaneDeckClient {
         }
 
         if !ddc_supported {
-            self.set_gamma(clamped as u8, display_id)?;
+            self.set_gamma(gamma_val, display_id)?;
             return Ok("software-gamma");
         }
-        match self.set_vcp(0x10, clamped, service_idx, sync_all) {
+        match self.set_vcp(0x10, value, service_idx, sync_all) {
             Ok(_) => Ok("ddc"),
             Err(ddc_err) => {
-                if self.set_gamma(clamped as u8, display_id).is_ok() {
+                if self.set_gamma(gamma_val, display_id).is_ok() {
                     Ok("software-gamma")
                 } else {
                     Err(ddc_err)

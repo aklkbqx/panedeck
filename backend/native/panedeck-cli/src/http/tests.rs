@@ -69,6 +69,15 @@ fn builds_escaped_curl_stdin_config_and_parses_writeout() {
     assert!(cfg.contains("data-raw = \"{\\\"code\\\":\\\"0x10\\\",\\\"value\\\":75}\""));
     assert!(cfg.contains("write-out = \"\\n%{http_code}\""));
 
+    let empty_post = curl::build_curl_json_config(
+        "POST",
+        "https://panedeck.example/api/kvm/start",
+        Some("tok-secret-123"),
+        None,
+        Duration::from_millis(2500),
+    );
+    assert!(empty_post.contains("header = \"Content-Length: 0\""));
+
     let sse_cfg = curl::build_curl_sse_config(
         "https://panedeck.example/api/events",
         Some("tok-sse-456"),

@@ -64,9 +64,18 @@ async function executePictureReset(
 
     if (body?.syncAllDisplays === true) {
       const allDisplays = await readConnectedDisplays(ctx, { full: false, bypass: false, skipProbe: true });
+      const targetSvcIdx = typeof body.serviceIndex === "number" ? body.serviceIndex : 0;
+      const primaryExternalId =
+        body.serviceIndex === undefined && !body.displayId
+          ? (allDisplays.find((d) => !d.builtin && d.serviceIndex === targetSvcIdx)?.id ??
+            allDisplays.find((d) => !d.builtin && d.isMain)?.id ??
+            allDisplays.find((d) => !d.builtin)?.id ??
+            null)
+          : null;
       for (const disp of allDisplays) {
         if (disp.asleep || disp.mirrored) continue;
-        if (typeof body.serviceIndex === "number" && disp.serviceIndex === body.serviceIndex) continue;
+        if (disp.serviceIndex === targetSvcIdx && (typeof body.serviceIndex === "number" || !body.displayId)) continue;
+        if (primaryExternalId && disp.id === primaryExternalId) continue;
         if (body.displayId && disp.id === body.displayId) continue;
         if (disp.ddcSupported && disp.serviceIndex !== null) {
           await ddc.run(["set", "0x10", String(SAFE_PICTURE_DEFAULTS.brightness), "--service", String(disp.serviceIndex)]);
@@ -116,6 +125,7 @@ async function executeConfigReset(
     const matched = matchMonitorProfile({
       displayName: display.name,
       edidPnp: display.edidPnp,
+      edidProductCode: display.edidProductCode,
       capabilitiesRaw: runtime.cachedCaps?.capabilities,
       ddcResponsive: true,
       profiles,

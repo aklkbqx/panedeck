@@ -180,7 +180,9 @@ function handleVcpWrite(store: DemoDisplayStore, body: Record<string, unknown>):
 function handleResetPicture(store: DemoDisplayStore, body: Record<string, unknown>): Response {
   const defaults = { brightness: 70, contrast: 50, volume: 50, mute: 2, smartImage: 0, colorTemp: 5 };
   const isSoftOnly =
-    body.serviceIndex === 2 || (typeof body.displayId === "string" && body.displayId.includes("internal"));
+    body.serviceIndex === 2 ||
+    (typeof body.displayId === "string" &&
+      (body.displayId.includes("builtin") || body.displayId.includes("internal")));
   if (isSoftOnly) {
     store.softwareGamma = defaults.brightness;
     if (body.syncAllDisplays === true) {
@@ -358,6 +360,14 @@ function handleDisplayRequest(
     return store.bridge.jsonResponse({ ok: true, ...entry, code: hex });
   }
   if (method === "POST" && path === "/api/vcp") return handleVcpWrite(store, body);
+  if (method === "GET" && path === "/api/display/gamma") {
+    return store.bridge.jsonResponse({
+      ok: true,
+      brightness: store.softwareGamma,
+      transport: "software-gamma",
+      durationMs: 2,
+    });
+  }
   if (method === "POST" && path === "/api/display/gamma") {
     const b = typeof body.brightness === "number" ? body.brightness : store.softwareGamma;
     store.softwareGamma = Math.max(0, Math.min(100, Math.round(b)));

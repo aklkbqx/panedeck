@@ -215,10 +215,10 @@ export function createAuthRequestScope(opts: {
   };
 
   const isHttpsRequest = (request: Request, peerIp?: string | null): boolean => {
-    if (request.url.startsWith("https://")) return true;
+    if (request.url.startsWith("https://") || request.url.startsWith("wss://")) return true;
     if (isTrustedProxy(peerIp)) {
       const proto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-      if (proto === "https") return true;
+      if (proto === "https" || proto === "wss") return true;
     }
     return false;
   };

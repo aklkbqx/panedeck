@@ -19,7 +19,10 @@ export async function handleAgentRemoteHealth(opts: {
   baseCapabilities: string[];
   allowPower: boolean;
   allowInput: boolean;
+  platform?: NodeJS.Platform;
 }) {
+  const osPlatform = opts.platform ?? process.platform;
+  const inputSupported = opts.allowInput && osPlatform !== "linux";
   const [streamPorts, display] = await Promise.all([
     Promise.all([47984, 47989, 3389, 5900].map((p) => probeTcpDetailed("127.0.0.1", p, 180))),
     inspectDisplaySummary(opts.ddc).catch(() => null),
@@ -29,12 +32,12 @@ export async function handleAgentRemoteHealth(opts: {
     ok: true as const,
     service: "panedeck-node-agent",
     version: APP_VERSION,
-    os: process.platform,
+    os: osPlatform,
     host: osHostname().replace(/\.local$/i, ""),
     capabilities: opts.baseCapabilities,
     macAddresses: collectLocalMacAddresses(),
     powerCapabilities: opts.allowPower ? (["lock", "sleep", "reboot", "shutdown"] as const) : [],
-    remoteReady: streamDaemonOpen || opts.allowInput,
+    remoteReady: streamDaemonOpen || inputSupported,
     lockScreenActive: null as boolean | null,
     ...(display?.pixelWidth && display?.pixelHeight
       ? {
@@ -110,12 +113,29 @@ export async function handleAgentRetrainDisplay(opts: {
   return res;
 }
 
+export async function runDefaultPowerExec(cmd: string[]): Promise<void> {
+  try {
+    const proc = Bun.spawn(cmd, { stdout: "ignore", stderr: "pipe" });
+    const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    if (code !== 0) {
+      const detail = stderr.trim();
+      console.error(`[panedeck-agent] power command failed (${cmd[0] ?? "cmd"}, code=${code})${detail ? `: ${detail}` : ""}`);
+    }
+  } catch (err) {
+    console.error(`[panedeck-agent] power command spawn failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 export async function handleAgentWol(opts: {
   ddc: DdcRunner;
   body: { mac: string; broadcast?: string; port?: number; burst?: number };
   set: { status?: number | string };
 }) {
-  const mac = sanitizeMacAddress(opts.body.mac);
+  const trimmedMac = opts.body.mac.trim();
+  const normalizedMac = /^[0-9a-fA-F]{12}$/.test(trimmedMac)
+    ? trimmedMac.match(/.{2}/g)!.join(":")
+    : trimmedMac;
+  const mac = sanitizeMacAddress(normalizedMac);
   if (!mac) {
     opts.set.status = 400;
     return { ok: false as const, error: "invalid_mac" };
@@ -190,26 +210,38 @@ export function handleAgentPower(opts: {
   set: { status?: number | string };
   pendingPowerTimers: Set<ReturnType<typeof setTimeout>>;
   powerExec: (cmd: string[]) => Promise<void> | void;
+  ddc?: DdcRunner;
+  platform?: NodeJS.Platform;
 }) {
   if (!opts.allowPower) {
     opts.set.status = 403;
     return { ok: false as const, error: "power_disabled" };
   }
+  const osPlatform = opts.platform ?? process.platform;
   const action = opts.body.action;
   const delaySec = Math.max(0, Math.min(30, Math.round(opts.body.delaySec ?? 1)));
-  const cmd = resolveReliablePowerCommand(action, process.platform);
-  if (!cmd) {
+  const useNativeMacLock = osPlatform === "darwin" && action === "lock" && Boolean(opts.ddc);
+  const cmd = resolveReliablePowerCommand(action, osPlatform);
+  if (!useNativeMacLock && !cmd) {
     opts.set.status = 501;
     return { ok: false as const, error: "unsupported_power_action" };
   }
-  if (cmd[0]?.startsWith("/") && !existsSync(cmd[0])) {
+  if (!useNativeMacLock && cmd?.[0]?.startsWith("/") && !existsSync(cmd[0])) {
     opts.set.status = 501;
     return { ok: false as const, error: "power_command_unavailable" };
   }
   const waitMs = action === "lock" ? Math.min(150, delaySec * 1000) : Math.max(200, delaySec * 1000);
   const timer = setTimeout(() => {
     opts.pendingPowerTimers.delete(timer);
-    void Promise.resolve(opts.powerExec(cmd)).catch(() => undefined);
+    void (async () => {
+      if (useNativeMacLock && opts.ddc) {
+        const res = await opts.ddc.run(["lock-screen"]).catch(() => ({ ok: false }));
+        if (res.ok === true) return;
+      }
+      if (cmd) {
+        await Promise.resolve(opts.powerExec(cmd)).catch(() => undefined);
+      }
+    })();
   }, waitMs);
   opts.pendingPowerTimers.add(timer);
   return { ok: true as const, action, delaySec, scheduled: true as const };

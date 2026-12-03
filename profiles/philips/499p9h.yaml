@@ -5,7 +5,7 @@ verified: true
 displayName: Philips Brilliance 499P9H (49" 32:9)
 vendor: Philips
 edidPnp: PHL
-edidProductCodes: 0xC16F,0xC170
+edidProductCodes: 0xC16F,0xC170,0x092A
 modelMatchers: 499P9,PHL 499P9
 aspectRatio: 32:9
 nativeWidth: 5120

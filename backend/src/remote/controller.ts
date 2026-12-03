@@ -5,6 +5,7 @@ import {
   attachProviderToSession,
   buildNewSessionRecord,
   checkSessionResumeEligibility,
+  discardPendingProviderFrames,
   resolveEffectiveRemote,
   routeAuthenticatedSignalToProvider,
 } from "./session-lifecycle";
@@ -367,20 +368,19 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
         return { ok: false as const, error: attached.error };
       }
       if (isRecordClosed(rec) || !sessions.has(remoteSessionId)) {
+        discardPendingProviderFrames(remoteSessionId);
         return { ok: false as const, error: "session_closed" };
       }
       if (isSocketClosed?.()) {
+        discardPendingProviderFrames(remoteSessionId);
         if (rec.signalSocket === socket) {
-          await revocation.terminateSession(
-            rec,
-            "socket_closed_during_attach",
-            WS_CLOSE_REMOTE_EXPIRED
-          );
+          await revocation.terminateSession(rec, "socket_closed_during_attach", WS_CLOSE_REMOTE_EXPIRED);
           deps.onSessionsChanged?.("disconnected");
         }
         return { ok: false as const, error: "socket_closed_during_attach" };
       }
       if (rec.signalSocket !== socket) {
+        discardPendingProviderFrames(remoteSessionId);
         return { ok: false as const, error: "signal_replaced" };
       }
 
@@ -403,11 +403,8 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
           dimmedHosts.delete(rec.hostId);
         }
         if (isSocketClosed?.() && rec.signalSocket === socket && !isRecordClosed(rec)) {
-          await revocation.terminateSession(
-            rec,
-            "socket_closed_during_dim",
-            WS_CLOSE_REMOTE_EXPIRED
-          );
+          discardPendingProviderFrames(remoteSessionId);
+          await revocation.terminateSession(rec, "socket_closed_during_dim", WS_CLOSE_REMOTE_EXPIRED);
           deps.onSessionsChanged?.("disconnected");
           return { ok: false as const, error: "socket_closed_during_attach" };
         }

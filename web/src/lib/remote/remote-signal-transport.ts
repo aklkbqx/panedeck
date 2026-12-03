@@ -16,9 +16,16 @@ export type SignalKilledReason =
   | "session_expired"
   | string;
 
+export interface SocketDroppedInfo {
+  code: number;
+  reason: string;
+  wasAuthenticated: boolean;
+}
+
 export interface RemoteSignalHandlers {
   onAuthenticated: (isResume: boolean) => void;
   onSignalError: (reason: string) => void;
+  onNonFatalError?: (reason: string) => void;
   onAnswer: (sdp: string) => void;
   onIceCandidate: (candidate: RTCIceCandidateInit) => void;
   onIceServers: (iceServers: IceServerConfig[]) => void;
@@ -34,9 +41,38 @@ export interface RemoteSignalHandlers {
   onPong: () => void;
   onIdleWarning: (remainingSec: number) => void;
   onSessionKilled: (reason: SignalKilledReason) => void;
-  onSocketDropped: () => void;
+  onSocketDropped: (info: SocketDroppedInfo) => void;
   onTelemetry: (patch: Partial<ExtendedRemoteTelemetryStats>) => void;
 }
+
+const FATAL_SIGNAL_ERRORS = new Set([
+  "session_closed",
+  "session_closed_during_open",
+  "session_not_found",
+  "remote_session_not_found",
+  "session_hard_expired",
+  "session_expired",
+  "session_revoked",
+  "session_owner_mismatch",
+  "grace_window_expired",
+  "pause_window_expired",
+  "bearer_token_rotated",
+  "provider_unavailable",
+  "provider_closed",
+  "gateway_closed",
+  "gateway_ws_not_open",
+  "agent_input_ws_closed",
+  "agent_input_ws_not_open",
+  "auth_error",
+  "auth_in_progress",
+  "auth_timeout",
+  "auth_required",
+  "invalid_ticket",
+  "ticket_invalid_or_used",
+  "ticket_expired",
+  "ticket_session_mismatch",
+  "unauthorized",
+]);
 
 function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer | undefined {
   try {
@@ -50,12 +86,21 @@ function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer | undefined {
   }
 }
 
-function mapTerminalCloseCode(code: number): SignalKilledReason | null {
-  if (code === 4401) return "session_revoked";
-  if (code === 4408) return "remote_killed";
-  if (code === 4409) return "session_takeover";
-  if (code === 4410) return "idle_timeout";
-  if (code === 4411) return "session_expired";
+function mapTerminalCloseCode(
+  code: number,
+  rawReason: string
+): { kind: "killed" | "error"; reason: SignalKilledReason } | null {
+  const cleanReason = rawReason.trim();
+  if (code === 4401) {
+    if (!cleanReason || cleanReason === "session_revoked") {
+      return { kind: "killed", reason: "session_revoked" };
+    }
+    return { kind: "error", reason: cleanReason };
+  }
+  if (code === 4408) return { kind: "killed", reason: "remote_killed" };
+  if (code === 4409) return { kind: "killed", reason: "session_takeover" };
+  if (code === 4410) return { kind: "killed", reason: "idle_timeout" };
+  if (code === 4411) return { kind: "killed", reason: "session_expired" };
   return null;
 }
 
@@ -66,6 +111,7 @@ function mapTerminalCloseCode(code: number): SignalKilledReason | null {
 export class RemoteSignalTransport {
   private ws: WebSocket | null = null;
   private closed = false;
+  private authenticated = false;
   private readonly handlers: RemoteSignalHandlers;
 
   constructor(handlers: RemoteSignalHandlers) {
@@ -74,6 +120,7 @@ export class RemoteSignalTransport {
 
   open(ticket: string, isResume: boolean): void {
     this.closed = false;
+    this.authenticated = false;
     this.closeSocketOnly("signal_reconnect");
 
     const ws = new WebSocket(buildSignalWsUrl(origin));
@@ -100,12 +147,18 @@ export class RemoteSignalTransport {
     ws.onclose = (ev) => {
       if (this.closed || this.ws !== ws) return;
       this.ws = null;
-      const terminalReason = mapTerminalCloseCode(ev.code);
-      if (terminalReason) {
-        this.handlers.onSessionKilled(terminalReason);
+      const wasAuthenticated = this.authenticated;
+      const terminal = mapTerminalCloseCode(ev.code, ev.reason || "");
+      if (terminal) {
+        if (terminal.kind === "error") this.handlers.onSignalError(terminal.reason);
+        else this.handlers.onSessionKilled(terminal.reason);
         return;
       }
-      this.handlers.onSocketDropped();
+      this.handlers.onSocketDropped({
+        code: ev.code,
+        reason: (ev.reason || "").trim(),
+        wasAuthenticated,
+      });
     };
   }
 
@@ -155,11 +208,19 @@ export class RemoteSignalTransport {
 
     const type = String(msg.type ?? "");
     if (type === "authenticated" || type === "auth_ok") {
+      this.authenticated = true;
       this.handlers.onAuthenticated(isResume);
       return;
     }
-    if (type === "auth_error" || type === "error") {
-      this.handlers.onSignalError(String(msg.error ?? msg.reason ?? "signal_error"));
+    if (type === "auth_error") {
+      this.handlers.onSignalError(String(msg.error ?? msg.reason ?? "auth_error"));
+    } else if (type === "error") {
+      const reason = String(msg.error ?? msg.reason ?? "signal_error");
+      if (!this.authenticated || FATAL_SIGNAL_ERRORS.has(reason)) {
+        this.handlers.onSignalError(reason);
+      } else {
+        this.handlers.onNonFatalError?.(reason);
+      }
     } else if (type === "provider_unavailable") {
       this.handlers.onSignalError("provider_unavailable");
     } else if (type === "provider_closed") {

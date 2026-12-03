@@ -182,6 +182,15 @@ export class RemoteGestureEngine {
     this.opts.onReleaseAll();
   }
 
+  /**
+   * Per W3C Pointer Events, normal finger/button lift fires `pointerup` immediately followed by
+   * `lostpointercapture`. Only cancel if `pointerId` is still tracked (capture lost mid-gesture).
+   */
+  pointerLostCapture(pointerId: number): void {
+    if (!this.pointers.has(pointerId)) return;
+    this.pointerCancel();
+  }
+
   private beginTrackpadSingle(now: number): void {
     if (now - this.lastTapTs <= DOUBLE_TAP_WINDOW_MS) {
       this.dragLock = true;

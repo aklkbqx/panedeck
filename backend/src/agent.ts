@@ -10,6 +10,7 @@ import {
   handleAgentRemoteHealth,
   handleAgentRetrainDisplay,
   handleAgentWol,
+  runDefaultPowerExec,
 } from "./agent-power";
 import { createAudioController, type AudioController } from "./audio";
 import { atomicWriteText0600, isLoopbackIp, isPrivateLanIp, normalizeIp, safeStringEqual } from "./auth-net";
@@ -31,7 +32,7 @@ import {
   inspectUsbHub,
   type DdcRunner,
 } from "./ddc";
-import { createKvmController, type KvmController } from "./kvm";
+import { createKvmController, type KvmController, type PbpWatcherState } from "./kvm";
 import { createPlatformAdapter, type PlatformAdapter } from "./platform";
 
 export { decodeAgentInputFrame };
@@ -45,6 +46,7 @@ export interface HardwareAgentDeps {
   platform?: PlatformAdapter;
   allowPower?: boolean;
   allowInput?: boolean;
+  osPlatform?: NodeJS.Platform;
   powerExec?: (cmd: string[]) => Promise<void> | void;
   getPeerIp?: (request: Request) => string | null;
 }
@@ -92,56 +94,41 @@ function createKvmRoutesPlugin(kvm: KvmController) {
     provider: t.Optional(t.String()),
     opts: t.Optional(t.Record(t.String(), t.Unknown())),
   });
+  type KvmBody = {
+    split: SplitModeConfig;
+    provider?: KvmProvider;
+    opts?: { manual?: boolean; windowsSshAlias?: string; forceRestart?: boolean; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
+  };
+  const syncBody = t.Object({
+    split: t.Record(t.String(), t.Unknown()),
+    windowsSshAlias: t.Optional(t.String()),
+    peerRelay: t.Optional(t.Record(t.String(), t.Unknown())),
+  });
+  const watcherBody = t.Object({
+    state: t.Union([
+      t.Literal("idle"),
+      t.Literal("watching"),
+      t.Literal("pbp-active"),
+      t.Literal("fullscreen"),
+      t.Literal("disabled"),
+    ]),
+  });
   return new Elysia()
+    .post("/kvm/status", ({ body }) => { const b = body as unknown as KvmBody; return kvm.getStatus(b.split, b.provider); }, { body: splitBody })
+    .post("/kvm/write-configs", ({ body }) => { const b = body as unknown as KvmBody; return kvm.writeConfigs(b.split, b.provider); }, { body: splitBody })
+    .post("/kvm/start", ({ body }) => { const b = body as unknown as KvmBody; return kvm.start(b.split, b.opts); }, { body: splitBody })
+    .post("/kvm/stop", ({ body }) => { const b = body as unknown as KvmBody; return kvm.stop(b.split, b.opts); }, { body: splitBody })
+    .post("/kvm/restart", ({ body }) => { const b = body as unknown as KvmBody; return kvm.restart(b.split, b.opts); }, { body: splitBody })
     .post(
-      "/kvm/status",
-      async ({ body }) => {
-        const b = body as unknown as { split: SplitModeConfig; provider?: KvmProvider };
-        return kvm.getStatus(b.split, b.provider);
+      "/kvm/sync-windows",
+      ({ body }) => {
+        const b = body as unknown as { split: SplitModeConfig; windowsSshAlias?: string; peerRelay?: PeerRelayConfig };
+        return kvm.syncWindowsOnly(b.split, b.windowsSshAlias, b.peerRelay);
       },
-      { body: splitBody }
+      { body: syncBody }
     )
-    .post(
-      "/kvm/write-configs",
-      async ({ body }) => {
-        const b = body as unknown as { split: SplitModeConfig; provider?: KvmProvider };
-        return kvm.writeConfigs(b.split, b.provider);
-      },
-      { body: splitBody }
-    )
-    .post(
-      "/kvm/start",
-      async ({ body }) => {
-        const b = body as unknown as {
-          split: SplitModeConfig;
-          opts?: { manual?: boolean; windowsSshAlias?: string; forceRestart?: boolean; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
-        };
-        return kvm.start(b.split, b.opts);
-      },
-      { body: splitBody }
-    )
-    .post(
-      "/kvm/stop",
-      async ({ body }) => {
-        const b = body as unknown as {
-          split: SplitModeConfig;
-          opts?: { manual?: boolean; windowsSshAlias?: string; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
-        };
-        return kvm.stop(b.split, b.opts);
-      },
-      { body: splitBody }
-    )
-    .post(
-      "/kvm/restart",
-      async ({ body }) => {
-        const b = body as unknown as {
-          split: SplitModeConfig;
-          opts?: { manual?: boolean; windowsSshAlias?: string; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
-        };
-        return kvm.restart(b.split, b.opts);
-      },
-      { body: splitBody }
-    );
+    .post("/kvm/clear-override", () => { kvm.clearManualOverride(); return { ok: true as const }; })
+    .post("/kvm/watcher-state", ({ body }) => { kvm.noteWatcherState(body.state as PbpWatcherState); return { ok: true as const }; }, { body: watcherBody });
 }
 
 function createAudioRoutesPlugin(audio: AudioController) {
@@ -149,19 +136,17 @@ function createAudioRoutesPlugin(audio: AudioController) {
     cfg: t.Record(t.String(), t.Unknown()),
     opts: t.Optional(t.Record(t.String(), t.Unknown())),
   });
+  type AudioReq = {
+    cfg: AudioShareConfig;
+    opts?: { manual?: boolean; direction?: "win-to-mac" | "mac-to-win" | "auto"; restoreMonitorAudio?: boolean; peerRelay?: PeerRelayConfig };
+  };
+  const syncBody = t.Object({
+    cfg: t.Record(t.String(), t.Unknown()),
+    peerRelay: t.Optional(t.Record(t.String(), t.Unknown())),
+  });
   return new Elysia()
-    .post(
-      "/audio/status",
-      async ({ body }) => {
-        const b = body as unknown as { cfg: AudioShareConfig };
-        return audio.getStatus(b.cfg);
-      },
-      { body: audioBody }
-    )
-    .get("/audio/devices", async () => ({
-      ok: true as const,
-      devices: (await audio.listNativeOutputs?.()) ?? null,
-    }))
+    .post("/audio/status", ({ body }) => audio.getStatus((body as unknown as AudioReq).cfg), { body: audioBody })
+    .get("/audio/devices", async () => ({ ok: true as const, devices: (await audio.listNativeOutputs?.()) ?? null }))
     .post(
       "/audio/output",
       async ({ body }) => (await audio.setNativeOutput?.(body.deviceName)) ?? { ok: false, error: "unsupported" },
@@ -169,40 +154,35 @@ function createAudioRoutesPlugin(audio: AudioController) {
     )
     .post(
       "/audio/ensure-output",
-      async ({ body }) => {
-        const b = body as unknown as { cfg: AudioShareConfig };
-        return (await audio.ensureMacOutput?.(b.cfg)) ?? { ok: false, error: "unsupported" };
-      },
+      async ({ body }) => (await audio.ensureMacOutput?.((body as unknown as AudioReq).cfg)) ?? { ok: false, error: "unsupported" },
       { body: audioBody }
     )
+    .post("/audio/start", ({ body }) => { const b = body as unknown as AudioReq; return audio.start(b.cfg, b.opts); }, { body: audioBody })
+    .post("/audio/stop", ({ body }) => { const b = body as unknown as AudioReq; return audio.stop(b.cfg, b.opts); }, { body: audioBody })
     .post(
-      "/audio/start",
-      async ({ body }) => {
-        const b = body as unknown as {
-          cfg: AudioShareConfig;
-          opts?: { manual?: boolean; direction?: "win-to-mac" | "mac-to-win" | "auto"; peerRelay?: PeerRelayConfig };
-        };
-        return audio.start(b.cfg, b.opts);
+      "/audio/sync-windows",
+      ({ body }) => {
+        const b = body as unknown as { cfg: AudioShareConfig; peerRelay?: PeerRelayConfig };
+        return audio.syncWindowsOnly(b.cfg, b.peerRelay);
       },
-      { body: audioBody }
+      { body: syncBody }
     )
-    .post(
-      "/audio/stop",
-      async ({ body }) => {
-        const b = body as unknown as {
-          cfg: AudioShareConfig;
-          opts?: { manual?: boolean; restoreMonitorAudio?: boolean; peerRelay?: PeerRelayConfig };
-        };
-        return audio.stop(b.cfg, b.opts);
-      },
-      { body: audioBody }
-    );
+    .post("/audio/clear-override", () => { audio.clearManualOverride(); return { ok: true as const }; });
 }
 
 function createBridgeRoutesPlugin(kvm: KvmController, audio: AudioController, platform: PlatformAdapter) {
   return new Elysia()
     .get("/usb", ({ query }) => inspectUsbHub(query.vidPid ? { vidPid: query.vidPid } : undefined))
     .get("/usb/devices", async () => ({ ok: true as const, devices: await platform.inspectUsbDevices() }))
+    .get("/platform", () => ({
+      ok: true as const,
+      platform: platform.platform,
+      displayName: platform.displayName,
+      kvmBinaries: {
+        deskflow: Boolean(platform.detectKvmBinary("deskflow")),
+        inputLeap: Boolean(platform.detectKvmBinary("input-leap")),
+      },
+    }))
     .use(createKvmRoutesPlugin(kvm))
     .use(createAudioRoutesPlugin(audio));
 }
@@ -352,25 +332,19 @@ function createVcpDisplayPlugin(opts: {
  */
 export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
   const { token } = loadOrInitAgentToken(deps);
+  const osPlatform = deps.osPlatform ?? process.platform;
   const ddc = deps.ddc ?? createNativeDdcRunner();
-  const kvm = deps.kvm ?? createKvmController();
-  const audio = deps.audio ?? createAudioController();
   const platform = deps.platform ?? createPlatformAdapter();
+  const kvm = deps.kvm ?? createKvmController();
+  const audio = deps.audio ?? createAudioController({ platformAdapter: platform });
   const allowPower =
     deps.allowPower ??
     (process.argv.includes("--allow-power") || process.env.PANEDECK_AGENT_ALLOW_POWER === "1");
   const allowInput =
     deps.allowInput ??
     (process.argv.includes("--allow-input") || process.env.PANEDECK_AGENT_ALLOW_INPUT === "1");
-  const powerExec =
-    deps.powerExec ??
-    ((cmd: string[]) => {
-      try {
-        Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore" });
-      } catch {
-        // ignore spawn failure on unsupported OS
-      }
-    });
+  const inputSupported = allowInput && osPlatform !== "linux";
+  const powerExec = deps.powerExec ?? runDefaultPowerExec;
 
   let ddcQuietUntil = 0;
   let releaseActiveWake: (() => void) | null = null;
@@ -381,7 +355,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
     "vcp", "vcp-batch", "status", "safe-snapshot", "caps", "display", "displays", "usb",
     "wake", "hold-wake", "retrain-display", "mirror", "gamma", "wol", "remote-health", "kvm", "audio",
     ...(allowPower ? ["power"] : []),
-    ...(allowInput ? ["input"] : []),
+    ...(inputSupported ? ["input"] : []),
   ];
 
   const armQuietWindow = (ms: number) => {
@@ -421,15 +395,17 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       ok: true as const,
       service: "panedeck-node-agent",
       version: APP_VERSION,
-      os: process.platform,
+      os: osPlatform,
       host: osHostname().replace(/\.local$/i, ""),
       capabilities: baseCapabilities,
     }))
-    .get("/remote/health", () => handleAgentRemoteHealth({ ddc, baseCapabilities, allowPower, allowInput }))
+    .get("/remote/health", () =>
+      handleAgentRemoteHealth({ ddc, baseCapabilities, allowPower, allowInput, platform: osPlatform })
+    )
     .use(createVcpDisplayPlugin({ ddc, isQuietNow, armQuietWindow, clearWakeHold, acquireWakeHold }))
     .post("/wol", ({ body, set }) => handleAgentWol({ ddc, body, set }), {
       body: t.Object({
-        mac: t.String({ minLength: 17, maxLength: 17 }),
+        mac: t.String({ minLength: 12, maxLength: 32 }),
         broadcast: t.Optional(t.String({ maxLength: 32 })),
         port: t.Optional(t.Number({ minimum: 7, maximum: 9 })),
         burst: t.Optional(t.Number({ minimum: 1, maximum: 5 })),
@@ -444,6 +420,8 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
           set,
           pendingPowerTimers,
           powerExec,
+          ddc,
+          platform: osPlatform,
         }),
       {
         body: t.Object({
@@ -457,6 +435,10 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         if (!allowInput) {
           set.status = 403;
           return { ok: false as const, error: "input_disabled" };
+        }
+        if (!inputSupported) {
+          set.status = 501;
+          return { ok: false as const, error: "linux_uinput_not_implemented" };
         }
         return undefined;
       },
@@ -487,6 +469,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       inputStream.shutdown();
       clearWakeHold();
       ddc.close?.();
+      platform.close?.();
     },
   };
 }

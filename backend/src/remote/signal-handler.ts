@@ -1,5 +1,10 @@
 import { validateBinaryInputFrame, validateClipboardText } from "./providers";
 import {
+  deferProviderFramesUntilAuth,
+  discardPendingProviderFrames,
+  flushPendingProviderFrames,
+} from "./session-lifecycle";
+import {
   guardRemoteWsUpgrade,
   isBearerBlockedInTunnel,
   parseInboundSignalMessage,
@@ -124,22 +129,32 @@ async function handleFirstFrameAuth(
     return;
   }
 
+  const remoteSessionId = consumed.session.remoteSessionId;
   state.authenticating = true;
-  const attached = await controller.attachSignalSocket(
-    consumed.session.remoteSessionId,
-    raw,
-    ctx.store.read(),
-    () => state.closed
-  );
+  deferProviderFramesUntilAuth(remoteSessionId);
+  let attached: Awaited<ReturnType<RemoteController["attachSignalSocket"]>>;
+  try {
+    attached = await controller.attachSignalSocket(
+      remoteSessionId,
+      raw,
+      ctx.store.read(),
+      () => state.closed
+    );
+  } catch (err) {
+    state.authenticating = false;
+    discardPendingProviderFrames(remoteSessionId);
+    throw err;
+  }
   state.authenticating = false;
   if (!attached.ok || state.closed) {
+    discardPendingProviderFrames(remoteSessionId);
     const errReason = attached.ok ? "socket_closed_during_attach" : attached.error;
     ctx.auth.audit.record({
       kind: "remote_session_auth",
       ok: false,
       clientIp: state.meta.clientIp,
       sidPrefix: state.meta.sid.slice(0, 8),
-      detail: `rsid=${consumed.session.remoteSessionId.slice(0, 8)} reason=${errReason}`,
+      detail: `rsid=${remoteSessionId.slice(0, 8)} reason=${errReason}`,
     });
     safeCloseSignalSocket(raw, WS_CLOSE_REMOTE_UNAUTHORIZED, errReason);
     return;
@@ -164,6 +179,7 @@ async function handleFirstFrameAuth(
     idleTimeoutSec: Math.round(attached.session.idleTimeoutMs / 1000),
     hardExpiresAt: new Date(attached.session.hardExpiresAtMs).toISOString(),
   });
+  flushPendingProviderFrames(attached.session.remoteSessionId);
 }
 
 async function handleClipboardSignal(

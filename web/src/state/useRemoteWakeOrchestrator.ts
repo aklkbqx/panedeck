@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HostRuntimeStatus, WakeStage } from "../lib/api";
 import { deleteHostWake, postHostWake } from "../lib/api-remote";
 import type { RemoteLifecycleStatus, WakeProgressInfo } from "./remote-context-types";
@@ -26,6 +26,14 @@ export function useRemoteWakeOrchestrator({
   const [wakeProgressByHost, setWakeProgressByHost] = useState<Record<string, WakeProgressInfo>>({});
   const wakeAutoConnectRef = useRef<Record<string, { auto: boolean; touchpadOnly?: boolean }>>({});
   const wakeClearTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const wakeGenByHostRef = useRef<Map<string, number>>(new Map());
+  const wakeClearEpochRef = useRef(0);
+
+  const bumpHostGen = useCallback((hostId: string): number => {
+    const next = (wakeGenByHostRef.current.get(hostId) ?? 0) + 1;
+    wakeGenByHostRef.current.set(hostId, next);
+    return next;
+  }, []);
 
   const clearWakeTimer = useCallback((hostId: string) => {
     const tmr = wakeClearTimersRef.current.get(hostId);
@@ -63,6 +71,11 @@ export function useRemoteWakeOrchestrator({
       const autoConnect = Boolean(opts?.autoConnectRemote);
       if (autoConnect) unlockAudio();
       clearWakeTimer(hostId);
+      const gen = bumpHostGen(hostId);
+      const epoch = wakeClearEpochRef.current;
+      const isStale = () =>
+        wakeClearEpochRef.current !== epoch || wakeGenByHostRef.current.get(hostId) !== gen;
+
       wakeAutoConnectRef.current[hostId] = { auto: autoConnect, touchpadOnly: opts?.touchpadOnly };
       setActiveHostId(hostId);
       if (autoConnect) setStatus("waking");
@@ -84,7 +97,10 @@ export function useRemoteWakeOrchestrator({
       }));
 
       const res = await postHostWake(hostId, { wait: true, awaitRemote: autoConnect });
+      if (isStale()) return false;
+
       if (!res.ok) {
+        if (res.error === "cancelled") return false;
         const recoveryHint = res.status?.wakeRecoveryHint ?? res.recoveryHint;
         setWakeProgressByHost((prev) => ({
           ...prev,
@@ -104,7 +120,7 @@ export function useRemoteWakeOrchestrator({
           },
         }));
         if (autoConnect) {
-          setStatus("error");
+          setStatus((cur) => (cur === "waking" ? "error" : cur));
           setErrorMessage(res.error ?? "wol_no_response");
         }
         return false;
@@ -139,7 +155,7 @@ export function useRemoteWakeOrchestrator({
       scheduleWakeClear(hostId, 1500);
       return true;
     },
-    [clearWakeTimer, connectHost, scheduleWakeClear, setActiveHostId, setErrorMessage, setStatus, unlockAudio]
+    [bumpHostGen, clearWakeTimer, connectHost, scheduleWakeClear, setActiveHostId, setErrorMessage, setStatus, unlockAudio]
   );
 
   const startWakeOnly = useCallback(
@@ -151,6 +167,7 @@ export function useRemoteWakeOrchestrator({
 
   const cancelWake = useCallback(
     async (hostId: string) => {
+      bumpHostGen(hostId);
       clearWakeTimer(hostId);
       delete wakeAutoConnectRef.current[hostId];
       setWakeProgressByHost((prev) => {
@@ -161,14 +178,15 @@ export function useRemoteWakeOrchestrator({
       setStatus((cur) => (cur === "waking" ? "idle" : cur));
       await deleteHostWake(hostId).catch(() => undefined);
     },
-    [clearWakeTimer, setStatus]
+    [bumpHostGen, clearWakeTimer, setStatus]
   );
 
   const clearAllWakes = useCallback(() => {
+    wakeClearEpochRef.current += 1;
     for (const tmr of wakeClearTimersRef.current.values()) clearTimeout(tmr);
     wakeClearTimersRef.current.clear();
     wakeAutoConnectRef.current = {};
-    setWakeProgressByHost({});
+    setWakeProgressByHost((prev) => (Object.keys(prev).length === 0 ? prev : {}));
   }, []);
 
   useEffect(() => {
@@ -178,6 +196,15 @@ export function useRemoteWakeOrchestrator({
         if (!hostId) return;
         const stage = (payload.stage as WakeStage) ?? "probing_network";
         const evWakeId = typeof payload.wakeId === "string" ? payload.wakeId : undefined;
+        if (stage === "failed" && payload.error === "cancelled") {
+          setWakeProgressByHost((prev) => {
+            if (!prev[hostId]) return prev;
+            const next = { ...prev };
+            delete next[hostId];
+            return next;
+          });
+          return;
+        }
         setWakeProgressByHost((prev) => {
           const existing = prev[hostId];
           if (
@@ -232,5 +259,8 @@ export function useRemoteWakeOrchestrator({
     };
   }, [clearWakeTimer]);
 
-  return { wakeProgressByHost, wakeHost, startWakeOnly, cancelWake, clearAllWakes };
+  return useMemo(
+    () => ({ wakeProgressByHost, wakeHost, startWakeOnly, cancelWake, clearAllWakes }),
+    [cancelWake, clearAllWakes, startWakeOnly, wakeHost, wakeProgressByHost]
+  );
 }

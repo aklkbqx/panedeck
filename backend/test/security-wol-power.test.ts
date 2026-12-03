@@ -609,6 +609,9 @@ describe("WoL, Multi-Host Power Security, Wake-and-Wait FSM & Agent Hardening", 
       ddc: mockDdc,
       allowPower: true,
       allowInput: true,
+      // Pin a non-Linux platform so WS /input/stream and powerExec stay deterministic across macOS & Linux runners.
+      // macOS native lock-screen and Linux 501 suppression are tested in wave-hw-agent-fixes.test.ts.
+      osPlatform: "win32",
       powerExec: (cmd) => {
         powerCalls.push(cmd);
         resolvePowerExec();
@@ -917,7 +920,17 @@ describe("WoL, Multi-Host Power Security, Wake-and-Wait FSM & Agent Hardening", 
       // 6. OS Power command builders & local primary power guard
       const macLock = buildOsPowerCommand("lock", "darwin", 1);
       expect(macLock).not.toBeNull();
-      expect(preflightOsPowerCommand(macLock!).ok).toBe(true);
+      if (process.platform === "darwin") {
+        expect(preflightOsPowerCommand(macLock!).ok).toBe(true);
+      } else {
+        expect(preflightOsPowerCommand(macLock!).ok).toBe(false);
+      }
+      expect(preflightOsPowerCommand([process.execPath]).ok).toBe(true);
+      expect(preflightOsPowerCommand(["/nonexistent/panedeck-power-bin"])).toEqual({
+        ok: false,
+        error: "power_binary_missing:/nonexistent/panedeck-power-bin",
+      });
+      expect(preflightOsPowerCommand([])).toEqual({ ok: false, error: "empty_power_command" });
       expect(buildOsPowerCommand("reboot", "darwin", 1, { isRoot: false })).toEqual([
         "/usr/bin/osascript",
         "-e",

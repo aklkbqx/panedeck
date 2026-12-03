@@ -363,7 +363,7 @@ export function createApp(deps: AppDeps = {}) {
   });
   const { auth, isAllowedOrigin, isDraining, isHostAllowed, resolvePeerIp } = ctx;
 
-  return new Elysia({ name: "panedeck" })
+  return new Elysia({ name: "panedeck", websocket: { maxPayloadLength: 131_072 } })
     .onStop(shutdownRealtime)
     .onError({ as: "global" }, ({ error, request, set, server }) => {
       if (isPayloadTooLargeError(error)) {

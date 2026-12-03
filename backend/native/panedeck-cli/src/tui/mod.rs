@@ -140,17 +140,18 @@ fn run_event_loop(
             state.dirty = true;
         }
 
-        let sse_dirty = drain_sse_events(sse_sub, state);
+        state.sse_dirty |= drain_sse_events(sse_sub, state);
         let poll_secs = if state.sse_connected {
             AUTO_POLL_SSE_CONNECTED_SECS
         } else {
             AUTO_POLL_DISCONNECTED_SECS
         };
-        if (sse_dirty || state.last_refresh.elapsed() >= Duration::from_secs(poll_secs))
+        if (state.sse_dirty || state.last_refresh.elapsed() >= Duration::from_secs(poll_secs))
             && state.inflight_count == 0
             && state.pending_slider.is_none()
             && state.pending_display_refresh.is_none()
         {
+            state.sse_dirty = false;
             enqueue_refresh(worker, state, false, false);
         }
 

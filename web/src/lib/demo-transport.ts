@@ -364,6 +364,46 @@ function handleSystemAndConfigRoutes(
       ],
     });
   }
+  if (method === "POST" && path === "/api/usb/learn") {
+    const syncPrimaryHostUsb = (vidPid: string) =>
+      demoConfig.hosts.map((h) =>
+        h.id === "primary" || h.role === "primary"
+          ? { ...h, ...(vidPid ? { usbHubVidPid: vidPid } : { usbHubVidPid: undefined }) }
+          : h
+      );
+    if (body.clear === true) {
+      demoConfig = {
+        ...demoConfig,
+        usbHubBinding: { vidPid: "" },
+        hosts: syncPrimaryHostUsb(""),
+      };
+      emitDemoEvent("state_changed", { reason: "usb_learn_cleared" });
+      return jsonResponse({
+        ok: true,
+        usbHubBinding: demoConfig.usbHubBinding,
+        usbHub: buildUsbHub(demoDisplay.getPbpOn(), demoDisplay.getInputVcp()),
+        config: demoConfig,
+      });
+    }
+    const vidPid = typeof body.vidPid === "string" ? body.vidPid.trim().toLowerCase() : "";
+    if (!/^[0-9a-f]{4}:[0-9a-f]{4}$/.test(vidPid)) return jsonResponse({ ok: false, error: "invalid_vid_pid" }, 400);
+    const label =
+      typeof body.label === "string" && body.label.trim()
+        ? body.label.trim().slice(0, 64)
+        : demoConfig.usbHubBinding.label;
+    demoConfig = {
+      ...demoConfig,
+      usbHubBinding: { vidPid, ...(label ? { label } : {}) },
+      hosts: syncPrimaryHostUsb(vidPid),
+    };
+    emitDemoEvent("state_changed", { reason: "usb_learn", vidPid });
+    return jsonResponse({
+      ok: true,
+      usbHubBinding: demoConfig.usbHubBinding,
+      usbHub: buildUsbHub(demoDisplay.getPbpOn(), demoDisplay.getInputVcp()),
+      config: demoConfig,
+    });
+  }
   if (method === "GET" && path === "/api/audio/devices") {
     return jsonResponse({
       ok: true,

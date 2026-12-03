@@ -1,6 +1,6 @@
 import { TextArea } from "@heroui/react/textarea";
-import { Clipboard, Download, Send } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, Clipboard, Download, Send } from "lucide-react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useI18n } from "../../i18n";
 import { MAX_CLIPBOARD_BYTES, utf8ByteLength } from "../../lib/remote/remote-input-encoder";
@@ -28,6 +28,11 @@ export function RemoteClipboardModal({
   const { t } = useI18n();
   const [text, setText] = useState("");
   const [fetching, setFetching] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) setFetchError(null);
+  }, [open]);
 
   const byteCount = utf8ByteLength(text);
   const tooLarge = byteCount > MAX_CLIPBOARD_BYTES;
@@ -50,6 +55,7 @@ export function RemoteClipboardModal({
   const handleFetch = async () => {
     if (fetching) return;
     setFetching(true);
+    setFetchError(null);
     const remoteText = await onFetchFromHost();
     setFetching(false);
     if (remoteText !== null) {
@@ -60,6 +66,10 @@ export function RemoteClipboardModal({
         // Mobile Safari may require manual copy from TextArea
       }
       toast.success(t("remote.clipFetched"));
+    } else {
+      const msg = t("remote.clipFetchFailed");
+      setFetchError(msg);
+      toast.error(msg);
     }
   };
 
@@ -122,6 +132,16 @@ export function RemoteClipboardModal({
             <span>{t("remote.clipFetch")}</span>
           </ActionButton>
         </div>
+
+        {fetchError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-[10px] bg-fault-dim/80 px-3 py-2 text-[12px] leading-[1.45] text-fault"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{fetchError}</span>
+          </div>
+        )}
       </ModalBody>
 
       <ModalFooter>

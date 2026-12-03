@@ -346,6 +346,11 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
     holdDisplayWake: holdMacDisplayWake,
     inspectAudioDevices,
     setDefaultAudioOutput,
+    close: () => {
+      audioClient?.close();
+      audioClient = null;
+      audioClientBin = "";
+    },
     ...kvm,
   };
 }

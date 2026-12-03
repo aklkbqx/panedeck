@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useVisualViewportInset } from "../../hooks/useVisualViewportInset";
 import { useWakeLock } from "../../hooks/useWakeLock";
+import { useConsoleAuth } from "../../state/ConsoleAuthContext";
 import { useConsoleRemote } from "../../state/ConsoleRemoteContext";
 import { updateRemoteTelemetry } from "../../state/remote-telemetry-store";
 import { RemoteClipboardModal } from "./RemoteClipboardModal";
@@ -31,6 +32,7 @@ interface RemoteStageBodyProps {
   setBarExpanded: (next: boolean) => void;
   clipboardOpen: boolean;
   quickDeckOpen: boolean;
+  stepUpOpen: boolean;
   setClipboardOpen: (next: boolean) => void;
   setQuickDeckOpen: (next: boolean) => void;
   mods: ReturnType<typeof useStickyModifiers>;
@@ -44,6 +46,7 @@ function RemoteStageBody({
   setBarExpanded,
   clipboardOpen,
   quickDeckOpen,
+  stepUpOpen,
   setClipboardOpen,
   setQuickDeckOpen,
   mods,
@@ -72,7 +75,7 @@ function RemoteStageBody({
       keyboardOpen={vv.keyboardOpen}
       barExpanded={barExpanded}
       onBarExpandedChange={setBarExpanded}
-      interactionsBlocked={clipboardOpen || quickDeckOpen}
+      interactionsBlocked={clipboardOpen || quickDeckOpen || stepUpOpen}
       stickyMods={mods.stickyMods}
       onTapModifier={mods.handleTapModifier}
       onConsumeOneShot={mods.consumeOneShotMods}
@@ -90,6 +93,7 @@ function RemoteStageBody({
  * Keeps video HUD in dark optical chrome (`data-theme="dark"`) while Touchpad-Only stays theme-aware.
  */
 export function RemoteStage() {
+  const { stepUpOpen } = useConsoleAuth();
   const remote = useConsoleRemote();
   const vv = useVisualViewportInset(remote.isFullscreenActive);
   const wakeLock = useWakeLock(remote.isFullscreenActive);
@@ -112,7 +116,7 @@ export function RemoteStage() {
   }, []);
 
   usePhysicalKeyboardForward({
-    active: remote.isFullscreenActive && !clipboardOpen && !quickDeckOpen,
+    active: remote.isFullscreenActive && !clipboardOpen && !quickDeckOpen && !stepUpOpen,
     hiddenInputRef,
     stickyMods: mods.stickyMods,
     onKey: remote.sendKey,
@@ -123,6 +127,7 @@ export function RemoteStage() {
 
   return (
     <div
+      data-remote-stage="true"
       style={{
         height: `${vv.viewportHeight}px`,
         transform: vv.offsetTop ? `translate3d(0, ${vv.offsetTop}px, 0)` : undefined,
@@ -142,6 +147,7 @@ export function RemoteStage() {
         setBarExpanded={setBarExpanded}
         clipboardOpen={clipboardOpen}
         quickDeckOpen={quickDeckOpen}
+        stepUpOpen={stepUpOpen}
         setClipboardOpen={setClipboardOpen}
         setQuickDeckOpen={setQuickDeckOpen}
         mods={mods}

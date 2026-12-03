@@ -379,9 +379,9 @@ export async function readConnectedDisplays(
   const startGen = ctx.runtime.transitionGen;
   const promise = (async () => {
     const rawList = ctx.deps.displaysInspector
-      ? await ctx.deps.displaysInspector()
+      ? await ctx.deps.displaysInspector({ skipDdcProbe: opts.skipProbe })
       : ctx.deps.displayInspector
-        ? await ctx.checkDisplays()
+        ? await ctx.checkDisplays({ skipDdcProbe: opts.skipProbe })
         : await inspectConnectedDisplays(ctx.ddc, { skipDdcProbe: opts.skipProbe });
     return hydrateDisplayDdcSupport(rawList, opts.skipProbe, cache);
   })();

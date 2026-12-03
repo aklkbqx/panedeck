@@ -197,9 +197,9 @@ export function createRdpVncProvider(deps: RdpVncProviderDeps = {}): RemoteProvi
       };
     },
 
-    async probeHealth(host: HostNode, _config: MonitorConfig): Promise<RemoteProviderHealth> {
+    async probeHealth(host: HostNode, config: MonitorConfig): Promise<RemoteProviderHealth> {
       const provider = host.remote?.provider ?? "guacd-rdp-vnc";
-      const targetHost = resolveValidatedTargetHost(host);
+      const targetHost = resolveValidatedTargetHost(host, config);
       if (!targetHost) {
         return { ok: false, provider, ready: false, error: "invalid_or_missing_host_ip" };
       }
@@ -242,7 +242,7 @@ export function createRdpVncProvider(deps: RdpVncProviderDeps = {}): RemoteProvi
           detail: "Loopback HTTP sidecar URL (http://127.0.0.1:<port>) is required for bidirectional video/signaling",
         };
       }
-      const targetHost = resolveValidatedTargetHost(params.host);
+      const targetHost = resolveValidatedTargetHost(params.host, params.config);
       if (!targetHost) {
         return { ok: false as const, error: "invalid_target_host_ssrf_blocked" };
       }

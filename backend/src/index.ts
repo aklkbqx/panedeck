@@ -91,6 +91,7 @@ if (isAgent) {
     ...(remotePrimary
       ? {
           runtimeMode: "hub" as const,
+          platformAdapter: remotePrimary.platformAdapter,
           displayInspector: remotePrimary.displayInspector,
           displaysInspector: remotePrimary.displaysInspector,
           usbInspector: remotePrimary.usbInspector,

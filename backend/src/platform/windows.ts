@@ -215,6 +215,9 @@ function createWindowsKvmMethods(
   };
 }
 
+const WIN_MONITOR_USB_LAN_RE =
+  /10[/_]100[/_]1000(?:[/_]2500)?|\bAX8817[89][A-Z]?\b|\bRTL815[236]\b|realtek[^\n"]*(?:usb|lan|ethernet|gbe|fe|pci)|monitor.*lan|usb.*ethernet|ethernet adapter/i;
+
 /** Windows 10/11 PlatformAdapter (PnP VID:PID USB, AudioDeviceCmdlets/CIM audio, schtasks KVM). */
 export function createWindowsPlatformAdapter(opts?: PlatformAdapterOptions): PlatformAdapter {
   const exec = opts?.exec ?? execPlatformQuiet;
@@ -237,7 +240,7 @@ export function createWindowsPlatformAdapter(opts?: PlatformAdapterOptions): Pla
     const targetVidPid = binding?.vidPid?.trim().toLowerCase() ?? "";
     const matchedDev = targetVidPid ? devices.find((d) => d.vidPid.toLowerCase() === targetVidPid) : undefined;
     const webcamDetected = devices.some((d) => /webcam|camera|uvc/i.test(d.name));
-    const monitorLanDetected = devices.some((d) => /10\/100\/1000|realtek usb|monitor.*lan/i.test(d.name));
+    const monitorLanDetected = devices.some((d) => WIN_MONITOR_USB_LAN_RE.test(d.name));
     const hubAttachedToMac = targetVidPid
       ? Boolean(matchedDev)
       : devices.some((d) => !d.isHub && !/root hub/i.test(d.name));

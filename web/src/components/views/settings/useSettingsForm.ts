@@ -122,6 +122,7 @@ export function useSettingsForm({
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const dirtyRef = useRef(false);
+  const hostsDirtyRef = useRef(false);
   const wasActiveRef = useRef(false);
   const forceHydrateRef = useRef(false);
 
@@ -159,6 +160,7 @@ export function useSettingsForm({
     if (!justActivated && !forceHydrateRef.current && dirtyRef.current) return;
 
     dirtyRef.current = false;
+    hostsDirtyRef.current = false;
     forceHydrateRef.current = false;
     setMacInput(String(config.modes.mac.inputVcp));
     setMacBounce(strOpt(config.modes.mac.usbBounceInputVcp));
@@ -259,6 +261,15 @@ export function useSettingsForm({
     const res = await postLearnUsbHub(clear ? { clear: true } : { vidPid: selectedVidPid, label: matchedDev?.name });
     setUsbLearning(false);
     if (res.ok && res.config) {
+      const nextVidPid = res.usbHubBinding?.vidPid ?? (clear ? "" : selectedVidPid);
+      // Keep draft primary host USB binding synced even while other settings fields are dirty.
+      setHosts((prev) =>
+        prev.map((h) =>
+          h.id === "primary" || h.role === "primary"
+            ? { ...h, usbHubVidPid: nextVidPid || undefined }
+            : h
+        )
+      );
       onSaved(res.config);
       if (clear) setSelectedVidPid("");
       toast.success(clear ? t("settingsDlg.usbCleared") : t("settingsDlg.usbBound", { vidPid: res.usbHubBinding?.vidPid ?? selectedVidPid }));
@@ -282,6 +293,7 @@ export function useSettingsForm({
     setResetting(false);
     if (res.ok && res.config) {
       dirtyRef.current = false;
+      hostsDirtyRef.current = false;
       forceHydrateRef.current = true;
       onSaved(res.config);
       toast.success(t("settingsDlg.resetDone", { profile: res.profileId ?? res.config.profileId }));
@@ -289,10 +301,12 @@ export function useSettingsForm({
   };
 
   const updateHostDraft = (hostId: string, updater: (prev: HostDraft) => HostDraft) => {
+    hostsDirtyRef.current = true;
     tracked.setHosts((prev) => prev.map((h) => (h.id === hostId ? updater(h) : h)));
   };
 
   const addHostDraft = () => {
+    hostsDirtyRef.current = true;
     const id = `host-${Date.now().toString(36)}`;
     const prov = remoteProvider === "none" ? "apollo-webrtc" : remoteProvider;
     tracked.setHosts((prev) => [
@@ -327,6 +341,7 @@ export function useSettingsForm({
   };
 
   const removeHostDraft = (hostId: string) => {
+    hostsDirtyRef.current = true;
     tracked.setHosts((prev) => prev.filter((h) => h.id !== hostId));
   };
 
@@ -374,21 +389,26 @@ export function useSettingsForm({
     });
     if (!confirmed) return;
     setSaving(true);
-    const payload = buildSettingsPutPayload(config, {
-      macLabel, macInput, macBounce, macUsbVcp, macUsbVal, macBright, macSmart, macColor,
-      winLabel, winInput, winBounce, winUsbVcp, winUsbVal, winBright, winSmart, winColor,
-      splitLayout, autoWatchPbp, autoManageDeskflow, autoStartDeskflowOnSplit, swapCmdCtrl,
-      autoManageAudio, audioOnWindowsMode, restoreMonitorAudioOnOff,
-      pbpOnVcp, pbpOnValue, pbpOffVcp, pbpOffValue, pbpSwapVcp, pbpSwapValue,
-      peerEnabled, peerUrl, peerToken,
-      primaryRelayEnabled, primaryRelayUrl, primaryRelayToken,
-      modPbp, modKvm, kvmProvider, modAudio, audioProvider,
-      modWol, modRemote, remoteProvider, hosts,
-    });
+    const payload = buildSettingsPutPayload(
+      config,
+      {
+        macLabel, macInput, macBounce, macUsbVcp, macUsbVal, macBright, macSmart, macColor,
+        winLabel, winInput, winBounce, winUsbVcp, winUsbVal, winBright, winSmart, winColor,
+        splitLayout, autoWatchPbp, autoManageDeskflow, autoStartDeskflowOnSplit, swapCmdCtrl,
+        autoManageAudio, audioOnWindowsMode, restoreMonitorAudioOnOff,
+        pbpOnVcp, pbpOnValue, pbpOffVcp, pbpOffValue, pbpSwapVcp, pbpSwapValue,
+        peerEnabled, peerUrl, peerToken,
+        primaryRelayEnabled, primaryRelayUrl, primaryRelayToken,
+        modPbp, modKvm, kvmProvider, modAudio, audioProvider,
+        modWol, modRemote, remoteProvider, hosts,
+      },
+      { includeHosts: hostsDirtyRef.current }
+    );
     const res = await putConfig(payload);
     setSaving(false);
     if (res.ok && res.config) {
       dirtyRef.current = false;
+      hostsDirtyRef.current = false;
       forceHydrateRef.current = true;
       onSaved(res.config);
       onAfterSave?.();

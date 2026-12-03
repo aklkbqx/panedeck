@@ -97,6 +97,8 @@ pub fn build_curl_json_config(
             "data-raw = \"{}\"\n",
             escape_curl_config_value(payload)
         ));
+    } else if matches!(method, "POST" | "PUT" | "PATCH") {
+        cfg.push_str("header = \"Content-Length: 0\"\n");
     }
     cfg
 }

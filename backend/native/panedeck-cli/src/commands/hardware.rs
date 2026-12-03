@@ -24,24 +24,34 @@ pub fn parse_input_alias(raw: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("invalid_input: {raw} (use dp | usbc | hdmi1 | hdmi2 | 0x0F)"))
 }
 
-pub fn resolve_relative_brightness(raw: &str, current: u16) -> Result<u16, String> {
+pub fn resolve_relative_brightness_bounded(
+    raw: &str,
+    current: u16,
+    max_val: u16,
+) -> Result<u16, String> {
+    let cap = max_val.max(1) as i32;
     let trimmed = raw.trim();
     if let Some(delta_str) = trimmed.strip_prefix('+') {
         let delta = delta_str
             .parse::<i32>()
             .map_err(|_| format!("invalid_brightness_delta: {trimmed}"))?;
-        return Ok((current as i32 + delta).clamp(0, 100) as u16);
+        return Ok((current as i32 + delta).clamp(0, cap) as u16);
     }
     if let Some(delta_str) = trimmed.strip_prefix('-') {
         let delta = delta_str
             .parse::<i32>()
             .map_err(|_| format!("invalid_brightness_delta: {trimmed}"))?;
-        return Ok((current as i32 - delta).clamp(0, 100) as u16);
+        return Ok((current as i32 - delta).clamp(0, cap) as u16);
     }
     let val = trimmed
         .parse::<i32>()
         .map_err(|_| format!("invalid_brightness: {trimmed}"))?;
-    Ok(val.clamp(0, 100) as u16)
+    Ok(val.clamp(0, cap) as u16)
+}
+
+#[cfg(test)]
+pub fn resolve_relative_brightness(raw: &str, current: u16) -> Result<u16, String> {
+    resolve_relative_brightness_bounded(raw, current, 100)
 }
 
 pub fn cmd_displays(
@@ -146,81 +156,58 @@ pub fn cmd_brightness(
         resolve_brightness_target(client, service, display, software);
 
     if let Some(raw_val) = value {
-        let target = if raw_val.trim().starts_with('+') || raw_val.trim().starts_with('-') {
-            let (cur, _) =
-                client.get_brightness_auto(eff_service, eff_display.as_deref(), ddc_supported)?;
-            resolve_relative_brightness(raw_val, cur)?
+        let trimmed = raw_val.trim();
+        let (target, max_val) = if trimmed.starts_with('+') || trimmed.starts_with('-') {
+            let (cur, max_v, _) =
+                client.get_brightness_with_max(eff_service, eff_display.as_deref(), ddc_supported)?;
+            (resolve_relative_brightness_bounded(raw_val, cur, max_v)?, max_v)
         } else {
-            resolve_relative_brightness(raw_val, 50)?
+            let parsed_raw = trimmed
+                .parse::<i32>()
+                .map_err(|_| format!("invalid_brightness: {trimmed}"))?;
+            let max_v = if ddc_supported && parsed_raw > 100 {
+                client
+                    .get_brightness_with_max(eff_service, eff_display.as_deref(), true)
+                    .map(|(_, m, _)| m)
+                    .unwrap_or(u16::MAX)
+            } else {
+                100
+            };
+            (resolve_relative_brightness_bounded(raw_val, 50, max_v)?, max_v)
         };
 
         if dry_run {
             let preview = json!({
-                "ok": true,
-                "dryRun": true,
-                "brightness": target,
-                "service": eff_service,
-                "displayId": eff_display,
-                "software": software || !ddc_supported,
-                "allDisplays": all_displays,
+                "ok": true, "dryRun": true, "brightness": target, "max": max_val,
+                "service": eff_service, "displayId": eff_display,
+                "software": software || !ddc_supported, "allDisplays": all_displays,
             });
             if json_out {
                 emit_json(&preview);
             } else {
-                let via = if software || !ddc_supported {
-                    "software-gamma"
-                } else {
-                    "ddc"
-                };
-                println!("[dry-run] Would set brightness to {target}% ({via})");
+                let via = if software || !ddc_supported { "software-gamma" } else { "ddc" };
+                println!("[dry-run] Would set brightness to {target}/{max_val} ({via})");
             }
             return Ok(());
         }
 
-        let via = client.set_brightness_auto(
-            target,
-            eff_service,
-            eff_display.as_deref(),
-            ddc_supported,
-            all_displays,
-        )?;
+        let via = client.set_brightness_auto(target, eff_service, eff_display.as_deref(), ddc_supported, all_displays)?;
         if json_out {
             emit_json(&json!({
-                "ok": true,
-                "brightness": target,
-                "transport": via,
-                "service": eff_service,
-                "displayId": eff_display,
-                "allDisplays": all_displays,
+                "ok": true, "brightness": target, "max": max_val, "transport": via,
+                "service": eff_service, "displayId": eff_display, "allDisplays": all_displays,
             }));
         } else {
-            println!(
-                "{} Brightness: {}  {}",
-                palette.emerald("✓"),
-                gauge(target, 100, 18, palette),
-                palette.muted(&format!("({via})"))
-            );
+            println!("{} Brightness: {}  {}", palette.emerald("✓"), gauge(target, max_val.max(1), 18, palette), palette.muted(&format!("({via})")));
         }
         return Ok(());
     }
 
-    let (cur, via) =
-        client.get_brightness_auto(eff_service, eff_display.as_deref(), ddc_supported)?;
+    let (cur, max_val, via) = client.get_brightness_with_max(eff_service, eff_display.as_deref(), ddc_supported)?;
     if json_out {
-        emit_json(&json!({
-            "ok": true,
-            "current": cur,
-            "max": 100,
-            "transport": via,
-            "displayId": eff_display,
-        }));
+        emit_json(&json!({ "ok": true, "current": cur, "max": max_val, "transport": via, "displayId": eff_display }));
     } else {
-        println!(
-            "  {} {}  {}",
-            palette.muted("Brightness:"),
-            gauge(cur, 100, 18, palette),
-            palette.muted(&format!("({via})"))
-        );
+        println!("  {} {}  {}", palette.muted("Brightness:"), gauge(cur, max_val.max(1), 18, palette), palette.muted(&format!("({via})")));
     }
     Ok(())
 }
@@ -487,5 +474,7 @@ mod tests {
         assert_eq!(resolve_relative_brightness("+15", 60).unwrap(), 75);
         assert_eq!(resolve_relative_brightness("-30", 20).unwrap(), 0);
         assert_eq!(resolve_relative_brightness("120", 50).unwrap(), 100);
+        assert_eq!(resolve_relative_brightness_bounded("150", 50, 200).unwrap(), 150);
+        assert_eq!(resolve_relative_brightness_bounded("+80", 150, 200).unwrap(), 200);
     }
 }

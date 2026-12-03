@@ -337,7 +337,10 @@ export class HostPowerManager {
 
     if (!firstSend.ok) {
       if (this.activeWakes.get(host.id)?.wakeId === wakeId) this.activeWakes.delete(host.id);
-      const hint = recoveryHintForFailure("wol_send_failed", host.os);
+      const hint =
+        firstSend.error === "wol_no_lan_relay_in_container"
+          ? "configure_lan_wol_relay"
+          : recoveryHintForFailure("wol_send_failed", host.os);
       const elapsedMs = Math.max(0, this.now() - startedAt);
       const failed = buildHostBaseStatus(this.now(), cfg, host, {
         powerState: "offline", wakeStage: "failed", wakeId, wakeAttempt: 1, wakeElapsedMs: elapsedMs,
@@ -388,17 +391,46 @@ export class HostPowerManager {
     return { ok: true, wakeId, hostId: host.id, via: task.via, targets: task.targets, status: this.statusCache.get(host.id)?.value ?? initial, durationMs: Math.max(0, this.now() - startedAt) };
   }
 
-  cancelWake(hostId: string): { ok: boolean; cancelled: boolean } {
+  cancelWake(hostId: string, opts?: { silent?: boolean }): { ok: boolean; cancelled: boolean } {
     const active = this.activeWakes.get(hostId);
     if (!active) return { ok: true, cancelled: false };
-    this.bumpEpoch(hostId);
+    const prevCached = this.statusCache.get(hostId)?.value;
     this.activeWakes.delete(hostId);
     active.controller.abort();
+    if (opts?.silent) {
+      this.bumpEpoch(hostId);
+      return { ok: true, cancelled: true };
+    }
+    const cfg = this.getConfig();
+    const host = cfg.hosts.find((h) => h.id === hostId);
+    if (!host) {
+      this.bumpEpoch(hostId);
+      this.statusCache.delete(hostId);
+      return { ok: true, cancelled: true };
+    }
+    const elapsedMs = Math.max(0, this.now() - active.startedAt);
+    const wasReachable = Boolean(prevCached?.agentReachable || prevCached?.networkReachable);
+    const cancelled = buildHostBaseStatus(this.now(), cfg, host, {
+      powerState: wasReachable ? "online" : "offline",
+      wakeStage: "idle",
+      wakeId: active.wakeId,
+      wakeAttempt: active.attempt,
+      wakeElapsedMs: elapsedMs,
+      wakeError: "cancelled",
+      networkReachable: Boolean(prevCached?.networkReachable),
+      agentReachable: Boolean(prevCached?.agentReachable),
+      remoteReady: Boolean(prevCached?.remoteReady),
+    });
+    this.publishStatus(cancelled, "wake_failed");
+    this.emitEvent("host_wake_progress", {
+      hostId, wakeId: active.wakeId, stage: "failed", prevStage: active.stage,
+      elapsedMs, attempt: active.attempt, maxAttempts: active.maxAttempts, via: active.via, error: "cancelled",
+    });
     return { ok: true, cancelled: true };
   }
 
   private applyPowerActionSuccess(cfg: MonitorConfig, host: HostNode, action: HostPowerAction, delaySec: number, startedAt: number): PowerHostResult {
-    this.cancelWake(host.id);
+    this.cancelWake(host.id, { silent: true });
     if (action === "sleep") this.recentSleepUntil.set(host.id, this.now() + RECENT_SLEEP_TTL_MS);
     const nextStatus = buildHostBaseStatus(this.now(), cfg, host, {
       powerState: action === "lock" ? "online" : action === "sleep" ? "sleeping" : "offline",

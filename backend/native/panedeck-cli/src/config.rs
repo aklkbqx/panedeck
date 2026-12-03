@@ -38,37 +38,68 @@ pub fn resolve_base_url(cli_url: Option<&str>) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-pub fn candidate_auto_urls(primary_url: &str) -> Vec<String> {
-    let configured = read_configured_daemon_url();
-    candidate_auto_urls_with_configured(primary_url, configured.as_deref())
+pub fn is_loopback_http_url(url: &str) -> bool {
+    let low = url.trim().to_ascii_lowercase();
+    let rest = low
+        .strip_prefix("http://")
+        .or_else(|| low.strip_prefix("https://"))
+        .unwrap_or("");
+    let host = rest.split('/').next().unwrap_or("");
+    host == "127.0.0.1"
+        || host.starts_with("127.0.0.1:")
+        || host == "localhost"
+        || host.starts_with("localhost:")
+        || host == "[::1]"
+        || host.starts_with("[::1]:")
 }
 
+pub fn candidate_auto_urls(primary_url: &str) -> Vec<String> {
+    let explicit_daemon = read_configured_explicit_daemon_url();
+    let public_host = read_configured_public_host();
+    candidate_auto_urls_with_sources(primary_url, explicit_daemon.as_deref(), public_host.as_deref())
+}
+
+#[cfg(test)]
 pub fn candidate_auto_urls_with_configured(
     primary_url: &str,
     configured_fallback: Option<&str>,
 ) -> Vec<String> {
-    let mut out = vec![primary_url.trim_end_matches('/').to_string()];
+    candidate_auto_urls_with_sources(primary_url, None, configured_fallback)
+}
+
+pub fn candidate_auto_urls_with_sources(
+    primary_url: &str,
+    explicit_daemon_url: Option<&str>,
+    public_host_fallback: Option<&str>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let push_valid = |list: &mut Vec<String>, raw: &str| {
+        let clean = raw.trim().trim_end_matches('/');
+        let low = clean.to_ascii_lowercase();
+        if (low.starts_with("https://") || low.starts_with("http://"))
+            && !list.iter().any(|u| u.eq_ignore_ascii_case(clean))
+        {
+            list.push(clean.to_string());
+        }
+    };
     let has_explicit_port = env::var("PORT")
         .ok()
         .map(|s| !s.trim().is_empty() && s.trim().bytes().all(|b| b.is_ascii_digit()))
         .unwrap_or(false);
+    // Honor explicit config.json `daemonUrl` before probing loopback defaults (unless PORT is set).
     if !has_explicit_port {
-        for fallback in ["http://127.0.0.1:3190", "http://127.0.0.1:3191"] {
-            if !out.iter().any(|u| u == fallback) {
-                out.push(fallback.to_string());
-            }
+        if let Some(d) = explicit_daemon_url {
+            push_valid(&mut out, d);
         }
     }
-    if let Some(cfg_url) = configured_fallback
-        .map(|s| s.trim().trim_end_matches('/'))
-        .filter(|s| {
-            let low = s.to_ascii_lowercase();
-            low.starts_with("https://") || low.starts_with("http://")
-        })
-    {
-        if !out.iter().any(|u| u.eq_ignore_ascii_case(cfg_url)) {
-            out.push(cfg_url.to_string());
+    push_valid(&mut out, primary_url);
+    if !has_explicit_port {
+        for fallback in ["http://127.0.0.1:3190", "http://127.0.0.1:3191"] {
+            push_valid(&mut out, fallback);
         }
+    }
+    if let Some(pub_url) = public_host_fallback {
+        push_valid(&mut out, pub_url);
     }
     out
 }
@@ -196,28 +227,22 @@ pub fn read_configured_public_host() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Reads optional `daemonUrl` or `publicHost` from local `config.json` as an auto-discovery fallback
-/// after local `127.0.0.1:3190` / `:3191` probes.
-pub fn read_configured_daemon_url() -> Option<String> {
+/// Reads optional explicit `daemonUrl` from local `config.json`.
+pub fn read_configured_explicit_daemon_url() -> Option<String> {
     let raw = fs::read_to_string(resolve_config_path()).ok()?;
     let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    for key in ["daemonUrl", "publicHost"] {
-        if let Some(url) = val
-            .get(key)
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().trim_end_matches('/'))
-            .filter(|s| {
-                let low = s.to_ascii_lowercase();
-                low.starts_with("https://") || low.starts_with("http://")
-            })
-        {
-            return Some(url.to_string());
-        }
-    }
-    None
+    val.get("daemonUrl")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| {
+            let low = s.to_ascii_lowercase();
+            low.starts_with("https://") || low.starts_with("http://")
+        })
+        .map(ToString::to_string)
 }
 
 pub fn resolve_public_url_for(base_url: &str, explicit_url: bool) -> String {
+    let clean_base = base_url.trim().trim_end_matches('/');
     if let Ok(u) = env::var("PANEDECK_PUBLIC_URL") {
         let trimmed = u.trim().trim_end_matches('/');
         if !trimmed.is_empty() {
@@ -230,12 +255,21 @@ pub fn resolve_public_url_for(base_url: &str, explicit_url: bool) -> String {
             return trimmed.to_string();
         }
     }
-    if !explicit_url {
-        if let Some(host) = read_configured_public_host() {
-            return host;
-        }
+    // Never rewrite an explicit URL, a non-loopback Hub URL, or a local dev server (:3191)
+    // onto a different remote `publicHost` from local config.json.
+    if explicit_url || !is_loopback_http_url(clean_base) || clean_base.ends_with(":3191") {
+        return clean_base.to_string();
     }
-    base_url.trim_end_matches('/').to_string()
+    if read_configured_explicit_daemon_url()
+        .as_deref()
+        .is_some_and(|d| !is_loopback_http_url(d))
+    {
+        return clean_base.to_string();
+    }
+    if let Some(host) = read_configured_public_host() {
+        return host;
+    }
+    clean_base.to_string()
 }
 
 pub fn find_standalone_server_bin(dir: &Path) -> Option<PathBuf> {
@@ -370,6 +404,24 @@ mod tests {
                 resolve_public_url_for("http://192.168.1.99:3190/", true),
                 "http://192.168.1.99:3190"
             );
+            // Non-loopback Hub URL and local dev :3191 must never be rewritten to a different publicHost
+            assert_eq!(
+                resolve_public_url_for("https://rig.example.com/", false),
+                "https://rig.example.com"
+            );
+            assert_eq!(
+                resolve_public_url_for("http://127.0.0.1:3191/", false),
+                "http://127.0.0.1:3191"
+            );
+        }
+        let with_daemon = candidate_auto_urls_with_sources(
+            "http://127.0.0.1:3190",
+            Some("https://hub.example.com/"),
+            Some("https://fallback.example.com/"),
+        );
+        if env::var("PORT").is_err() {
+            assert_eq!(with_daemon[0], "https://hub.example.com");
+            assert_eq!(with_daemon.last().unwrap(), "https://fallback.example.com");
         }
     }
 }

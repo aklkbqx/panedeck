@@ -36,7 +36,7 @@ import {
   type RemoteQualityProfile,
   type WakeProgressInfo,
 } from "./remote-context-types";
-import { createLiveRemoteClient } from "./remote-live-client";
+import { createLiveRemoteClient, resolveRemoteErrorKey } from "./remote-live-client";
 import { resetRemoteTelemetry, updateRemoteTelemetry } from "./remote-telemetry-store";
 import { useRemoteAudioControl } from "./useRemoteAudioControl";
 import { useRemoteInputBindings } from "./useRemoteInputBindings";
@@ -80,6 +80,7 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
   const idleLimitSecRef = useRef(DEFAULT_IDLE_TIMEOUT_SEC);
   const sessionIdRef = useRef<string | null>(null);
   const activeHostIdRef = useRef<string | null>(null);
+  const connectSeqRef = useRef(0);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -122,6 +123,7 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
 
   const disconnect = useCallback(
     async (opts?: { lockHost?: boolean; sleepHost?: boolean }) => {
+      connectSeqRef.current += 1;
       const curSid = sessionIdRef.current;
       const curHost = activeHostIdRef.current;
       teardownClient();
@@ -132,15 +134,23 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
       setErrorMessage(null);
       setLockScreenDismissed(false);
       if (curSid) void deleteRemoteSession(curSid).catch(() => undefined);
-      if (curHost && opts?.lockHost) void postHostPower(curHost, "lock").catch(() => undefined);
-      else if (curHost && opts?.sleepHost) void postHostPower(curHost, "sleep").catch(() => undefined);
+      if (curHost && (opts?.lockHost || opts?.sleepHost)) {
+        const action = opts.lockHost ? "lock" : "sleep";
+        const powerRes = await postHostPower(curHost, action);
+        if (!powerRes.ok) {
+          toast.error(
+            t("remote.errDisconnectPowerFailed", { error: powerRes.error ?? "power_failed" })
+          );
+        }
+      }
       scheduleQuietRefresh(300);
     },
-    [scheduleQuietRefresh, teardownClient]
+    [scheduleQuietRefresh, t, teardownClient]
   );
 
   const connectHost = useCallback(
     async (hostId: string, opts?: { touchpadOnly?: boolean; takeover?: boolean }): Promise<boolean> => {
+      const reqSeq = ++connectSeqRef.current;
       audio.unlockAudio();
       writeLastRemoteHostId(hostId);
       const targetHost = hosts.find((h) => h.id === hostId);
@@ -165,19 +175,18 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
         hostId, provider: chosenProvider, touchpadOnly: opts?.touchpadOnly, takeover: opts?.takeover,
       });
 
+      if (reqSeq !== connectSeqRef.current) {
+        if (res.ok && res.sessionId) {
+          void deleteRemoteSession(res.sessionId).catch(() => undefined);
+        }
+        return false;
+      }
+
       if (!res.ok) {
         const errCode = res.error ?? "session_create_failed";
         setStatus("error");
         setErrorMessage(errCode);
-        toast.error(
-          errCode === "step_up_required"
-            ? t("remote.errStepUpCancelled")
-            : errCode === "host_offline"
-              ? t("remote.errHostOffline")
-              : errCode === "host_session_active"
-                ? t("remote.errSessionConflict")
-                : t("remote.errGeneric")
-        );
+        toast.error(t(resolveRemoteErrorKey(errCode)));
         return false;
       }
 
@@ -243,25 +252,32 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
   );
 
   const killAllSessions = useCallback(async (): Promise<boolean> => {
+    connectSeqRef.current += 1;
     teardownClient();
     setStatus("idle");
     setMinimized(false);
     setSessionId(null);
     const res = await postKillAllRemoteSessions();
-    if (res.ok) toast.info(t("remote.killAll"));
+    if (res.ok) {
+      toast.info(t("remote.killAll"));
+    } else {
+      toast.error(t("remote.errKillAllFailed", { error: res.error ?? "request_failed" }));
+    }
     scheduleQuietRefresh(250);
     return Boolean(res.ok);
   }, [scheduleQuietRefresh, t, teardownClient]);
 
+  const { clearAllWakes } = wake;
   useEffect(() => {
     if (authState === "locked") {
+      connectSeqRef.current += 1;
       teardownClient();
       setStatus("idle");
       setMinimized(false);
       setSessionId(null);
-      wake.clearAllWakes();
+      clearAllWakes();
     }
-  }, [authState, teardownClient, wake]);
+  }, [authState, clearAllWakes, teardownClient]);
 
   useEffect(() => {
     if (status !== "connected") { setIdleWarningSecLeft(null); return; }
@@ -303,6 +319,7 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
   }, [activeProvider, connectHost, status]);
 
   const dismissError = useCallback(() => {
+    connectSeqRef.current += 1;
     teardownClient();
     setErrorMessage(null);
     setSessionId(null);

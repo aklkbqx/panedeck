@@ -54,6 +54,16 @@ export function useStickyModifiers() {
   return { stickyMods, handleTapModifier, consumeOneShotMods, clearStickyMods };
 }
 
+function isBlockingDialogOpen(): boolean {
+  if (typeof document === "undefined") return false;
+  if (document.querySelector('[role="alertdialog"]')) return true;
+  const dialogs = document.querySelectorAll('[role="dialog"]');
+  for (const el of dialogs) {
+    if (!el.closest('[data-remote-stage="true"]')) return true;
+  }
+  return false;
+}
+
 export function usePhysicalKeyboardForward(opts: {
   active: boolean;
   hiddenInputRef: RefObject<HTMLInputElement | null>;
@@ -66,19 +76,16 @@ export function usePhysicalKeyboardForward(opts: {
   useEffect(() => {
     if (!active) return;
 
+    const shouldSkipHiddenInputChar = (e: KeyboardEvent): boolean => {
+      if (document.activeElement !== hiddenInputRef.current) return false;
+      const hasStickyMods = stickyModsToMask(stickyMods) !== 0;
+      return e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && !hasStickyMods;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      const hasStickyMods = stickyModsToMask(stickyMods) !== 0;
-      if (
-        document.activeElement === hiddenInputRef.current &&
-        e.key.length === 1 &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !hasStickyMods
-      ) {
-        return;
-      }
+      if (isBlockingDialogOpen()) return;
+      if (shouldSkipHiddenInputChar(e)) return;
       const hid = domCodeToHid(e.code);
       if (hid === null) return;
       e.preventDefault();
@@ -87,6 +94,14 @@ export function usePhysicalKeyboardForward(opts: {
 
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (isBlockingDialogOpen()) return;
+      if (shouldSkipHiddenInputChar(e)) return;
+      if (
+        document.activeElement === hiddenInputRef.current &&
+        (e.key === "Enter" || e.key === "Backspace")
+      ) {
+        return;
+      }
       const hid = domCodeToHid(e.code);
       if (hid === null) return;
       onKey(hid, false, false, modMaskFromEvent(e) | stickyModsToMask(stickyMods));
@@ -184,12 +199,14 @@ export function RemoteKeyboardCapture({
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter") {
           e.preventDefault();
+          e.stopPropagation();
           onKey(HID_KEY.ENTER, true, false, stickyModsToMask(stickyMods));
           onKey(HID_KEY.ENTER, false, false, 0);
           onConsumeOneShot();
           setCaptureValue(SENTINEL);
         } else if (e.key === "Backspace" && captureValue === SENTINEL) {
           e.preventDefault();
+          e.stopPropagation();
           onKey(HID_KEY.BACKSPACE, true, false, stickyModsToMask(stickyMods));
           onKey(HID_KEY.BACKSPACE, false, false, 0);
           onConsumeOneShot();

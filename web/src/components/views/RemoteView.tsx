@@ -9,38 +9,20 @@ import {
   Touchpad,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
-import { useI18n, type MessageKey } from "../../i18n";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useI18n } from "../../i18n";
 import type { HostNode, HostRuntimeStatus, RemoteProvider } from "../../lib/api";
+import { fetchRemoteSessions } from "../../lib/api-remote";
 import { useConsoleNav, useConsoleTelemetry } from "../../state";
 import { useConsoleRemote } from "../../state/ConsoleRemoteContext";
 import { readLastRemoteHostId } from "../../state/remote-context-types";
+import { resolveRemoteErrorKey } from "../../state/remote-live-client";
 import { RemoteHostCard } from "../remote/RemoteHostCard";
 import { RemoteWakeStepperCard } from "../remote/RemoteWakeStepperCard";
 import { AlertBanner } from "../ui/AlertBanner";
 import { ActionButton } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
 import { ViewHeader } from "./ViewHeader";
-
-function resolveRemoteErrorKey(code: string | null): MessageKey {
-  switch (code) {
-    case "host_offline":
-      return "remote.errHostOffline";
-    case "host_session_active":
-      return "remote.errSessionConflict";
-    case "step_up_required":
-    case "step_up_cancelled":
-      return "remote.errStepUpCancelled";
-    case "provider_unavailable":
-      return "remote.errProviderUnavailable";
-    case "idle_timeout":
-      return "remote.errSessionIdleClosed";
-    case "session_expired":
-      return "remote.errSessionExpired";
-    default:
-      return "remote.errGeneric";
-  }
-}
 
 function RemoteActiveBanners({ hosts }: { hosts: HostNode[] }) {
   const { t } = useI18n();
@@ -169,10 +151,12 @@ function RemoteHostsSection({
   hosts,
   hostsStatus,
   defaultProvider,
+  gatewayConfigured,
 }: {
   hosts: HostNode[];
   hostsStatus: Record<string, HostRuntimeStatus>;
   defaultProvider: RemoteProvider;
+  gatewayConfigured?: boolean;
 }) {
   const { t } = useI18n();
   const { setActiveView } = useConsoleNav();
@@ -200,6 +184,7 @@ function RemoteHostsSection({
           host={host}
           runtime={hostsStatus[host.id]}
           defaultProvider={defaultProvider}
+          gatewayConfigured={gatewayConfigured}
           isWaking={Boolean(
             remote.wakeProgressByHost[host.id] &&
               remote.wakeProgressByHost[host.id]?.stage !== "failed"
@@ -226,6 +211,20 @@ export function RemoteView() {
   const { state, refreshing, load } = useConsoleTelemetry();
   const remote = useConsoleRemote();
   const consumedShortcutRef = useRef(false);
+  const [gatewayConfigured, setGatewayConfigured] = useState<boolean | undefined>(undefined);
+
+  useEffect(() => {
+    let active = true;
+    void fetchRemoteSessions().then((res) => {
+      if (!active || !res.ok) return;
+      if (typeof res.gatewayConfigured === "boolean") {
+        setGatewayConfigured(res.gatewayConfigured);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [state?.timestamp]);
 
   const rawHosts = state?.config.hosts ?? [];
   const orderedHosts = useMemo(() => {
@@ -278,6 +277,7 @@ export function RemoteView() {
         hosts={orderedHosts}
         hostsStatus={state?.hostsStatus ?? {}}
         defaultProvider={state?.config.modules?.remoteProvider ?? "apollo-webrtc"}
+        gatewayConfigured={gatewayConfigured}
       />
     </div>
   );

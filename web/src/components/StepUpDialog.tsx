@@ -20,8 +20,13 @@ import { ModalBody, ModalHeader, ModalShell } from "./ui/ModalShell";
 const STEP_UP_REASON_KEYS: Record<string, MessageKey> = {
   remote_session: "stepUp.reason.remote_session",
   host_power: "stepUp.reason.host_power",
+  power_reboot: "stepUp.reason.power_reboot",
+  power_shutdown: "stepUp.reason.power_shutdown",
+  power_sleep: "stepUp.reason.power_sleep",
   host_config: "stepUp.reason.host_config",
+  config_security: "stepUp.reason.config_security",
   detect_mac: "stepUp.reason.detect_mac",
+  detect_mac_unconfigured: "stepUp.reason.detect_mac_unconfigured",
 };
 
 interface StepUpDialogProps {
@@ -165,7 +170,7 @@ export function StepUpDialog({
       open={open}
       onOpenChange={(v) => !v && onCancel()}
       maxWidthClass="w-[min(420px,calc(100vw-24px))]"
-      zIndexClass="z-[100010]"
+      zIndexClass="z-[100040]"
     >
       <ModalHeader
         leading={

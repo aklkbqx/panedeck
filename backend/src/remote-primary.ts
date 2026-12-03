@@ -10,7 +10,8 @@ import {
 import { normalizeAllowedHostRelayUrl } from "./config-sanitize-hosts";
 import type { ConnectedDisplay, DdcRunner, DisplaySummary, PeerHealth, UsbHubStatus } from "./ddc";
 import { sendStaggeredWolUdp } from "./hosts/network-probes";
-import { probeHostOnline, type KvmController, type KvmManualOverride, type KvmStatus } from "./kvm";
+import { probeHostOnline, type KvmController, type KvmManualOverride, type KvmStatus, type PbpWatcherState } from "./kvm";
+import type { AudioDeviceInventory, PlatformAdapter, UsbDeviceInfo, UsbHubInspection } from "./platform/types";
 import type { AppDeps } from "./server/context";
 
 export interface PrimaryRelayResolver {
@@ -143,54 +144,98 @@ function offlineUsbStatus(): UsbHubStatus {
   return { hubAttachedToMac: false, webcamDetected: false, monitorLanDetected: false, peripherals: [] };
 }
 
-function offlineKvmStatus(split: SplitModeConfig, manualOverride: KvmManualOverride): KvmStatus {
+function offlineKvmStatus(
+  split: SplitModeConfig,
+  manualOverride: KvmManualOverride,
+  watcherState: PbpWatcherState = "idle"
+): KvmStatus {
   return {
-    deskflowInstalled: false,
-    plistInstalled: false,
-    tlsCertPresent: false,
-    serverRunning: false,
-    portListening: false,
-    windowsReachable: false,
-    windowsClientConnected: false,
-    windowsHost: split.windowsHost,
-    deskflowPort: split.deskflowPort,
-    layout: split.layout,
-    autoWatchPbp: split.autoWatchPbp,
-    autoManageDeskflow: split.autoManageDeskflow,
-    autoStartDeskflowOnSplit: split.autoStartDeskflowOnSplit,
-    manualOverride,
-    watcherState: "idle",
-    lastEvent: "primary_relay_offline",
-    lastChangedAt: null,
+    deskflowInstalled: false, plistInstalled: false, tlsCertPresent: false,
+    serverRunning: false, portListening: false, windowsReachable: false, windowsClientConnected: false,
+    windowsHost: split.windowsHost, deskflowPort: split.deskflowPort, layout: split.layout,
+    autoWatchPbp: split.autoWatchPbp, autoManageDeskflow: split.autoManageDeskflow,
+    autoStartDeskflowOnSplit: split.autoStartDeskflowOnSplit, manualOverride, watcherState,
+    lastEvent: "primary_relay_offline", lastChangedAt: null,
   };
 }
 
 function offlineAudioStatus(cfg: AudioShareConfig, manualOverride: KvmManualOverride): AudioStatus {
   return {
-    installed: false,
-    aooServerRunning: false,
-    macReceiverRunning: false,
-    windowsReachable: false,
-    windowsPeerConnected: false,
-    active: false,
-    state: "stopped",
-    outputDevice: cfg.outputDevice,
-    sampleRateHz: 48_000,
-    codecLabel: "48 kHz PCM",
-    serverPort: cfg.serverPort,
-    macUdpPort: cfg.macUdpPort,
-    manualOverride,
-    autoManageWithMode: cfg.autoManageWithMode,
-    audioOnWindowsMode: cfg.audioOnWindowsMode,
-    restoreMonitorAudioOnOff: cfg.restoreMonitorAudioOnOff,
-    lastEvent: "primary_relay_offline",
-    lastChangedAt: null,
+    installed: false, aooServerRunning: false, macReceiverRunning: false,
+    windowsReachable: false, windowsPeerConnected: false, active: false, state: "stopped",
+    outputDevice: cfg.outputDevice, sampleRateHz: 48_000, codecLabel: "48 kHz PCM",
+    serverPort: cfg.serverPort, macUdpPort: cfg.macUdpPort, manualOverride,
+    autoManageWithMode: cfg.autoManageWithMode, audioOnWindowsMode: cfg.audioOnWindowsMode,
+    restoreMonitorAudioOnOff: cfg.restoreMonitorAudioOnOff, lastEvent: "primary_relay_offline", lastChangedAt: null,
   };
 }
 
 function parseFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
   return idx >= 0 && args[idx + 1] ? args[idx + 1] : undefined;
+}
+
+function createRemotePlatformAdapter(opts: {
+  getRelay: () => PrimaryRelayConfig;
+  getConfig: () => MonitorConfig;
+  fetchImpl: typeof fetch;
+  holdDisplayWake: (seconds?: number) => () => void;
+}): PlatformAdapter {
+  const { getRelay, getConfig, fetchImpl, holdDisplayWake } = opts;
+  return {
+    platform: "darwin",
+    displayName: "Primary Node Agent",
+    async inspectUsbDevices(): Promise<UsbDeviceInfo[]> {
+      const res = await callPrimaryAgent<{ devices?: UsbDeviceInfo[] }>(getRelay(), "/usb/devices", {
+        timeoutMs: 2800,
+        fetchImpl,
+      });
+      return res.ok && Array.isArray(res.data?.devices) ? res.data.devices : [];
+    },
+    async inspectUsbHub(binding): Promise<UsbHubInspection> {
+      const vidPid = (binding?.vidPid ?? getConfig().usbHubBinding.vidPid)?.trim();
+      const q = vidPid ? `?vidPid=${encodeURIComponent(vidPid)}` : "";
+      const res = await callPrimaryAgent<UsbHubInspection>(getRelay(), `/usb${q}`, {
+        timeoutMs: 2800,
+        fetchImpl,
+      });
+      return res.ok && res.data ? res.data : offlineUsbStatus();
+    },
+    holdDisplayWake,
+    async inspectAudioDevices(): Promise<AudioDeviceInventory | null> {
+      const res = await callPrimaryAgent<{ devices?: AudioDeviceInventory | null }>(getRelay(), "/audio/devices", {
+        timeoutMs: 2000,
+        fetchImpl,
+      });
+      return res.ok ? (res.data?.devices ?? null) : null;
+    },
+    async setDefaultAudioOutput(deviceName: string) {
+      const res = await callPrimaryAgent<{ ok: boolean; previous?: string; selected?: string; error?: string }>(
+        getRelay(),
+        "/audio/output",
+        { method: "POST", body: { deviceName }, timeoutMs: 2500, fetchImpl }
+      );
+      return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+    },
+    detectKvmBinary: () => null,
+    getKvmServiceStatus: async () => ({ installed: false, running: false, manager: "none" }),
+    startKvmService: async () => ({ ok: false, error: "use_remote_kvm_controller" }),
+    stopKvmService: async () => ({ ok: false, error: "use_remote_kvm_controller" }),
+    async resolveRemotePlatform() {
+      const res = await callPrimaryAgent<{
+        platform?: string;
+        kvmBinaries?: { deskflow?: boolean; inputLeap?: boolean };
+      }>(getRelay(), "/platform", { timeoutMs: 2000, fetchImpl });
+      if (!res.ok || !res.data || typeof res.data.platform !== "string") return null;
+      return {
+        platform: res.data.platform,
+        kvmBinaries: {
+          deskflow: Boolean(res.data.kvmBinaries?.deskflow),
+          inputLeap: Boolean(res.data.kvmBinaries?.inputLeap),
+        },
+      };
+    },
+  };
 }
 
 /**
@@ -200,16 +245,30 @@ function parseFlag(args: string[], flag: string): string | undefined {
 export function createRemotePrimaryDeps(opts: {
   getConfig: () => MonitorConfig;
   fetchImpl?: typeof fetch;
-}): Pick<AppDeps, "displayInspector" | "usbInspector" | "holdDisplayWake" | "runtimeMode" | "primaryHealthInspector"> & {
+}): Pick<
+  AppDeps,
+  "displayInspector" | "usbInspector" | "holdDisplayWake" | "runtimeMode" | "primaryHealthInspector" | "platformAdapter"
+> & {
   ddc: DdcRunner;
   kvm: KvmController;
   audio: AudioController;
+  platformAdapter: PlatformAdapter;
   displaysInspector: (probeOpts?: { skipDdcProbe?: boolean }) => Promise<ConnectedDisplay[]>;
 } {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const getRelay = () => resolveEffectivePrimaryRelay(opts.getConfig());
   let kvmOverride: KvmManualOverride = null;
   let audioOverride: KvmManualOverride = null;
+  let watcherState: PbpWatcherState = "idle";
+
+  const proxyDdc = async (
+    relay: PrimaryRelayConfig,
+    path: string,
+    callOpts: { method?: "GET" | "POST"; body?: unknown; timeoutMs?: number }
+  ): Promise<Record<string, unknown>> => {
+    const res = await callPrimaryAgent(relay, path, { ...callOpts, fetchImpl });
+    return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+  };
 
   const ddc: DdcRunner = {
     async run(args: string[]): Promise<Record<string, unknown>> {
@@ -219,120 +278,56 @@ export function createRemotePrimaryDeps(opts: {
       const svcQuery = svc ? `service=${encodeURIComponent(svc)}` : "";
 
       if (cmd === "list") {
-        const res = await callPrimaryAgent<{ displays?: ConnectedDisplay[] }>(
-          relay,
-          "/displays?skipDdcProbe=1",
-          { timeoutMs: 2000, fetchImpl }
-        );
-        if (!res.ok) {
-          return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
-        }
+        const res = await callPrimaryAgent<{ displays?: ConnectedDisplay[] }>(relay, "/displays?skipDdcProbe=1", { timeoutMs: 2000, fetchImpl });
+        if (!res.ok) return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
         const displays = Array.isArray(res.data?.displays) ? res.data.displays : [];
         const endpoints = displays.map((d, idx) => ({
           index: typeof d.serviceIndex === "number" ? d.serviceIndex : idx,
-          name: d.name,
-          id: d.id,
-          builtin: d.builtin,
-          ddcSupported: d.ddcSupported,
+          name: d.name, id: d.id, builtin: d.builtin, ddcSupported: d.ddcSupported,
         }));
         return { ok: true, count: endpoints.length, endpoints };
       }
       if (cmd === "status") {
-        const fast = args.includes("--fast");
-        const q = [!fast ? "full=1" : "", svcQuery].filter(Boolean).join("&");
-        const res = await callPrimaryAgent(relay, `/status${q ? `?${q}` : ""}`, { timeoutMs: 2600, fetchImpl });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+        const q = [!args.includes("--fast") ? "full=1" : "", svcQuery].filter(Boolean).join("&");
+        return proxyDdc(relay, `/status${q ? `?${q}` : ""}`, { timeoutMs: 2600 });
       }
       if (cmd === "get" && args[1]) {
         const q = [`code=${encodeURIComponent(args[1])}`, svcQuery].filter(Boolean).join("&");
-        const res = await callPrimaryAgent(relay, `/vcp?${q}`, { timeoutMs: 1800, fetchImpl });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+        return proxyDdc(relay, `/vcp?${q}`, { timeoutMs: 1800 });
       }
       if (cmd === "set" && args[1] && args[2] !== undefined) {
         const respectQuiet = args.includes("--respect-quiet");
-        const res = await callPrimaryAgent(relay, "/vcp", {
+        return proxyDdc(relay, "/vcp", {
           method: "POST",
-          body: {
-            code: args[1],
-            value: args[2],
-            ...(svc ? { serviceIndex: Number(svc) } : {}),
-            ...(!respectQuiet ? { bypassQuiet: true } : {}),
-          },
+          body: { code: args[1], value: args[2], ...(svc ? { serviceIndex: Number(svc) } : {}), ...(!respectQuiet ? { bypassQuiet: true } : {}) },
           timeoutMs: 2600,
-          fetchImpl,
         });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
       }
-      if (cmd === "safe-snapshot") {
-        const res = await callPrimaryAgent(relay, `/safe-snapshot${svcQuery ? `?${svcQuery}` : ""}`, { timeoutMs: 4000, fetchImpl });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
-      }
-      if (cmd === "caps") {
-        const res = await callPrimaryAgent(relay, `/caps${svcQuery ? `?${svcQuery}` : ""}`, { timeoutMs: 4000, fetchImpl });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
-      }
-      if (cmd === "scan") {
-        const res = await callPrimaryAgent(relay, "/scan", { method: "POST", timeoutMs: 4000, fetchImpl });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
-      }
-      if (cmd === "wake") {
-        const res = await callPrimaryAgent(relay, "/wake", { method: "POST", timeoutMs: 1500, fetchImpl });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
-      }
+      if (cmd === "safe-snapshot") return proxyDdc(relay, `/safe-snapshot${svcQuery ? `?${svcQuery}` : ""}`, { timeoutMs: 10_000 });
+      if (cmd === "caps") return proxyDdc(relay, `/caps${svcQuery ? `?${svcQuery}` : ""}`, { timeoutMs: 10_000 });
+      if (cmd === "scan") return proxyDdc(relay, "/scan", { method: "POST", timeoutMs: 35_000 });
+      if (cmd === "wake") return proxyDdc(relay, "/wake", { method: "POST", timeoutMs: 1500 });
       if (cmd === "retrain-display") {
         const sleepFlag = parseFlag(args, "--sleep-ms");
         const sleepMs = sleepFlag ? Number.parseInt(sleepFlag, 10) : 2400;
-        const res = await callPrimaryAgent(relay, "/retrain-display", {
-          method: "POST",
-          body: {
-            sleepMs: Number.isFinite(sleepMs) ? sleepMs : 2400,
-            quietMs: 6500,
-          },
-          timeoutMs: 9000,
-          fetchImpl,
-        });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+        return proxyDdc(relay, "/retrain-display", { method: "POST", body: { sleepMs: Number.isFinite(sleepMs) ? sleepMs : 2400, quietMs: 6500 }, timeoutMs: 9000 });
       }
-      if (cmd === "mirror") {
-        const res = await callPrimaryAgent(relay, "/mirror", { method: "POST", timeoutMs: 2500, fetchImpl });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
-      }
+      if (cmd === "mirror") return proxyDdc(relay, "/mirror", { method: "POST", timeoutMs: 2500 });
       if (cmd === "gamma-get") {
         const displayId = parseFlag(args, "--display");
-        const q = displayId ? `?display=${encodeURIComponent(displayId)}` : "";
-        const res = await callPrimaryAgent(relay, `/gamma${q}`, {
-          method: "GET",
-          timeoutMs: 1500,
-          fetchImpl,
-        });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+        return proxyDdc(relay, `/gamma${displayId ? `?display=${encodeURIComponent(displayId)}` : ""}`, { method: "GET", timeoutMs: 1500 });
       }
       if (cmd === "gamma-set" && args[1] !== undefined) {
         const displayId = parseFlag(args, "--display");
-        const res = await callPrimaryAgent(relay, "/gamma", {
-          method: "POST",
-          body: { brightness: Number(args[1]), ...(displayId ? { displayId } : {}) },
-          timeoutMs: 1500,
-          fetchImpl,
-        });
-        return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
+        return proxyDdc(relay, "/gamma", { method: "POST", body: { brightness: Number(args[1]), ...(displayId ? { displayId } : {}) }, timeoutMs: 1500 });
       }
       if (cmd === "wol" && args[1]) {
         const safeMac = sanitizeMacAddress(args[1]);
         if (!safeMac) return { ok: false, error: "invalid_mac" };
         const safeBcast = args[2] ? sanitizeBroadcastIp(args[2]) || undefined : undefined;
-        const parsedPort = args[3] ? Number.parseInt(args[3], 10) : 9;
-        const safePort: 7 | 9 = parsedPort === 7 ? 7 : 9;
+        const safePort: 7 | 9 = args[3] && Number.parseInt(args[3], 10) === 7 ? 7 : 9;
         const viaAgent = await callPrimaryAgent(relay, "/wol", {
-          method: "POST",
-          body: {
-            mac: safeMac,
-            ...(safeBcast ? { broadcast: safeBcast } : {}),
-            port: safePort,
-            burst: 3,
-          },
-          timeoutMs: 1500,
-          fetchImpl,
+          method: "POST", body: { mac: safeMac, ...(safeBcast ? { broadcast: safeBcast } : {}), port: safePort, burst: 3 }, timeoutMs: 1500, fetchImpl,
         });
         if (viaAgent.ok) return viaAgent.data ?? { ok: true, via: "primary-relay" };
         const lan = await sendLanWolPacket(safeMac, safeBcast ? [safeBcast] : [], { port: safePort, burst: 3 });
@@ -349,88 +344,53 @@ export function createRemotePrimaryDeps(opts: {
 
   const displaysInspector = async (probeOpts?: { skipDdcProbe?: boolean }): Promise<ConnectedDisplay[]> => {
     const skip = probeOpts?.skipDdcProbe === false ? "0" : "1";
-    const res = await callPrimaryAgent<{ displays?: ConnectedDisplay[] }>(
-      getRelay(),
-      `/displays?skipDdcProbe=${skip}`,
-      {
-        timeoutMs: skip === "0" ? 4000 : 2800,
-        fetchImpl,
-      }
-    );
+    const res = await callPrimaryAgent<{ displays?: ConnectedDisplay[] }>(getRelay(), `/displays?skipDdcProbe=${skip}`, { timeoutMs: skip === "0" ? 4000 : 2800, fetchImpl });
     return res.ok && Array.isArray(res.data?.displays) ? res.data.displays : [];
   };
 
   const usbInspector = async (): Promise<UsbHubStatus> => {
     const vidPid = opts.getConfig().usbHubBinding.vidPid?.trim();
-    const q = vidPid ? `?vidPid=${encodeURIComponent(vidPid)}` : "";
-    const res = await callPrimaryAgent<UsbHubStatus>(getRelay(), `/usb${q}`, { timeoutMs: 2800, fetchImpl });
+    const res = await callPrimaryAgent<UsbHubStatus>(getRelay(), `/usb${vidPid ? `?vidPid=${encodeURIComponent(vidPid)}` : ""}`, { timeoutMs: 2800, fetchImpl });
     return res.ok && res.data ? res.data : offlineUsbStatus();
   };
 
   const kvm: KvmController = {
     async getStatus(split, provider) {
-      const res = await callPrimaryAgent<KvmStatus>(getRelay(), "/kvm/status", {
-        method: "POST",
-        body: { split, provider },
-        timeoutMs: 2800,
-        fetchImpl,
-      });
-      return res.ok && res.data ? res.data : offlineKvmStatus(split, kvmOverride);
+      const res = await callPrimaryAgent<KvmStatus>(getRelay(), "/kvm/status", { method: "POST", body: { split, provider }, timeoutMs: 2800, fetchImpl });
+      return res.ok && res.data ? res.data : offlineKvmStatus(split, kvmOverride, watcherState);
     },
     async writeConfigs(split, provider) {
-      const res = await callPrimaryAgent<{ ok: boolean; settingsFile: string; layoutFile: string }>(
-        getRelay(),
-        "/kvm/write-configs",
-        { method: "POST", body: { split, provider }, timeoutMs: 1800, fetchImpl }
-      );
+      const res = await callPrimaryAgent<{ ok: boolean; settingsFile: string; layoutFile: string }>(getRelay(), "/kvm/write-configs", { method: "POST", body: { split, provider }, timeoutMs: 1800, fetchImpl });
       return res.data ?? { ok: false, settingsFile: "", layoutFile: "" };
     },
     async start(split, startOpts) {
-      const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["start"]>>>(getRelay(), "/kvm/start", {
-        method: "POST",
-        body: { split, opts: startOpts },
-        timeoutMs: 5000,
-        fetchImpl,
-      });
+      const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["start"]>>>(getRelay(), "/kvm/start", { method: "POST", body: { split, opts: startOpts }, timeoutMs: 18_000, fetchImpl });
       if (res.ok && startOpts?.manual) kvmOverride = "on";
       return res.data ?? { ok: false, running: false, error: res.error ?? "primary_relay_unreachable" };
     },
     async stop(split, stopOpts) {
-      const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["stop"]>>>(getRelay(), "/kvm/stop", {
-        method: "POST",
-        body: { split, opts: stopOpts },
-        timeoutMs: 5000,
-        fetchImpl,
-      });
+      const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["stop"]>>>(getRelay(), "/kvm/stop", { method: "POST", body: { split, opts: stopOpts }, timeoutMs: 18_000, fetchImpl });
       if (res.ok && stopOpts?.manual) kvmOverride = "off";
       return res.data ?? { ok: false, running: false, error: res.error ?? "primary_relay_unreachable" };
     },
     async restart(split, restartOpts) {
-      const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["restart"]>>>(getRelay(), "/kvm/restart", {
-        method: "POST",
-        body: { split, opts: restartOpts },
-        timeoutMs: 5000,
-        fetchImpl,
-      });
+      const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["restart"]>>>(getRelay(), "/kvm/restart", { method: "POST", body: { split, opts: restartOpts }, timeoutMs: 18_000, fetchImpl });
       return res.data ?? { ok: false, running: false, error: res.error ?? "primary_relay_unreachable" };
     },
-    async syncWindowsOnly() {
-      return { ok: false, synced: false, via: "none", error: "delegated_to_agent" };
+    async syncWindowsOnly(split, windowsSshAlias, peerRelay) {
+      const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["syncWindowsOnly"]>>>(getRelay(), "/kvm/sync-windows", {
+        method: "POST",
+        body: { split, ...(windowsSshAlias ? { windowsSshAlias } : {}), ...(peerRelay ? { peerRelay } : {}) },
+        timeoutMs: 18_000, fetchImpl,
+      });
+      return res.data ?? { ok: false, synced: false, via: "none", error: res.error ?? "primary_relay_unreachable" };
     },
-    async probeWindows(split) {
-      if (!split.windowsHost) return false;
-      return probeHostOnline(split.windowsHost);
-    },
+    async probeWindows(split) { return split.windowsHost ? probeHostOnline(split.windowsHost) : false; },
     async wakeWindows(wakeOpts) {
       const mac = sanitizeMacAddress(wakeOpts?.mac);
       if (!mac) return { ok: false, via: "none", error: "wol_mac_not_configured" };
       const broadcast = wakeOpts?.broadcast ? sanitizeBroadcastIp(wakeOpts.broadcast) || undefined : undefined;
-      const viaAgent = await callPrimaryAgent(getRelay(), "/wol", {
-        method: "POST",
-        body: { mac, ...(broadcast ? { broadcast } : {}), port: 9, burst: 3 },
-        timeoutMs: 1500,
-        fetchImpl,
-      });
+      const viaAgent = await callPrimaryAgent(getRelay(), "/wol", { method: "POST", body: { mac, ...(broadcast ? { broadcast } : {}), port: 9, burst: 3 }, timeoutMs: 1500, fetchImpl });
       if (viaAgent.ok) return { ok: true, via: "panedeck-hw" };
       const lan = await sendLanWolPacket(mac, broadcast ? [broadcast] : [], { port: 9, burst: 3 });
       return { ok: lan.ok, via: lan.ok ? "hub-udp" : "none", error: lan.error };
@@ -438,89 +398,81 @@ export function createRemotePrimaryDeps(opts: {
     getManualOverride: () => kvmOverride,
     clearManualOverride: () => {
       kvmOverride = null;
+      void callPrimaryAgent(getRelay(), "/kvm/clear-override", { method: "POST", timeoutMs: 2000, fetchImpl }).catch(() => undefined);
     },
-    noteWatcherState: () => undefined,
+    noteWatcherState: (state) => {
+      watcherState = state;
+      void callPrimaryAgent(getRelay(), "/kvm/watcher-state", { method: "POST", body: { state }, timeoutMs: 2000, fetchImpl }).catch(() => undefined);
+    },
   };
 
   const audio: AudioController = {
     async getStatus(cfg) {
-      const res = await callPrimaryAgent<AudioStatus>(getRelay(), "/audio/status", {
-        method: "POST",
-        body: { cfg },
-        timeoutMs: 2800,
-        fetchImpl,
-      });
+      const res = await callPrimaryAgent<AudioStatus>(getRelay(), "/audio/status", { method: "POST", body: { cfg }, timeoutMs: 2800, fetchImpl });
       return res.ok && res.data ? res.data : offlineAudioStatus(cfg, audioOverride);
     },
     async start(cfg, startOpts) {
-      const res = await callPrimaryAgent<Awaited<ReturnType<AudioController["start"]>>>(getRelay(), "/audio/start", {
-        method: "POST",
-        body: { cfg, opts: startOpts },
-        timeoutMs: 5000,
-        fetchImpl,
-      });
+      const res = await callPrimaryAgent<Awaited<ReturnType<AudioController["start"]>>>(getRelay(), "/audio/start", { method: "POST", body: { cfg, opts: startOpts }, timeoutMs: 18_000, fetchImpl });
       if (res.ok && startOpts?.manual) audioOverride = "on";
       return res.data ?? { ok: false, active: false, state: "stopped", error: res.error ?? "primary_relay_unreachable" };
     },
     async stop(cfg, stopOpts) {
-      const res = await callPrimaryAgent<Awaited<ReturnType<AudioController["stop"]>>>(getRelay(), "/audio/stop", {
-        method: "POST",
-        body: { cfg, opts: stopOpts },
-        timeoutMs: 5000,
-        fetchImpl,
-      });
+      const res = await callPrimaryAgent<Awaited<ReturnType<AudioController["stop"]>>>(getRelay(), "/audio/stop", { method: "POST", body: { cfg, opts: stopOpts }, timeoutMs: 18_000, fetchImpl });
       if (res.ok && stopOpts?.manual) audioOverride = "off";
       return res.data ?? { ok: false, active: false, state: "stopped", error: res.error ?? "primary_relay_unreachable" };
     },
-    async syncWindowsOnly() {
-      return { ok: false, synced: false, via: "none", error: "delegated_to_agent" };
+    async syncWindowsOnly(cfg, peerRelay) {
+      const res = await callPrimaryAgent<Awaited<ReturnType<AudioController["syncWindowsOnly"]>>>(getRelay(), "/audio/sync-windows", {
+        method: "POST", body: { cfg, ...(peerRelay ? { peerRelay } : {}) }, timeoutMs: 18_000, fetchImpl,
+      });
+      return res.data ?? { ok: false, synced: false, via: "none", error: res.error ?? "primary_relay_unreachable" };
     },
     getManualOverride: () => audioOverride,
     clearManualOverride: () => {
       audioOverride = null;
+      void callPrimaryAgent(getRelay(), "/audio/clear-override", { method: "POST", timeoutMs: 2000, fetchImpl }).catch(() => undefined);
     },
     async listNativeOutputs(): Promise<MacAudioDevices | null> {
-      const res = await callPrimaryAgent<{ devices?: MacAudioDevices | null }>(getRelay(), "/audio/devices", {
-        timeoutMs: 1500,
-        fetchImpl,
-      });
+      const res = await callPrimaryAgent<{ devices?: MacAudioDevices | null }>(getRelay(), "/audio/devices", { timeoutMs: 1500, fetchImpl });
       return res.ok ? (res.data?.devices ?? null) : null;
     },
     async setNativeOutput(deviceName: string) {
-      const res = await callPrimaryAgent<{ ok: boolean; previous?: string; selected?: string; error?: string }>(
-        getRelay(),
-        "/audio/output",
-        { method: "POST", body: { deviceName }, timeoutMs: 2000, fetchImpl }
-      );
+      const res = await callPrimaryAgent<{ ok: boolean; previous?: string; selected?: string; error?: string }>(getRelay(), "/audio/output", { method: "POST", body: { deviceName }, timeoutMs: 2000, fetchImpl });
       return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
     },
     async ensureMacOutput(cfg: AudioShareConfig) {
-      const res = await callPrimaryAgent<{ ok: boolean; selected?: string; error?: string }>(
-        getRelay(),
-        "/audio/ensure-output",
-        { method: "POST", body: { cfg }, timeoutMs: 2000, fetchImpl }
-      );
+      const res = await callPrimaryAgent<{ ok: boolean; selected?: string; error?: string }>(getRelay(), "/audio/ensure-output", { method: "POST", body: { cfg }, timeoutMs: 2000, fetchImpl });
       return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
     },
   };
+
+  const holdDisplayWake = (seconds = 14) => {
+    void callPrimaryAgent(getRelay(), "/hold-wake", {
+      method: "POST",
+      body: { seconds: Math.max(2, Math.min(30, Math.round(seconds))), quietMs: 5500 },
+      timeoutMs: 1200,
+      fetchImpl,
+    }).catch(() => undefined);
+    return () => undefined;
+  };
+
+  const platformAdapter = createRemotePlatformAdapter({
+    getRelay,
+    getConfig: opts.getConfig,
+    fetchImpl,
+    holdDisplayWake,
+  });
 
   return {
     runtimeMode: "hub",
     ddc,
     kvm,
     audio,
+    platformAdapter,
     displayInspector,
     displaysInspector,
     usbInspector,
-    holdDisplayWake: (seconds = 14) => {
-      void callPrimaryAgent(getRelay(), "/hold-wake", {
-        method: "POST",
-        body: { seconds: Math.max(2, Math.min(30, Math.round(seconds))), quietMs: 5500 },
-        timeoutMs: 1200,
-        fetchImpl,
-      }).catch(() => undefined);
-      return () => undefined;
-    },
+    holdDisplayWake,
     primaryHealthInspector: () => probePrimaryRelayHealth(getRelay(), fetchImpl),
   };
 }

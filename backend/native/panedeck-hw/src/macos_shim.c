@@ -3,6 +3,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -14,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -1557,6 +1559,63 @@ static CGPoint current_cursor_point(void) {
 }
 
 static uint8_t g_held_mouse_mask = 0;
+static uint8_t g_held_mod_mask = 0;
+static uint64_t g_last_click_ms = 0;
+static int g_last_click_btn = 0;
+static CGPoint g_last_click_pt = {0, 0};
+static int64_t g_click_state = 0;
+
+static uint64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static CGEventFlags mods_to_cg_flags(uint8_t mods) {
+    CGEventFlags flags = 0;
+    if (mods & 0x11) flags |= kCGEventFlagMaskControl;
+    if (mods & 0x22) flags |= kCGEventFlagMaskShift;
+    if (mods & 0x44) flags |= kCGEventFlagMaskAlternate;
+    if (mods & 0x88) flags |= kCGEventFlagMaskCommand;
+    return flags;
+}
+
+static CGDirectDisplayID resolve_input_display(const char *display_arg) {
+    if (!display_arg || !display_arg[0]) return CGMainDisplayID();
+    CGDirectDisplayID resolved = 0;
+    if (resolve_gamma_target(display_arg, &resolved)) {
+        return resolved;
+    }
+    int idx = 0;
+    if (parse_int_strict(display_arg, &idx) && idx >= 0) {
+        if (idx == 0) return CGMainDisplayID();
+        CGDirectDisplayID displays[16];
+        uint32_t dcount = 0;
+        if (CGGetOnlineDisplayList(16, displays, &dcount) == kCGErrorSuccess && (uint32_t)idx < dcount) {
+            return displays[idx];
+        }
+    }
+    return CGMainDisplayID();
+}
+
+static int handle_lock_screen_cmd(JsonOut *j) {
+    void *handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY);
+    if (!handle) {
+        jputs(j, "{\"ok\":false,\"error\":\"sac_lock_unavailable\"}");
+        return 1;
+    }
+    void *sym = dlsym(handle, "SACLockScreenImmediate");
+    if (!sym) {
+        dlclose(handle);
+        jputs(j, "{\"ok\":false,\"error\":\"sac_lock_unavailable\"}");
+        return 1;
+    }
+    typedef void (*sac_lock_fn)(void);
+    ((sac_lock_fn)sym)();
+    dlclose(handle);
+    jputs(j, "{\"ok\":true,\"via\":\"macos-sac-lock\"}");
+    return 0;
+}
 
 static void select_mouse_move_event(CGEventType *out_ty, CGMouseButton *out_btn) {
     if (g_held_mouse_mask & 0x01) {
@@ -1610,13 +1669,21 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
         }
         double nx = (double)ux / 65535.0;
         double ny = (double)uy / 65535.0;
-        CGRect bounds = CGDisplayBounds(CGMainDisplayID());
-        CGPoint pt = CGPointMake(bounds.origin.x + nx * bounds.size.width, bounds.origin.y + ny * bounds.size.height);
+        CGDirectDisplayID target_disp = resolve_input_display(argc >= 5 ? argv[4] : NULL);
+        CGRect bounds = CGDisplayBounds(target_disp);
+        double max_x = bounds.size.width > 1.0 ? bounds.origin.x + bounds.size.width - 1.0 : bounds.origin.x;
+        double max_y = bounds.size.height > 1.0 ? bounds.origin.y + bounds.size.height - 1.0 : bounds.origin.y;
+        double px = bounds.origin.x + nx * (max_x - bounds.origin.x);
+        double py = bounds.origin.y + ny * (max_y - bounds.origin.y);
+        CGPoint pt = CGPointMake(px, py);
         CGEventType move_ty = kCGEventMouseMoved;
         CGMouseButton move_btn = kCGMouseButtonLeft;
         select_mouse_move_event(&move_ty, &move_btn);
         CGEventRef ev = CGEventCreateMouseEvent(NULL, move_ty, pt, move_btn);
         if (ev) {
+            if (g_held_mod_mask != 0) {
+                CGEventSetFlags(ev, mods_to_cg_flags(g_held_mod_mask));
+            }
             CGEventPost(kCGHIDEventTap, ev);
             CFRelease(ev);
         }
@@ -1644,10 +1711,35 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
             jputs(j, "{\"ok\":false,\"error\":\"invalid_mouse_button\"}");
             return 1;
         }
+        uint8_t extra_mods = 0;
+        if (argc >= 5 && argv[4][0]) {
+            uint16_t m_u16 = 0;
+            if (parse_u16_strict(argv[4], &m_u16) && m_u16 <= 255) {
+                extra_mods = (uint8_t)m_u16;
+            }
+        }
         uint8_t bit = (uint8_t)(1u << (btn - 1));
         if (down) g_held_mouse_mask |= bit;
         else g_held_mouse_mask &= (uint8_t)~bit;
         CGPoint pt = current_cursor_point();
+        int64_t click_state = 1;
+        if (down) {
+            uint64_t now_ms = monotonic_ms();
+            double dx = fabs((double)(pt.x - g_last_click_pt.x));
+            double dy = fabs((double)(pt.y - g_last_click_pt.y));
+            if (btn == g_last_click_btn && g_last_click_ms > 0 && now_ms >= g_last_click_ms &&
+                (now_ms - g_last_click_ms) <= 500ULL && dx <= 6.0 && dy <= 6.0) {
+                g_click_state = (g_click_state < 3) ? (g_click_state + 1) : 1;
+            } else {
+                g_click_state = 1;
+            }
+            g_last_click_ms = now_ms;
+            g_last_click_btn = btn;
+            g_last_click_pt = pt;
+            click_state = g_click_state;
+        } else {
+            click_state = (btn == g_last_click_btn && g_click_state > 0) ? g_click_state : 1;
+        }
         CGMouseButton cgbtn = (btn == 2) ? kCGMouseButtonRight : (btn >= 3) ? kCGMouseButtonCenter : kCGMouseButtonLeft;
         CGEventType ty = (btn == 2)
             ? (down ? kCGEventRightMouseDown : kCGEventRightMouseUp)
@@ -1656,8 +1748,13 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
                 : (down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp);
         CGEventRef ev = CGEventCreateMouseEvent(NULL, ty, pt, cgbtn);
         if (ev) {
+            CGEventSetIntegerValueField(ev, kCGMouseEventClickState, click_state);
             if (btn >= 4) {
                 CGEventSetIntegerValueField(ev, kCGMouseEventButtonNumber, btn - 1);
+            }
+            uint8_t eff_mods = (uint8_t)(extra_mods | g_held_mod_mask);
+            if (eff_mods != 0) {
+                CGEventSetFlags(ev, mods_to_cg_flags(eff_mods));
             }
             CGEventPost(kCGHIDEventTap, ev);
             CFRelease(ev);
@@ -1678,14 +1775,19 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
             jputs(j, "{\"ok\":false,\"error\":\"unmapped_hid_code\"}");
             return 1;
         }
+        bool is_mod_hid = (hid >= 0xE0 && hid <= 0xE7);
+        if (is_mod_hid) {
+            uint8_t mbit = (uint8_t)(1u << (hid - 0xE0));
+            if (down) g_held_mod_mask |= mbit;
+            else g_held_mod_mask &= (uint8_t)~mbit;
+        }
         CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)vk, down);
         if (ev) {
-            CGEventFlags flags = 0;
-            if (mods & 0x11) flags |= kCGEventFlagMaskControl;
-            if (mods & 0x22) flags |= kCGEventFlagMaskShift;
-            if (mods & 0x44) flags |= kCGEventFlagMaskAlternate;
-            if (mods & 0x88) flags |= kCGEventFlagMaskCommand;
-            CGEventSetFlags(ev, flags);
+            if (is_mod_hid) {
+                CGEventSetType(ev, kCGEventFlagsChanged);
+            }
+            uint8_t eff_mods = (uint8_t)(mods | g_held_mod_mask);
+            CGEventSetFlags(ev, mods_to_cg_flags(eff_mods));
             CGEventPost(kCGHIDEventTap, ev);
             CFRelease(ev);
         }
@@ -1724,6 +1826,9 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
     }
     if (strcmp(sub, "release-all") == 0) {
         g_held_mouse_mask = 0;
+        g_held_mod_mask = 0;
+        g_click_state = 0;
+        g_last_click_ms = 0;
         static const CGKeyCode mod_keys[] = {56, 59, 58, 55, 60, 62, 61, 54};
         for (size_t i = 0; i < sizeof(mod_keys) / sizeof(mod_keys[0]); i++) {
             CGEventRef ev = CGEventCreateKeyboardEvent(NULL, mod_keys[i], false);
@@ -1770,6 +1875,9 @@ static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, Jso
     }
     if (strcmp(cmd, "input") == 0) {
         return handle_input_cmd(argc, argv, j);
+    }
+    if (strcmp(cmd, "lock-screen") == 0) {
+        return handle_lock_screen_cmd(j);
     }
     if (strcmp(cmd, "wake") == 0) {
         IOPMAssertionID aid = 0;

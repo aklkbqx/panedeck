@@ -204,6 +204,21 @@ export async function sendStaggeredWolUdp(
   return anySent ? { ok: true, targets } : { ok: false, error: lastError ?? "wol_send_failed" };
 }
 
+/**
+ * Returns true when running inside an isolated container bridge (`/.dockerenv` or `PANEDECK_HUB_CONTAINER=1`)
+ * where Tier-3 local UDP broadcast packets cannot reach physical L2 LAN hosts without an awake LAN relay.
+ */
+export function isContainerIsolatedBridge(opts?: {
+  hasDockerEnv?: boolean;
+  env?: Record<string, string | undefined>;
+}): boolean {
+  const env = opts?.env ?? process.env;
+  if (env.PANEDECK_ALLOW_CONTAINER_UDP_WOL === "1" || env.PANEDECK_HUB_CONTAINER === "0") {
+    return false;
+  }
+  return env.PANEDECK_HUB_CONTAINER === "1" || (opts?.hasDockerEnv ?? existsSync("/.dockerenv"));
+}
+
 export function defaultProbePortsForOs(os: HostOs, remotePort?: number): number[] {
   const base =
     os === "windows"

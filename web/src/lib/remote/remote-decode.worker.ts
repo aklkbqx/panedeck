@@ -114,6 +114,9 @@ let loupeCaptureInFlight = false;
 let awaitingKeyframe = true;
 let crop: NormalizedCropRect = { u0: 0, v0: 0, u1: 1, v1: 1 };
 let pendingSize: { width: number; height: number } | null = null;
+let canvasW = 0;
+let canvasH = 0;
+let explicitResize = false;
 
 let framesRendered = 0;
 let framesDropped = 0;
@@ -198,8 +201,15 @@ function schedulePaint() {
 
     try {
       if (renderer) {
-        lastFrameW = frame.displayWidth || lastFrameW;
-        lastFrameH = frame.displayHeight || lastFrameH;
+        const fw = frame.displayWidth || lastFrameW;
+        const fh = frame.displayHeight || lastFrameH;
+        lastFrameW = fw;
+        lastFrameH = fh;
+        if (!explicitResize && fw > 0 && fh > 0 && (fw !== canvasW || fh !== canvasH)) {
+          renderer.resize(fw, fh);
+          canvasW = fw;
+          canvasH = fh;
+        }
         renderer.render(frame, crop);
         if (lastFrameW > 0 && lastFrameH > 0) sampleLoupeFromFrame(frame, lastFrameW, lastFrameH);
         framesRendered++;
@@ -292,7 +302,13 @@ async function handleInit(canvas: OffscreenCanvas) {
   });
   if (renderer && pendingSize) {
     renderer.resize(pendingSize.width, pendingSize.height);
+    canvasW = pendingSize.width;
+    canvasH = pendingSize.height;
     pendingSize = null;
+  } else if (renderer && lastConfig && lastConfig.codedWidth > 0 && lastConfig.codedHeight > 0 && !explicitResize) {
+    renderer.resize(lastConfig.codedWidth, lastConfig.codedHeight);
+    canvasW = lastConfig.codedWidth;
+    canvasH = lastConfig.codedHeight;
   }
   const webCodecsOk =
     typeof g.VideoDecoder === "function" && typeof g.EncodedVideoChunk === "function";
@@ -311,12 +327,23 @@ function handleConfigure(msg: WorkerConfigureMessage) {
     codedHeight: msg.codedHeight,
     ...(msg.description ? { description: msg.description.slice(0) } : {}),
   };
+  if (!explicitResize && msg.codedWidth > 0 && msg.codedHeight > 0) {
+    const w = Math.max(16, Math.round(msg.codedWidth));
+    const h = Math.max(16, Math.round(msg.codedHeight));
+    if (renderer && (w !== canvasW || h !== canvasH)) {
+      renderer.resize(w, h);
+      canvasW = w;
+      canvasH = h;
+    } else if (!renderer) {
+      pendingSize = { width: w, height: h };
+    }
+  }
   recreateAndConfigureDecoder(lastConfig);
 }
 
 function handleChunk(msg: WorkerChunkMessage) {
   if (typeof g.EncodedVideoChunk !== "function") return;
-  if ((!decoder || decoder.state === "closed") && lastConfig) {
+  if ((!decoder || decoder.state === "closed" || decoder.state === "unconfigured") && lastConfig) {
     if (!msg.isKey) {
       framesDropped++;
       return;
@@ -360,8 +387,14 @@ g.onmessage = (ev: MessageEvent<RemoteDecodeWorkerInMessage>) => {
   } else if (msg.type === "resize_canvas") {
     const w = Math.max(16, Math.round(msg.width));
     const h = Math.max(16, Math.round(msg.height));
-    if (renderer) renderer.resize(w, h);
-    else pendingSize = { width: w, height: h };
+    explicitResize = true;
+    if (renderer) {
+      renderer.resize(w, h);
+      canvasW = w;
+      canvasH = h;
+    } else {
+      pendingSize = { width: w, height: h };
+    }
   } else if (msg.type === "set_crop") {
     crop = {
       u0: Math.max(0, Math.min(1, msg.u0)),

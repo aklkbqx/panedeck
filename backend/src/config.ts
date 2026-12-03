@@ -359,7 +359,18 @@ function patchMonitorConfig(cur: MonitorConfig, body: Partial<MonitorConfig>): M
     body.scenes !== undefined
       ? sanitizeScenes(body.scenes, cur.scenes)
       : body.modes !== undefined || body.split !== undefined
-        ? synthesizeScenesFromLegacy({ mac: nextModes.mac, windows: nextModes.windows, split: nextSplit })
+        ? (() => {
+            const synth = new Map(
+              synthesizeScenesFromLegacy({ mac: nextModes.mac, windows: nextModes.windows, split: nextSplit }).map(
+                (s) => [s.id, s]
+              )
+            );
+            const updated = cur.scenes.map((s) => synth.get(s.id) ?? s);
+            for (const [id, s] of synth) {
+              if (!updated.some((u) => u.id === id)) updated.push(s);
+            }
+            return updated;
+          })()
         : cur.scenes;
 
   return {
@@ -431,18 +442,39 @@ export function createConfigStore(configPath = USER_CONFIG_PATH) {
       updateCacheFromDiskStat(def);
       return def;
     }
+    let st: ReturnType<typeof statSync>;
+    let rawText: string;
     try {
-      const st = statSync(configPath);
+      st = statSync(configPath);
       if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
         return structuredClone(cached.config);
       }
-      const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<MonitorConfig>;
-      const migrated = migrateConfigV1ToV2(parsed, readDefaultConfig());
-      cached = { mtimeMs: st.mtimeMs, size: st.size, config: structuredClone(migrated) };
-      return migrated;
-    } catch {
-      return recoverCorruptConfig();
+      rawText = readFileSync(configPath, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        cached = null;
+        const def = readDefaultConfig();
+        writeAtomicJson0600(configPath, def);
+        updateCacheFromDiskStat(def);
+        return def;
+      }
+      if (cached) return structuredClone(cached.config);
+      throw err;
     }
+    let parsed: Partial<MonitorConfig>;
+    try {
+      const json: unknown = JSON.parse(rawText);
+      if (!json || typeof json !== "object" || Array.isArray(json)) {
+        return recoverCorruptConfig();
+      }
+      parsed = json as Partial<MonitorConfig>;
+    } catch (err) {
+      if (err instanceof SyntaxError) return recoverCorruptConfig();
+      throw err;
+    }
+    const migrated = migrateConfigV1ToV2(parsed, readDefaultConfig());
+    cached = { mtimeMs: st.mtimeMs, size: st.size, config: structuredClone(migrated) };
+    return migrated;
   };
 
   const write = (next: MonitorConfig): MonitorConfig => {

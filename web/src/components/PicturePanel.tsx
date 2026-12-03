@@ -273,12 +273,6 @@ const PresetsSection = memo(function PresetsSection({
   );
 });
 
-function isStandbyPreset(preset: PresetEntry): boolean {
-  return preset.actions.some(
-    (action) => action.vcp.trim().toLowerCase() === "0xd6" && Number(action.value) >= 2
-  );
-}
-
 function ResetPictureControl({
   isBusy,
   resetBusy,

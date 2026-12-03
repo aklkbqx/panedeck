@@ -209,7 +209,9 @@ function collectYamlFiles(dir: string): string[] {
 const PROFILES_CACHE_TTL_MS = 30_000;
 const profilesCache = new Map<string, { at: number; profiles: MonitorProfile[] }>();
 
-export function loadCommunityProfiles(profilesDir = join(REPO_ROOT, "profiles")): MonitorProfile[] {
+export function loadCommunityProfiles(
+  profilesDir = process.env.PANEDECK_PROFILES_DIR?.trim() || join(REPO_ROOT, "profiles")
+): MonitorProfile[] {
   const key = resolve(profilesDir);
   const hit = profilesCache.get(key);
   if (hit && Date.now() - hit.at < PROFILES_CACHE_TTL_MS) {

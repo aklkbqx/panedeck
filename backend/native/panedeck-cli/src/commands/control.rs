@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use crate::cli::{ConfigAction, PinAction};
 use crate::commands::emit_json;
 use crate::config::{
-    find_workspace_root, resolve_base_url, resolve_config_dir, resolve_config_path,
-    resolve_public_url_for, resolve_token_path,
+    find_workspace_root, is_loopback_http_url, resolve_base_url, resolve_config_dir,
+    resolve_config_path, resolve_public_url_for, resolve_token_path,
 };
 use crate::http::percent_encode;
 use crate::transport::PaneDeckClient;
@@ -171,6 +171,13 @@ pub fn cmd_rotate_token(
     palette: &StylePalette,
 ) -> Result<(), String> {
     let res = client.rotate_token()?;
+    let env_override = res
+        .get("envOverrideWarning")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let remote_hub = client
+        .base_url()
+        .is_some_and(|u| !is_loopback_http_url(u));
     if json_out {
         emit_json(&res);
     } else {
@@ -178,6 +185,19 @@ pub fn cmd_rotate_token(
             "{} Rotated 256-bit PaneDeck web.token successfully.",
             palette.emerald("✓")
         );
+        if env_override {
+            eprintln!(
+                "{} Warning: PANEDECK_WEB_TOKEN env override is active on the server; update env or restart for rotation to take effect.",
+                palette.orange("!")
+            );
+        }
+        if remote_hub {
+            eprintln!(
+                "{} Remote Hub rotated its server-side web.token without returning the new secret. Sync {} from the Hub before running further CLI commands.",
+                palette.orange("!"),
+                resolve_token_path().display()
+            );
+        }
     }
     Ok(())
 }

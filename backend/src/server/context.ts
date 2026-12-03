@@ -114,7 +114,7 @@ export interface AppDeps {
   fetchImpl?: typeof fetch;
   usbInspector?: () => Promise<UsbHubStatus>;
   displayInspector?: () => Promise<DisplaySummary>;
-  displaysInspector?: () => Promise<ConnectedDisplay[]>;
+  displaysInspector?: (probeOpts?: { skipDdcProbe?: boolean }) => Promise<ConnectedDisplay[]>;
   peerDiscoverer?: (timeoutMs?: number) => Promise<DiscoveredPeer[]>;
   holdDisplayWake?: (seconds?: number) => () => void;
   sleepMs?: (ms: number) => Promise<void>;
@@ -140,9 +140,9 @@ function resolveDisplaysInspector(
   deps: AppDeps,
   ddc: DdcRunner,
   checkDisplay: () => Promise<DisplaySummary>
-): () => Promise<ConnectedDisplay[]> {
+): (probeOpts?: { skipDdcProbe?: boolean }) => Promise<ConnectedDisplay[]> {
   if (deps.displaysInspector) return deps.displaysInspector;
-  if (!deps.displayInspector) return () => inspectConnectedDisplays(ddc);
+  if (!deps.displayInspector) return (probeOpts) => inspectConnectedDisplays(ddc, probeOpts);
   return async (): Promise<ConnectedDisplay[]> => {
     const d = await checkDisplay();
     return [

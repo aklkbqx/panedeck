@@ -51,7 +51,7 @@ export interface RemoteVideoViewportProps {
     onPointerMove: (e: ReactPointerEvent<HTMLElement>) => void;
     onPointerUp: (e: ReactPointerEvent<HTMLElement>) => void;
     onPointerCancel: () => void;
-    onLostPointerCapture: () => void;
+    onLostPointerCapture: (e: ReactPointerEvent<HTMLElement>) => void;
   };
   onAttachVideo: (el: HTMLVideoElement | null) => void;
   onAttachCanvas: (el: HTMLCanvasElement | null) => void;
@@ -229,6 +229,9 @@ export function RemoteStageOverlays({
   const { t } = useI18n();
   const [reconnectStartedAt, setReconnectStartedAt] = useState<number | null>(null);
   const reconnectSec = useElapsedSeconds(reconnectStartedAt, 500);
+  const stopPointerBubble = (e: ReactPointerEvent<HTMLElement>) => {
+    e.stopPropagation();
+  };
 
   useEffect(() => {
     setReconnectStartedAt(status === "reconnecting" ? Date.now() : null);
@@ -270,7 +273,11 @@ export function RemoteStageOverlays({
       )}
 
       {lockScreenActive && !lockScreenDismissed && (
-        <div className="safe-top absolute top-3 left-1/2 z-30 w-[min(460px,calc(100vw-24px))] -translate-x-1/2">
+        <div
+          onPointerDown={stopPointerBubble}
+          onPointerUp={stopPointerBubble}
+          className="safe-top absolute top-3 left-1/2 z-30 w-[min(460px,calc(100vw-24px))] -translate-x-1/2"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-bay/95 px-3.5 py-2.5 shadow-(--popover-shadow) backdrop-blur-md">
             <div className="flex min-w-0 flex-1 items-center gap-2 text-[12px] text-ink">
               <ShieldAlert className="h-4 w-4 shrink-0 text-signal" />
@@ -314,7 +321,11 @@ export function RemoteStageOverlays({
       )}
 
       {idleWarningSecLeft !== null && (
-        <div className="safe-top absolute top-16 left-1/2 z-30 -translate-x-1/2">
+        <div
+          onPointerDown={stopPointerBubble}
+          onPointerUp={stopPointerBubble}
+          className="safe-top absolute top-16 left-1/2 z-30 -translate-x-1/2"
+        >
           <div className="flex items-center gap-2.5 rounded-full bg-bay/95 px-4 py-2 text-[12px] shadow-(--popover-shadow)">
             <AlertTriangle className="h-3.5 w-3.5 text-signal" />
             <span>{t("remote.idleWarnBanner", { sec: idleWarningSecLeft })}</span>
@@ -331,7 +342,11 @@ export function RemoteStageOverlays({
       )}
 
       {status === "reconnecting" && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
+        <div
+          onPointerDown={stopPointerBubble}
+          onPointerUp={stopPointerBubble}
+          className="absolute inset-0 z-30 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+        >
           <div className="flex w-[min(360px,100%)] flex-col items-center gap-3 rounded-[18px] bg-chassis/95 p-5 text-center shadow-(--modal-shadow)">
             <WifiOff className="h-6 w-6 animate-pulse text-signal" />
             <div>
