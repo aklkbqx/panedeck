@@ -100,11 +100,12 @@ if ($isAdmin) {
   $firewallConfigured = $true
 }
 
-# Hidden VBS launcher prevents flashing PowerShell window on logon/task start
+# Hidden VBS launcher prevents flashing PowerShell window and waits synchronously so Task Scheduler RestartCount works
 $vbsPath = Join-Path $InstallDir "start-peer-relay-hidden.vbs"
 $vbsContent = @"
 Set sh = CreateObject("WScript.Shell")
-sh.Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$relayScript"" -Port $Port -TokenFile ""$tokenFile""", 0, False
+rc = sh.Run("powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$relayScript"" -Port $Port -TokenFile ""$tokenFile""", 0, True)
+WScript.Quit rc
 "@
 [System.IO.File]::WriteAllText($vbsPath, $vbsContent, (New-Object System.Text.UTF8Encoding($false)))
 
@@ -142,7 +143,8 @@ if (Test-Path $senderCmdPath) {
 $healthOk = $false
 $capabilities = @()
 if (-not $NoStart) {
-  # Stop any old monitor-relay.ps1 process cleanly before starting the fresh task
+  # Stop any old task instance and monitor-relay.ps1 process cleanly before starting the fresh task
+  Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
   Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine -like "*monitor-relay.ps1*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

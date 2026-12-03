@@ -279,6 +279,9 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
   let audioClientBin = "";
 
   const callHwAudio = async (args: string[], timeoutMs: number): Promise<Record<string, unknown> | null> => {
+    if (opts?.ddc && !hasCustomExec) {
+      return opts.ddc.run(args);
+    }
     const bin = resolveHwBin();
     if (!bin) return null;
     if (hasCustomExec) {

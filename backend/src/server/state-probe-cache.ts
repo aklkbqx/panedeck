@@ -13,14 +13,15 @@ import type { KvmStatus } from "../kvm";
 import type { AppContext } from "./context";
 
 /** Tiered cache TTLs tuned to exceed the 2,500ms StateBroadcaster cadence while honoring invalidations. */
-export const FAST_DDC_CACHE_TTL_MS = 2_800;
-export const FAILED_DDC_CACHE_TTL_MS = 6_000;
+export const FAST_DDC_CACHE_TTL_MS = 8_000;
+export const FAILED_DDC_CACHE_TTL_MS = 8_000;
 export const PEER_HEALTH_CACHE_TTL_MS = 5_000;
+export const PEER_OFFLINE_CACHE_TTL_MS = 15_000;
 export const PEER_HEALTH_TIMEOUT_MS = 600;
 export const PROBE_CACHE_TTL_MS = 3_000;
 export const BRIDGE_CACHE_TTL_MS = 3_000;
 export const DISPLAYS_CACHE_TTL_MS = 15_000;
-export const SLOW_STATE_WARN_MS = 800;
+export const SLOW_STATE_WARN_MS = 1_800;
 
 export interface SnapshotProbeCache {
   epoch: number;
@@ -42,6 +43,7 @@ export interface SnapshotProbeCache {
   inflightFastDdc: Map<string, Promise<Record<string, unknown>>>;
   inflightDisplays: Map<string, Promise<ConnectedDisplay[]>>;
   lastProbedDdcSupport: Map<string, { ddcSupported: boolean; transport: string }>;
+  lastDisplayAsleep: boolean;
 }
 
 const probeCaches = new WeakMap<AppContext["runtime"], SnapshotProbeCache>();
@@ -56,6 +58,7 @@ export function getProbeCache(runtime: AppContext["runtime"]): SnapshotProbeCach
       inflightUsb: null, inflightDisplay: null, inflightPeerHealth: null, inflightPrimaryHealth: null,
       inflightKvm: null, inflightAudio: null,
       inflightFastDdc: new Map(), inflightDisplays: new Map(), lastProbedDdcSupport: new Map(),
+      lastDisplayAsleep: false,
     };
     probeCaches.set(runtime, cache);
   }
@@ -171,6 +174,7 @@ export async function readCachedDisplay(ctx: AppContext, cache: SnapshotProbeCac
   cache.inflightDisplay = promise;
   try {
     const value = await promise;
+    cache.lastDisplayAsleep = Boolean(value.asleep && value.physicalCount === 0);
     if (cache.epoch === startEpoch && ctx.runtime.transitionGen === startGen) {
       cache.display = { value, at: Date.now() };
     }
@@ -185,8 +189,11 @@ export async function readCachedPeerHealth(ctx: AppContext, config: MonitorConfi
   const origin = normalizeAllowedPeerUrl(relay.windowsUrl);
   if (!relay.enabled || !origin) return { configured: false, reachable: false };
   const key = `${relay.enabled}|${origin}|${relay.token ?? ""}`;
-  if (!bypass && cache.peerHealth?.key === key && Date.now() - cache.peerHealth.at < PEER_HEALTH_CACHE_TTL_MS) {
-    return cache.peerHealth.value;
+  if (!bypass && cache.peerHealth?.key === key) {
+    const ttl = cache.peerHealth.value.reachable ? PEER_HEALTH_CACHE_TTL_MS : PEER_OFFLINE_CACHE_TTL_MS;
+    if (Date.now() - cache.peerHealth.at < ttl) {
+      return cache.peerHealth.value;
+    }
   }
   if (!bypass && cache.inflightPeerHealth?.key === key) return cache.inflightPeerHealth.promise;
   const startEpoch = cache.epoch;
@@ -195,6 +202,11 @@ export async function readCachedPeerHealth(ctx: AppContext, config: MonitorConfi
   cache.inflightPeerHealth = { key, promise };
   try {
     const value = await promise;
+    if (value.reachable) {
+      ctx.markPeerAlive();
+    } else {
+      ctx.markPeerUnreachable(config, value.error, PEER_OFFLINE_CACHE_TTL_MS);
+    }
     if (cache.epoch === startEpoch && ctx.runtime.transitionGen === startGen) {
       cache.peerHealth = { key, value, at: Date.now() };
     }
@@ -302,12 +314,21 @@ export async function readFastDdcStatus(
 ): Promise<Record<string, unknown>> {
   if (opts.localQuietNow) return { ok: false, responsive: false, skippedLocal: true, quietWindow: true };
   if (!opts.bypass && opts.localSilentNow) return { ok: false, responsive: false, skippedLocal: true };
+  const cache = getProbeCache(ctx.runtime);
+  if (!opts.bypass && !opts.full && cache.lastDisplayAsleep) {
+    return {
+      ok: false,
+      responsive: false,
+      skippedLocal: true,
+      primaryAsleep: true,
+      error: "No responsive external DDC endpoint available",
+    };
+  }
   const cached = ctx.runtime.cachedFastDdc;
   if (!opts.bypass && cached?.key === opts.stateKey) {
     const ttl = cached.value.ok === false ? FAILED_DDC_CACHE_TTL_MS : FAST_DDC_CACHE_TTL_MS;
     if (Date.now() - cached.at < ttl) return { ...cached.value };
   }
-  const cache = getProbeCache(ctx.runtime);
   const inflightKey = opts.full ? `full:${opts.stateKey}` : opts.stateKey;
   if (!opts.bypass) {
     const existing = cache.inflightFastDdc.get(inflightKey);

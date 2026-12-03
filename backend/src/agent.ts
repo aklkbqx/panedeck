@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createAgentInputStreamController, decodeAgentInputFrame } from "./agent-input";
 import {
   handleAgentDisplayInspect,
+  handleAgentPeerRevive,
   handleAgentPower,
   handleAgentRemoteHealth,
   handleAgentRetrainDisplay,
@@ -112,6 +113,7 @@ function createKvmRoutesPlugin(kvm: KvmController) {
       t.Literal("fullscreen"),
       t.Literal("disabled"),
     ]),
+    event: t.Optional(t.String({ maxLength: 256 })),
   });
   return new Elysia()
     .post("/kvm/status", ({ body }) => { const b = body as unknown as KvmBody; return kvm.getStatus(b.split, b.provider); }, { body: splitBody })
@@ -128,7 +130,14 @@ function createKvmRoutesPlugin(kvm: KvmController) {
       { body: syncBody }
     )
     .post("/kvm/clear-override", () => { kvm.clearManualOverride(); return { ok: true as const }; })
-    .post("/kvm/watcher-state", ({ body }) => { kvm.noteWatcherState(body.state as PbpWatcherState); return { ok: true as const }; }, { body: watcherBody });
+    .post(
+      "/kvm/watcher-state",
+      ({ body }) => {
+        kvm.noteWatcherState(body.state as PbpWatcherState, body.event);
+        return { ok: true as const };
+      },
+      { body: watcherBody }
+    );
 }
 
 function createAudioRoutesPlugin(audio: AudioController) {
@@ -334,7 +343,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
   const { token } = loadOrInitAgentToken(deps);
   const osPlatform = deps.osPlatform ?? process.platform;
   const ddc = deps.ddc ?? createNativeDdcRunner();
-  const platform = deps.platform ?? createPlatformAdapter();
+  const platform = deps.platform ?? createPlatformAdapter(osPlatform, { ddc });
   const kvm = deps.kvm ?? createKvmController();
   const audio = deps.audio ?? createAudioController({ platformAdapter: platform });
   const allowPower =
@@ -345,6 +354,8 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
     (process.argv.includes("--allow-input") || process.env.PANEDECK_AGENT_ALLOW_INPUT === "1");
   const inputSupported = allowInput && osPlatform !== "linux";
   const powerExec = deps.powerExec ?? runDefaultPowerExec;
+  const hasCustomPowerExec = Boolean(deps.powerExec);
+  const peerReviveCooldown = new Map<string, number>();
 
   let ddcQuietUntil = 0;
   let releaseActiveWake: (() => void) | null = null;
@@ -353,7 +364,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
 
   const baseCapabilities = [
     "vcp", "vcp-batch", "status", "safe-snapshot", "caps", "display", "displays", "usb",
-    "wake", "hold-wake", "retrain-display", "mirror", "gamma", "wol", "remote-health", "kvm", "audio",
+    "wake", "hold-wake", "retrain-display", "mirror", "gamma", "wol", "remote-health", "kvm", "audio", "peer-revive",
     ...(allowPower ? ["power"] : []),
     ...(inputSupported ? ["input"] : []),
   ];
@@ -411,6 +422,24 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         burst: t.Optional(t.Number({ minimum: 1, maximum: 5 })),
       }),
     })
+    .post(
+      "/peer/revive",
+      ({ body, set }) =>
+        handleAgentPeerRevive({
+          body: body ?? undefined,
+          set,
+          cooldowns: peerReviveCooldown,
+          powerExec,
+          hasCustomPowerExec,
+        }),
+      {
+        body: t.Optional(
+          t.Object({
+            windowsSshAlias: t.Optional(t.String({ maxLength: 64 })),
+          })
+        ),
+      }
+    )
     .post(
       "/power",
       ({ body, set }) =>

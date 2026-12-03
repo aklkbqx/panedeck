@@ -77,11 +77,19 @@ async function ensureSplitUsbAndInput(
 
   const probe = await ctx.readBestVcp(config, "0x60", {
     timeoutMs: 900,
+    ...(!isSecondary && ctx.isPeerRelayFastAvailable(config) ? { preferPeer: true } : {}),
     ...(typeof input.serviceIndex === "number" ? { serviceIndex: input.serviceIndex } : {}),
   });
   if (input.isStale()) return { usbBounced, inputOk: false };
   const curIn = typeof probe.current === "number" ? probe.current : null;
-  if (!usbBefore.hubAttachedToMac || !probe.ok || (curIn !== null && curIn !== targetInput)) {
+  const localPhantomWinInPbp =
+    usbBefore.hubAttachedToMac &&
+    probe.ok &&
+    probe.via === "local" &&
+    curIn === config.modes.windows.inputVcp &&
+    (await ctx.checkDisplay()).pbpDetected;
+  if (input.isStale()) return { usbBounced, inputOk: false };
+  if (!usbBefore.hubAttachedToMac || !probe.ok || (curIn !== null && curIn !== targetInput && !localPhantomWinInPbp)) {
     ctx.emitProgress("mode:split", "switching_input", startedAt);
     const preferPeer =
       !isSecondary &&
@@ -158,20 +166,28 @@ async function syncPhysicalSplitLayout(
   let activeSplit = config.split;
   const localHealthy = !displayAfterPhase1.asleep && displayAfterPhase1.physicalCount > 0 && !displayAfterPhase1.edidMissing;
   const peerFast = ctx.isPeerRelayFastAvailable(config);
-  const post60 = await ctx.readBestVcp(config, "0x60", {
-    timeoutMs: 900,
-    ...(typeof serviceIndex === "number" ? { serviceIndex } : {}),
-    ...(localHealthy && !peerFast ? { forceLocalFirst: true } : {}),
-  });
+  const [usbAfter, post60] = await Promise.all([
+    ctx.checkUsb(),
+    ctx.readBestVcp(config, "0x60", {
+      timeoutMs: 900,
+      ...(typeof serviceIndex === "number" ? { serviceIndex } : {}),
+      ...(peerFast ? { preferPeer: true } : {}),
+      ...(localHealthy && !peerFast ? { forceLocalFirst: true } : {}),
+    }),
+  ]);
   const leftInput = typeof post60.current === "number" ? post60.current : null;
-  const physicalLayout =
-    leftInput === config.modes.windows.inputVcp
-      ? "mac-right"
-      : leftInput === config.modes.mac.inputVcp ||
-          (typeof config.modes.mac.usbBounceInputVcp === "number" &&
-            leftInput === config.modes.mac.usbBounceInputVcp)
-        ? "mac-left"
-        : null;
+  let physicalLayout: MonitorConfig["split"]["layout"] | null = null;
+  if (
+    leftInput === config.modes.mac.inputVcp ||
+    (typeof config.modes.mac.usbBounceInputVcp === "number" &&
+      leftInput === config.modes.mac.usbBounceInputVcp)
+  ) {
+    physicalLayout = "mac-left";
+  } else if (leftInput === config.modes.windows.inputVcp) {
+    // Apple Silicon USB-C DDC returns phantom 0x60=17 in Split PBP even when Primary owns Left + USB hub;
+    // never flip to mac-right from a local-only read when monitor USB hub is still attached to Primary.
+    physicalLayout = post60.via === "local" && usbAfter.hubAttachedToMac ? "mac-left" : "mac-right";
+  }
   if (physicalLayout && physicalLayout !== activeSplit.layout) {
     const synced = ctx.store.update((latest) => {
       const keepCustomSubtitle = !DEFAULT_SPLIT_SUBTITLES.has((latest.split.subtitle ?? "").trim());

@@ -13,6 +13,7 @@ import {
   probeTcpDetailed,
   sendStaggeredWolUdp,
 } from "./hosts/network-probes";
+import { execPlatformQuiet } from "./platform";
 
 export async function handleAgentRemoteHealth(opts: {
   ddc: DdcRunner;
@@ -245,4 +246,78 @@ export function handleAgentPower(opts: {
   }, waitMs);
   opts.pendingPowerTimers.add(timer);
   return { ok: true as const, action, delaySec, scheduled: true as const };
+}
+
+const SAFE_SSH_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+const PEER_REVIVE_COOLDOWN_MS = 30_000;
+const PEER_REVIVE_PS_CMD =
+  "powershell -NoProfile -NonInteractive -Command \"Start-ScheduledTask -TaskName 'PaneDeck-Peer-Relay'\"";
+
+/** Shared bounded-cooldown LAN SSH helper that restarts the Windows Peer Relay Scheduled Task. */
+export async function reviveWindowsPeerViaSsh(opts: {
+  windowsSshAlias?: string;
+  cooldowns: Map<string, number>;
+  customExec?: (cmd: string[]) => Promise<void> | void;
+}): Promise<{ ok: boolean; status: number; via: "ssh" | "none"; throttled?: boolean; error?: string }> {
+  const rawAlias =
+    opts.windowsSshAlias === undefined || opts.windowsSshAlias === ""
+      ? "windows"
+      : opts.windowsSshAlias.trim();
+  if (!SAFE_SSH_ALIAS_RE.test(rawAlias)) {
+    return { ok: false, status: 400, via: "none", error: "invalid_ssh_alias" };
+  }
+  const now = Date.now();
+  if (now < (opts.cooldowns.get(rawAlias) ?? 0)) {
+    return { ok: true, status: 200, via: "ssh", throttled: true };
+  }
+  opts.cooldowns.set(rawAlias, now + PEER_REVIVE_COOLDOWN_MS);
+  const sshCmd = [
+    "ssh",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=3",
+    "-o",
+    "ServerAliveInterval=2",
+    "--",
+    rawAlias,
+    PEER_REVIVE_PS_CMD,
+  ];
+  if (opts.customExec) {
+    await opts.customExec(sshCmd);
+    return { ok: true, status: 200, via: "ssh" };
+  }
+  const res = await execPlatformQuiet(sshCmd, 8000);
+  if (res.code !== 0) {
+    opts.cooldowns.delete(rawAlias);
+    return {
+      ok: false,
+      status: 502,
+      via: "ssh",
+      error: res.stderr || res.stdout || "peer_revive_ssh_failed",
+    };
+  }
+  return { ok: true, status: 200, via: "ssh" };
+}
+
+/** Revives the Windows Peer Relay Scheduled Task over LAN SSH with strict alias validation and cooldown. */
+export async function handleAgentPeerRevive(opts: {
+  body?: { windowsSshAlias?: string };
+  set: { status?: number | string };
+  cooldowns: Map<string, number>;
+  powerExec?: (cmd: string[]) => Promise<void> | void;
+  hasCustomPowerExec: boolean;
+}) {
+  const res = await reviveWindowsPeerViaSsh({
+    windowsSshAlias: opts.body?.windowsSshAlias,
+    cooldowns: opts.cooldowns,
+    customExec: opts.hasCustomPowerExec ? opts.powerExec : undefined,
+  });
+  if (res.status !== 200) opts.set.status = res.status;
+  return {
+    ok: res.ok,
+    via: res.via,
+    ...(res.throttled ? { throttled: true as const } : {}),
+    ...(res.error ? { error: res.error } : {}),
+  };
 }

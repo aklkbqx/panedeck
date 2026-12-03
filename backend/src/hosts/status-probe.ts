@@ -104,9 +104,10 @@ export async function evaluateHostRemoteReadiness(
   if (provider === "ipkvm") {
     const port = host.remote?.port ?? 443;
     if (!ip || !isStreamPortAllowed(port)) return false;
-    const portOpen = openPorts.has(port) || (await pctx.probeTcp(ip, port, 400)) === "open";
-    return portOpen ? checkGatewayHealth(pctx) : false;
+    if (!(await checkGatewayHealth(pctx))) return false;
+    return openPorts.has(port) || (await pctx.probeTcp(ip, port, 400)) === "open";
   }
+  if (!(await checkGatewayHealth(pctx))) return false;
   const primaryPort = host.remote?.port ?? defaultRemotePortForProvider(provider);
   const secondaryPort =
     provider === "apollo-webrtc" || provider === "sunshine-webrtc"
@@ -129,7 +130,7 @@ export async function evaluateHostRemoteReadiness(
     // Only trust agentInfo.remoteReady fallback when no IP is available AND input capability didn't set it alone.
     streamPortOpen = agentInfo.remoteReady === true && !agentInfo.capabilities?.includes("input");
   }
-  return streamPortOpen ? checkGatewayHealth(pctx) : false;
+  return streamPortOpen;
 }
 
 function mergeObservedPowerCapabilities(
@@ -227,11 +228,23 @@ export async function probeSingleHostStatus(opts: {
       })
     : probeAgentRemoteHealth(pctx.fetchImpl, pctx.now, relay.url, relay.token, 600);
 
+  let knownUnreachableRelayPort: number | null = null;
+  if (canReuseKnownRelay && !knownRelay?.reachable && relay.url) {
+    try {
+      const u = new URL(relay.url);
+      const parsedPort = u.port ? Number.parseInt(u.port, 10) : u.protocol === "https:" ? 443 : 80;
+      if (Number.isInteger(parsedPort) && parsedPort > 0) knownUnreachableRelayPort = parsedPort;
+    } catch {
+      // ignore malformed relay URL
+    }
+  }
+  const tcpProbePorts = resolveHostProbePorts(host).filter((p) => p !== knownUnreachableRelayPort);
+
   const [agentInfo, tcpInfo] = await Promise.all([
     agentPromise,
     canReuseKnownRelay && knownRelay?.reachable
       ? Promise.resolve({ anyOpen: false, stackAlive: true, openPorts: new Set<number>() })
-      : probeHostPorts(pctx.probeTcp, targetIp, resolveHostProbePorts(host), 300),
+      : probeHostPorts(pctx.probeTcp, targetIp, tcpProbePorts, 300),
   ]);
 
   const networkReachable = agentInfo.ok || tcpInfo.stackAlive;

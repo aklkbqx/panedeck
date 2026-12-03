@@ -1,7 +1,9 @@
 import { createLinuxPlatformAdapter } from "./linux";
 import { createMacosPlatformAdapter } from "./macos";
-import type { PlatformAdapter, PlatformAdapterOptions } from "./types";
+import { execPlatformQuiet, type PlatformAdapter, type PlatformAdapterOptions } from "./types";
 import { createWindowsPlatformAdapter } from "./windows";
+
+export { execPlatformQuiet };
 
 export type {
   AudioDeviceInventory,

@@ -245,9 +245,11 @@ function createRemotePlatformAdapter(opts: {
 export function createRemotePrimaryDeps(opts: {
   getConfig: () => MonitorConfig;
   fetchImpl?: typeof fetch;
-}): Pick<
-  AppDeps,
-  "displayInspector" | "usbInspector" | "holdDisplayWake" | "runtimeMode" | "primaryHealthInspector" | "platformAdapter"
+}): Required<
+  Pick<
+    AppDeps,
+    "displayInspector" | "usbInspector" | "holdDisplayWake" | "runtimeMode" | "primaryHealthInspector" | "platformAdapter" | "revivePeerRelay"
+  >
 > & {
   ddc: DdcRunner;
   kvm: KvmController;
@@ -365,12 +367,12 @@ export function createRemotePrimaryDeps(opts: {
     },
     async start(split, startOpts) {
       const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["start"]>>>(getRelay(), "/kvm/start", { method: "POST", body: { split, opts: startOpts }, timeoutMs: 18_000, fetchImpl });
-      if (res.ok && startOpts?.manual) kvmOverride = "on";
+      if (res.ok && startOpts?.manual !== undefined) kvmOverride = startOpts.manual ? "on" : null;
       return res.data ?? { ok: false, running: false, error: res.error ?? "primary_relay_unreachable" };
     },
     async stop(split, stopOpts) {
       const res = await callPrimaryAgent<Awaited<ReturnType<KvmController["stop"]>>>(getRelay(), "/kvm/stop", { method: "POST", body: { split, opts: stopOpts }, timeoutMs: 18_000, fetchImpl });
-      if (res.ok && stopOpts?.manual) kvmOverride = "off";
+      if (res.ok && stopOpts?.manual !== undefined) kvmOverride = stopOpts.manual ? "off" : null;
       return res.data ?? { ok: false, running: false, error: res.error ?? "primary_relay_unreachable" };
     },
     async restart(split, restartOpts) {
@@ -400,9 +402,14 @@ export function createRemotePrimaryDeps(opts: {
       kvmOverride = null;
       void callPrimaryAgent(getRelay(), "/kvm/clear-override", { method: "POST", timeoutMs: 2000, fetchImpl }).catch(() => undefined);
     },
-    noteWatcherState: (state) => {
+    noteWatcherState: (state, event) => {
       watcherState = state;
-      void callPrimaryAgent(getRelay(), "/kvm/watcher-state", { method: "POST", body: { state }, timeoutMs: 2000, fetchImpl }).catch(() => undefined);
+      void callPrimaryAgent(getRelay(), "/kvm/watcher-state", {
+        method: "POST",
+        body: { state, ...(event ? { event } : {}) },
+        timeoutMs: 2000,
+        fetchImpl,
+      }).catch(() => undefined);
     },
   };
 
@@ -413,12 +420,12 @@ export function createRemotePrimaryDeps(opts: {
     },
     async start(cfg, startOpts) {
       const res = await callPrimaryAgent<Awaited<ReturnType<AudioController["start"]>>>(getRelay(), "/audio/start", { method: "POST", body: { cfg, opts: startOpts }, timeoutMs: 18_000, fetchImpl });
-      if (res.ok && startOpts?.manual) audioOverride = "on";
+      if (res.ok && startOpts?.manual !== undefined) audioOverride = startOpts.manual ? "on" : null;
       return res.data ?? { ok: false, active: false, state: "stopped", error: res.error ?? "primary_relay_unreachable" };
     },
     async stop(cfg, stopOpts) {
       const res = await callPrimaryAgent<Awaited<ReturnType<AudioController["stop"]>>>(getRelay(), "/audio/stop", { method: "POST", body: { cfg, opts: stopOpts }, timeoutMs: 18_000, fetchImpl });
-      if (res.ok && stopOpts?.manual) audioOverride = "off";
+      if (res.ok && stopOpts?.manual !== undefined) audioOverride = stopOpts.manual ? "off" : null;
       return res.data ?? { ok: false, active: false, state: "stopped", error: res.error ?? "primary_relay_unreachable" };
     },
     async syncWindowsOnly(cfg, peerRelay) {
@@ -463,6 +470,24 @@ export function createRemotePrimaryDeps(opts: {
     holdDisplayWake,
   });
 
+  const revivePeerRelay = async (cfg: MonitorConfig): Promise<{ ok: boolean; via: string; error?: string }> => {
+    const alias = (cfg.audio.windowsSshAlias ?? "windows").trim() || "windows";
+    const res = await callPrimaryAgent<{ ok?: boolean; via?: string; error?: string }>(getRelay(), "/peer/revive", {
+      method: "POST",
+      body: { windowsSshAlias: alias },
+      timeoutMs: 9000,
+      fetchImpl,
+    });
+    if (res.ok && res.data?.ok !== false) {
+      return { ok: true, via: typeof res.data?.via === "string" ? res.data.via : "ssh" };
+    }
+    return {
+      ok: false,
+      via: "none",
+      error: res.data?.error ?? res.error ?? "primary_relay_unreachable",
+    };
+  };
+
   return {
     runtimeMode: "hub",
     ddc,
@@ -474,5 +499,6 @@ export function createRemotePrimaryDeps(opts: {
     usbInspector,
     holdDisplayWake,
     primaryHealthInspector: () => probePrimaryRelayHealth(getRelay(), fetchImpl),
+    revivePeerRelay,
   };
 }

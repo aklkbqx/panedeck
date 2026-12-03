@@ -90,7 +90,7 @@ function peerCodesFor(pbpKey: string | undefined): string[] {
 async function resolveDdcWithPeerFallback(
   ctx: AppContext,
   opts: {
-    config: MonitorConfig; cache: SnapshotProbeCache; ddcArgs: string[]; status: DdcStatusResponse; skippedLocal: boolean; localQuietNow: boolean;
+    config: MonitorConfig; cache: SnapshotProbeCache; ddcArgs: string[]; status: DdcStatusResponse; skippedLocal: boolean; primaryAsleepSkipped: boolean; localQuietNow: boolean;
     peerHealth: PeerHealth; requestedSvc: number | null; full: boolean; forceFreshDdc: boolean;
     stateKey: string; pbpKey: string | undefined; speculativePeerValues: Record<string, VcpValueEntry> | null;
   }
@@ -101,7 +101,7 @@ async function resolveDdcWithPeerFallback(
   const startEpoch = opts.cache.epoch;
   const startGen = ctx.runtime.transitionGen;
 
-  if (!opts.localQuietNow && (!opts.peerHealth.reachable || !ctx.isLocalDdcSilentFast(opts.config))) {
+  if (!opts.localQuietNow && !opts.primaryAsleepSkipped && (!opts.peerHealth.reachable || !ctx.isLocalDdcSilentFast(opts.config))) {
     if (!opts.peerHealth.reachable) ctx.markLocalDdcAlive();
     if (opts.skippedLocal) {
       attemptedLocal = true;
@@ -164,7 +164,7 @@ async function resolveDdcWithPeerFallback(
       delete status.error;
       return { status, extraDdcMs };
     }
-    if (!attemptedLocal && !opts.localQuietNow) {
+    if (!attemptedLocal && !opts.localQuietNow && !opts.primaryAsleepSkipped) {
       ctx.markLocalDdcAlive();
       const t0 = Date.now();
       status = { ...((await ctx.ddc.run(opts.ddcArgs)) as unknown as DdcStatusResponse) };
@@ -408,8 +408,10 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
   const [ddcR, usbR, dispR, dispsR, peerR, primaryR, kvmR, audioR, specPeerR] = await coreProbes;
 
   const skippedLocal = Boolean((ddcR.value as Record<string, unknown>).skippedLocal);
+  const primaryAsleepSkipped = Boolean((ddcR.value as Record<string, unknown>).primaryAsleep);
   delete (ddcR.value as Record<string, unknown>).skippedLocal;
   delete (ddcR.value as Record<string, unknown>).quietWindow;
+  delete (ddcR.value as Record<string, unknown>).primaryAsleep;
   const selectedDisp = selectTargetDisplay(dispsR.value, requestedSvc);
   const derived = deriveDisplaySummaryFromConnected(dispsR.value, selectedDisp);
   const dispLooksOffline =
@@ -432,9 +434,12 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
   }
   let display = applySelectedDisplay(baseDisplay, selectedDisp, requestedSvc, Boolean(ctx.deps.displayInspector));
   ctx.syncDisplaySignature(display);
+  const primaryAsleepNow = Boolean(display.asleep && display.physicalCount === 0);
+  cache.lastDisplayAsleep = primaryAsleepNow;
 
   const resolved = await resolveDdcWithPeerFallback(ctx, {
     config, cache, ddcArgs, status: ddcR.value as unknown as DdcStatusResponse, skippedLocal,
+    primaryAsleepSkipped: primaryAsleepSkipped && primaryAsleepNow,
     localQuietNow: localQuietNow || ctx.isLocalDdcQuiet(), peerHealth: peerR.value,
     requestedSvc, full: opts.full, forceFreshDdc: opts.forceFreshDdc,
     stateKey: opts.stateKey, pbpKey, speculativePeerValues: specPeerR.value,

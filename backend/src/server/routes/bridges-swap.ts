@@ -49,6 +49,10 @@ async function resolvePostSwapLayout(
     return "mac-left";
   }
   if (mainInput === cur.modes.windows.inputVcp) {
+    // Never let degraded Apple Silicon local phantom 0x60=17 lock mac-right while monitor USB hub stays on Primary
+    if (cur60.via === "local" && usbAfter.hubAttachedToMac) {
+      return toggledLayout;
+    }
     return "mac-right";
   }
   return toggledLayout;

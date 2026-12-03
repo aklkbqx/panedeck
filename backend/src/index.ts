@@ -5,7 +5,7 @@ import { createHardwareAgentApp } from "./agent";
 import { createApp } from "./app";
 import { createAudioController } from "./audio";
 import { createConfigStore } from "./config";
-import { createNativeDdcRunner, inspectDisplaySummary } from "./ddc";
+import { createNativeDdcRunner, inspectDisplaySummary, inspectUsbHub } from "./ddc";
 import { createDemoDeps, createDemoPowerManager } from "./demo";
 import { createKvmController, createPbpWatcher } from "./kvm";
 import { SystemLogger } from "./logger";
@@ -97,6 +97,7 @@ if (isAgent) {
           usbInspector: remotePrimary.usbInspector,
           holdDisplayWake: remotePrimary.holdDisplayWake,
           primaryHealthInspector: remotePrimary.primaryHealthInspector,
+          revivePeerRelay: remotePrimary.revivePeerRelay,
         }
       : {}),
     ...(demo
@@ -121,21 +122,22 @@ if (isAgent) {
     },
   });
 
-  const pbpWatcher =
-    !isDemo && !isHub
-      ? createPbpWatcher({
-          getSplitConfig: () => store.read().split,
-          getAudioConfig: () => store.read().audio,
-          getPeerRelayConfig: () => store.read().peerRelay,
-          inspectDisplay: () => inspectDisplaySummary(ddc),
-          kvm,
-          audio,
-          autoMirror: () => ddc.run(["mirror"]),
-          onStateChanged: (reason) => emitRealtimeStateChanged?.(reason),
-          logger,
-          intervalMs: 4000,
-        })
-      : null;
+  const pbpWatcher = !isDemo
+    ? createPbpWatcher({
+        getSplitConfig: () => store.read().split,
+        getAudioConfig: () => store.read().audio,
+        getPeerRelayConfig: () => store.read().peerRelay,
+        inspectDisplay: () => (remotePrimary ? remotePrimary.displayInspector() : inspectDisplaySummary(ddc)),
+        inspectUsb: () =>
+          remotePrimary ? remotePrimary.usbInspector() : inspectUsbHub(store.read().usbHubBinding),
+        kvm,
+        audio,
+        autoMirror: () => ddc.run(["mirror"]),
+        onStateChanged: (reason) => emitRealtimeStateChanged?.(reason),
+        logger,
+        intervalMs: isHub ? 5000 : 4000,
+      })
+    : null;
 
   if (pbpWatcher) {
     syncPbpObserved = pbpWatcher.syncObservedPbp;

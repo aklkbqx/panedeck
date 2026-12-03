@@ -1,6 +1,6 @@
 import type { AudioController } from "./audio";
 import type { AudioShareConfig, PeerRelayConfig, SplitModeConfig } from "./config";
-import type { DisplaySummary } from "./ddc";
+import type { DisplaySummary, UsbHubStatus } from "./ddc";
 import type { KvmController } from "./kvm";
 import type { SystemLogger } from "./logger";
 import { loadCommunityProfiles, matchMonitorProfile, type MonitorProfile } from "./profiles";
@@ -11,6 +11,7 @@ interface PbpWatcherOptions {
   getPeerRelayConfig?: () => PeerRelayConfig;
   getProfile?: () => MonitorProfile | undefined;
   inspectDisplay: () => Promise<DisplaySummary>;
+  inspectUsb?: () => Promise<UsbHubStatus>;
   kvm: KvmController;
   audio?: AudioController;
   autoMirror?: () => Promise<unknown>;
@@ -181,6 +182,44 @@ async function syncPeerCameOnline(
   }
 }
 
+async function handlePrimarySleepDetachFromPbp(
+  opts: PbpWatcherOptions,
+  split: SplitModeConfig,
+  audioCfg: AudioShareConfig | undefined,
+  peerRelay: PeerRelayConfig | undefined,
+  aborted: () => boolean
+) {
+  if (split.autoManageDeskflow && opts.kvm.getManualOverride() !== "off") {
+    const st = await opts.kvm.getStatus(split);
+    if (aborted()) return;
+    if (st.serverRunning) {
+      await opts.kvm.stop(split, { windowsSshAlias: audioCfg?.windowsSshAlias, peerRelay });
+      if (aborted()) return;
+      opts.kvm.noteWatcherState(
+        "watching",
+        "Primary display asleep & USB moved to peer · Paused Deskflow"
+      );
+      opts.logger?.info("pbp-watcher", "kvm.sleep_detach_stop", "Primary display slept & USB detached from PBP, stopped Deskflow");
+      opts.onStateChanged?.("pbp_sleep_kvm_stop");
+    }
+  }
+  if (opts.audio && audioCfg?.autoManageWithMode && opts.audio.getManualOverride() !== "off") {
+    const ast = await opts.audio.getStatus(audioCfg);
+    if (aborted()) return;
+    if (audioCfg.audioOnWindowsMode) {
+      await opts.audio.start(audioCfg, { direction: "auto", peerRelay });
+      if (aborted()) return;
+      opts.logger?.info("pbp-watcher", "audio.sleep_detach_resync", "Primary display slept & USB detached from PBP, resynced LAN audio direction");
+      opts.onStateChanged?.("pbp_sleep_audio_resync");
+    } else if (ast.active) {
+      await opts.audio.stop(audioCfg, { peerRelay });
+      if (aborted()) return;
+      opts.logger?.info("pbp-watcher", "audio.sleep_detach_stop", "Primary display slept & USB detached from PBP, stopped LAN audio");
+      opts.onStateChanged?.("pbp_sleep_audio_stop");
+    }
+  }
+}
+
 export function createPbpWatcher(opts: PbpWatcherOptions) {
   const intervalMs = opts.intervalMs ?? 4000;
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -205,7 +244,26 @@ export function createPbpWatcher(opts: PbpWatcherOptions) {
         return;
       }
       const display = await opts.inspectDisplay();
-      if (aborted() || display.asleep) return;
+      if (aborted()) return;
+      if (display.asleep) {
+        if (
+          lastPbp === true &&
+          display.physicalCount === 0 &&
+          display.name !== "Primary Host Offline" &&
+          opts.inspectUsb
+        ) {
+          const usb = await opts.inspectUsb();
+          if (aborted()) return;
+          if (!usb.hubAttachedToMac) {
+            await handlePrimarySleepDetachFromPbp(opts, split, audioCfg, peerRelay, aborted);
+            if (!aborted()) {
+              lastPbp = false;
+              opts.onStateChanged?.("pbp_sleep_detached");
+            }
+          }
+        }
+        return;
+      }
       if (display.ghostExtendedRisk && opts.autoMirror) {
         const now = Date.now();
         if (now >= autoMirrorCooldownUntil) {

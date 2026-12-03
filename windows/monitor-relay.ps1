@@ -298,14 +298,19 @@ function Read-JsonBody($req) {
 }
 
 function Write-Json($resp, [int]$status, $obj) {
-  $resp.StatusCode = $status
-  $resp.ContentType = "application/json; charset=utf-8"
-  $resp.Headers["Cache-Control"] = "no-store"
-  $resp.Headers["X-Content-Type-Options"] = "nosniff"
-  $bytes = [System.Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Compress))
-  $resp.ContentLength64 = $bytes.Length
-  $resp.OutputStream.Write($bytes, 0, $bytes.Length)
-  $resp.OutputStream.Close()
+  try {
+    $resp.StatusCode = $status
+    $resp.ContentType = "application/json; charset=utf-8"
+    $resp.Headers["Cache-Control"] = "no-store"
+    $resp.Headers["X-Content-Type-Options"] = "nosniff"
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Compress))
+    $resp.ContentLength64 = $bytes.Length
+    $resp.OutputStream.Write($bytes, 0, $bytes.Length)
+    $resp.OutputStream.Close()
+  } catch {
+    # Client timed out or aborted socket mid-response; abort cleanly so the HTTP listener loop stays alive.
+    try { $resp.Abort() } catch {}
+  }
 }
 
 function Get-ActiveRenderDevices {
@@ -621,7 +626,14 @@ try {
 Write-Host "PaneDeck Peer Relay v3.3.0 listening on port $Port (DDC + Batch VCP + KVM + Audio; token enforced: $([bool]$resolvedToken))"
 
 while ($listener.IsListening) {
-  $ctx = $listener.GetContext()
+  try {
+    $ctx = $listener.GetContext()
+  } catch [System.Net.HttpListenerException] {
+    if (-not $listener.IsListening) { break }
+    continue
+  } catch {
+    continue
+  }
   $req = $ctx.Request
   $resp = $ctx.Response
 
@@ -1075,6 +1087,10 @@ while ($listener.IsListening) {
 
     Write-Json $resp 404 @{ ok = $false; error = "not_found" }
   } catch {
-    Write-Json $resp 500 @{ ok = $false; error = $_.Exception.Message }
+    try {
+      Write-Json $resp 500 @{ ok = $false; error = $_.Exception.Message }
+    } catch {
+      try { $resp.Abort() } catch {}
+    }
   }
 }

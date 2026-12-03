@@ -5,7 +5,7 @@ import { callPeerRelayAction, type DdcRunner, type DisplaySummary, type VcpValue
 import type { SystemLogger } from "../logger";
 
 const LOCAL_DDC_SILENT_TTL_MS = 600_000;
-export const PEER_UNREACHABLE_BACKOFF_MS = 4_000;
+export const PEER_UNREACHABLE_BACKOFF_MS = 15_000;
 
 export interface VcpRoutingRuntime {
   localDdcSilentUntil: number;

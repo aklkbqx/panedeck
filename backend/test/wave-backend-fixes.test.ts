@@ -563,7 +563,7 @@ describe("Wave 1-4 Backend API, Auth, Config, Mode & Telemetry Fixes", () => {
           pbpDetected: pbpOn,
         }),
         usbInspector: async () => ({
-          hubAttachedToMac: true,
+          hubAttachedToMac: !pbpOn,
           webcamDetected: false,
           monitorLanDetected: false,
           peripherals: [],

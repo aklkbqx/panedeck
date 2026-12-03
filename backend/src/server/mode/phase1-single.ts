@@ -1,5 +1,5 @@
 import { DANGEROUS_VCP_CODES, parseIntStrict, toHexByte, type MonitorConfig } from "../../config";
-import type { DisplaySummary } from "../../ddc";
+import { callPeerRelayAction, type DisplaySummary } from "../../ddc";
 import type { AppContext } from "../context";
 import { buildSingleFailureResponse, staleAbortPayload } from "./responses";
 import type { ModeStepEntry, ModeVcpDispatcher, ModeWakeGuard } from "./vcp-dispatch";
@@ -203,13 +203,14 @@ async function verifyAsleepLocalFallback(
   const { ctx, config, modeId, dispatcher, isStale } = input;
   const peerFailedOrBackedOff =
     Boolean(inputStep.peerError) || (ctx.isPeerRelayConfigured(config) && !ctx.isPeerRelayFastAvailable(config));
-  if (
-    !inputStep.ok ||
-    modeId !== "mac" ||
-    inputStep.via !== "local" ||
-    !peerFailedOrBackedOff ||
-    (!displayBefore.asleep && displayBefore.physicalCount > 0)
-  ) {
+  const primaryAsleepBefore = displayBefore.asleep || displayBefore.physicalCount === 0;
+  if (!inputStep.ok) {
+    if (modeId === "mac" && primaryAsleepBefore && peerFailedOrBackedOff) {
+      return { ok: false, aborted: false, error: "peer_relay_unreachable_while_asleep" };
+    }
+    return { ok: false, aborted: false };
+  }
+  if (modeId !== "mac" || inputStep.via !== "local" || !peerFailedOrBackedOff || !primaryAsleepBefore) {
     return { ok: inputStep.ok, aborted: false };
   }
   if (!(await dispatcher.waitFor(900))) return { ok: false, aborted: true };
@@ -219,6 +220,52 @@ async function verifyAsleepLocalFallback(
   if (stillAsleep && !usbAfter.hubAttachedToMac) {
     return { ok: false, aborted: false, error: "peer_relay_unreachable_while_asleep" };
   }
+  return { ok: true, aborted: false };
+}
+
+async function tryRevivePeerAndRetryMacSwitch(
+  input: SinglePhase1Input,
+  needsPrimaryWake: boolean
+): Promise<{ ok: boolean; aborted: boolean }> {
+  const { ctx, config, targetInput, startedAt, wake, dispatcher, isStale } = input;
+  if (!ctx.revivePeerRelay || !ctx.isPeerRelayConfigured(config)) {
+    return { ok: false, aborted: false };
+  }
+  ctx.emitProgress("mode:mac", "reviving_peer_relay", startedAt);
+  const revived = await ctx.revivePeerRelay(config);
+  if (isStale()) return { ok: false, aborted: true };
+  if (!revived.ok) return { ok: false, aborted: false };
+
+  let peerReady = false;
+  for (let i = 0; i < 8; i++) {
+    if (isStale()) return { ok: false, aborted: true };
+    const health = await callPeerRelayAction(config.peerRelay, "/health", {
+      method: "GET",
+      timeoutMs: 800,
+      fetchImpl: ctx.fetchImpl,
+    });
+    if (health.ok) {
+      peerReady = true;
+      break;
+    }
+    if (i < 7 && !(await dispatcher.waitFor(450))) return { ok: false, aborted: true };
+  }
+  if (!peerReady || isStale()) return { ok: false, aborted: isStale() };
+
+  ctx.markPeerAlive();
+  const retryStep = await dispatcher.runStep("0x60", targetInput, true);
+  if (isStale()) return { ok: false, aborted: true };
+  if (!retryStep.ok) return { ok: false, aborted: false };
+
+  if (needsPrimaryWake) {
+    if (!(await dispatcher.waitFor(450))) return { ok: false, aborted: true };
+    wake.acquire(16);
+    await ctx.ddc.run(["wake"]);
+  }
+  ctx.logger.info("relay", "relay.peer_revived", "Auto-revived Windows Peer Relay via SSH and recovered Mac display switch", {
+    ok: true,
+    meta: { via: revived.via, targetInput },
+  });
   return { ok: true, aborted: false };
 }
 
@@ -307,8 +354,16 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
 
   const verified = await verifyAsleepLocalFallback(input, displayBefore, inputStep);
   if (verified.aborted) return aborted();
-  const switchVerifiedOk = verified.ok;
-  const failureError = verified.error;
+  let switchVerifiedOk = verified.ok;
+  let failureError = verified.error;
+  if (!switchVerifiedOk && failureError === "peer_relay_unreachable_while_asleep") {
+    const recovered = await tryRevivePeerAndRetryMacSwitch(input, needsPrimaryWake);
+    if (recovered.aborted) return aborted();
+    if (recovered.ok) {
+      switchVerifiedOk = true;
+      failureError = undefined;
+    }
+  }
 
   let deferredPicturePresets = false;
   if (switchVerifiedOk) {

@@ -663,6 +663,19 @@ typedef struct {
     uint8_t vtype;
 } CachedVcp60;
 
+static bool has_awake_external_display(void) {
+    CGDirectDisplayID displays[16];
+    uint32_t dcount = 0;
+    if (CGGetOnlineDisplayList(16, displays, &dcount) != kCGErrorSuccess) return true;
+    for (uint32_t i = 0; i < dcount; i++) {
+        if (CGDisplayIsBuiltin(displays[i])) continue;
+        uint32_t v = CGDisplayVendorNumber(displays[i]);
+        if (v == 0x756e6b6e) continue;
+        if (!CGDisplayIsAsleep(displays[i])) return true;
+    }
+    return false;
+}
+
 static DdcHandle open_target_service(
     AvEndpoint *eps,
     int count,
@@ -699,6 +712,9 @@ static DdcHandle open_target_service(
         }
         return av;
     }
+    bool awake_ext = has_awake_external_display();
+    int probe_retries = awake_ext ? 2 : 1;
+    if (!awake_ext && max_rounds > 1) max_rounds = 1;
     if (max_rounds < 1) max_rounds = 1;
     for (int round = 0; round < max_rounds; round++) {
         for (int i = 0; i < count; i++) {
@@ -707,7 +723,7 @@ static DdcHandle open_target_service(
             if (!av) continue;
             uint16_t cur = 0, maxv = 0;
             uint8_t vtype = 0;
-            if (ddc_read_vcp(av, 0x60, &cur, &maxv, &vtype, 2) == 0 && cur > 0) {
+            if (ddc_read_vcp(av, 0x60, &cur, &maxv, &vtype, probe_retries) == 0 && cur > 0) {
                 if (resolved_idx) *resolved_idx = i;
                 if (cached60) {
                     cached60->valid = true;
@@ -718,8 +734,8 @@ static DdcHandle open_target_service(
                 cache_ddc_handle(i, eps[i].registry_id, av);
                 return av;
             }
-            if (ddc_read_vcp(av, 0x10, &cur, &maxv, NULL, 2) == 0 ||
-                ddc_read_vcp(av, 0xDF, &cur, &maxv, NULL, 2) == 0) {
+            if (ddc_read_vcp(av, 0x10, &cur, &maxv, NULL, probe_retries) == 0 ||
+                ddc_read_vcp(av, 0xDF, &cur, &maxv, NULL, probe_retries) == 0) {
                 if (resolved_idx) *resolved_idx = i;
                 cache_ddc_handle(i, eps[i].registry_id, av);
                 return av;
@@ -1965,7 +1981,7 @@ static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, Jso
     bool is_fast_status = (strcmp(cmd, "status") == 0 && has_flag(argc, argv, 1, "--fast"));
     bool is_write_cmd = (strcmp(cmd, "set") == 0);
     bool allow_blind = (is_write_cmd && parsed_vcp == 0xD6);
-    int max_rounds = is_write_cmd ? 4 : (is_fast_status ? 1 : 2);
+    int max_rounds = is_write_cmd ? 2 : (is_fast_status ? 1 : 2);
     CachedVcp60 cached60 = {0};
     bool used_cache = false;
     DdcHandle av = open_target_service(eps, count, req_idx, &resolved_idx, allow_blind, max_rounds, &cached60, &used_cache);

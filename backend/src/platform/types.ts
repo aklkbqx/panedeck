@@ -48,6 +48,7 @@ export interface PlatformAdapterOptions {
   exists?: (path: string) => boolean;
   sysUsbRoot?: string;
   hwBin?: string | null;
+  ddc?: { run(args: string[]): Promise<Record<string, unknown>> };
 }
 
 export interface PlatformAdapter {

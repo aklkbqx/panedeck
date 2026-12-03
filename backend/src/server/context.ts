@@ -1,7 +1,8 @@
 import { join } from "node:path";
+import { reviveWindowsPeerViaSsh } from "../agent-power";
 import { createAudioController, type AudioController } from "../audio";
 import { createAuthManager, getDefaultAuthDirs, registerSessionEvictionHook, type AuthManager } from "../auth";
-import { createConfigStore } from "../config";
+import { createConfigStore, type MonitorConfig } from "../config";
 import {
   computePbpDetected,
   createNativeDdcRunner,
@@ -130,6 +131,7 @@ export interface AppDeps {
   webDistDir?: string;
   runtimeMode?: "local" | "hub";
   primaryHealthInspector?: () => Promise<PeerHealth>;
+  revivePeerRelay?: (cfg: MonitorConfig) => Promise<{ ok: boolean; via: string; error?: string }>;
   powerManager?: HostPowerManager;
   remoteController?: RemoteController;
 }
@@ -170,8 +172,8 @@ function resolveDisplaysInspector(
 
 export function createAppContext(deps: AppDeps = {}) {
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const platform = deps.platformAdapter ?? createPlatformAdapter();
   const ddc = deps.ddc ?? createNativeDdcRunner();
+  const platform = deps.platformAdapter ?? createPlatformAdapter(process.platform, { ddc });
   const kvm = deps.kvm ?? createKvmController({ fetchImpl, platformAdapter: platform });
   const audio = deps.audio ?? createAudioController({ fetchImpl, platformAdapter: platform });
   const port = deps.port ?? Number(process.env.PORT ?? 3190);
@@ -358,11 +360,24 @@ export function createAppContext(deps: AppDeps = {}) {
 
   const securityPolicy = createSecurityPolicyHelpers({ auth, store, port, runtimeMode });
 
+  const peerReviveCooldown = new Map<string, number>();
+  const defaultLocalRevivePeerRelay =
+    runtimeMode === "local" && !deps.fetchImpl && !deps.ddc
+      ? async (cfg: MonitorConfig): Promise<{ ok: boolean; via: string; error?: string }> => {
+          const res = await reviveWindowsPeerViaSsh({
+            windowsSshAlias: cfg.audio.windowsSshAlias,
+            cooldowns: peerReviveCooldown,
+          });
+          return { ok: res.ok, via: res.via, ...(res.error ? { error: res.error } : {}) };
+        }
+      : undefined;
+
   return {
     deps,
     runtimeMode,
     checkPrimaryHealth:
       deps.primaryHealthInspector ?? (async (): Promise<PeerHealth> => ({ configured: false, reachable: false })),
+    revivePeerRelay: deps.revivePeerRelay ?? defaultLocalRevivePeerRelay,
     fetchImpl,
     platform,
     ddc,
