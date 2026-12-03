@@ -249,6 +249,7 @@ export function createAppContext(deps: AppDeps = {}) {
     } as ModeSyncState,
     localDdcSilentUntil: 0,
     localDdcQuietUntil: 0,
+    peerUnreachableUntil: 0,
     lastAwakeMonitorSignature: "",
     cachedCaps: null as { capabilities: string; fetchedAt: number } | null,
     cachedFastDdc: null as { key: string; value: Record<string, unknown>; at: number } | null,

@@ -242,7 +242,7 @@ function createVcpDisplayPlugin(opts: {
     .post(
       "/vcp",
       async ({ body, set }) => {
-        if (isQuietNow()) {
+        if (isQuietNow() && body.bypassQuiet !== true) {
           return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
         }
         const code = parseIntStrict(body.code, 0, 255);
@@ -262,6 +262,7 @@ function createVcpDisplayPlugin(opts: {
           code: t.Union([t.String(), t.Number()]),
           value: t.Union([t.String(), t.Number()]),
           serviceIndex: t.Optional(t.Union([t.Integer({ minimum: 0, maximum: 11 }), t.Null()])),
+          bypassQuiet: t.Optional(t.Boolean()),
         }),
       }
     )
@@ -322,6 +323,13 @@ function createVcpDisplayPlugin(opts: {
       }
     )
     .post("/mirror", () => ddc.run(["mirror"]))
+    .get("/gamma", ({ query }) => {
+      const displayId =
+        typeof query.display === "string" && query.display.trim()
+          ? query.display.trim().slice(0, 64)
+          : "";
+      return ddc.run(displayId ? ["gamma-get", "--display", displayId] : ["gamma-get"]);
+    })
     .post(
       "/gamma",
       ({ body }) => {

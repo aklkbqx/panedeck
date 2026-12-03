@@ -58,11 +58,12 @@ async function exitPbpIfActive(
     const pbpCheck = await ctx.readBestVcp(config, config.split.pbpOffVcp, {
       timeoutMs: 900,
       ...(typeof input.serviceIndex === "number" ? { serviceIndex: input.serviceIndex } : {}),
-      ...(primaryAsleepOrMissing && ctx.isPeerRelayConfigured(config) ? { preferPeer: true } : {}),
+      ...(primaryAsleepOrMissing && ctx.isPeerRelayFastAvailable(config) ? { preferPeer: true } : {}),
     });
     if (input.isStale()) return { pbpExited, localDdcSilent };
-    if (!pbpCheck.ok) localDdcSilent = true;
-    else {
+    if (!pbpCheck.ok) {
+      if (ctx.isPeerRelayFastAvailable(config)) localDdcSilent = true;
+    } else {
       if (pbpCheck.via === "windows-relay") localDdcSilent = true;
       if (typeof pbpCheck.current === "number") {
         const isPhilipsA5 = config.split.pbpOffVcp.trim().toUpperCase() === "0XA5";
@@ -101,7 +102,7 @@ async function resolvePreferPeer(
   serviceIndex?: number
 ): Promise<boolean> {
   if (typeof serviceIndex === "number" && serviceIndex > 0) return false;
-  if (!ctx.isPeerRelayConfigured(config)) return false;
+  if (!ctx.isPeerRelayFastAvailable(config)) return false;
   if (localDdcSilent || primaryAsleepOrMissing || ctx.isLocalDdcSilentFast(config)) return true;
   if (modeId !== "mac") return false;
   const probe = await ctx.readBestVcp(config, "0x60", {
@@ -165,17 +166,17 @@ async function applyPicturePresets(input: SinglePhase1Input, usbBounced: boolean
   const pictureSteps = collectModePictureSteps(input.config, input.modeId);
   if (pictureSteps.length === 0) return false;
 
-  const peerConfigured = input.ctx.isPeerRelayConfigured(input.config);
+  const peerAvailable = input.ctx.isPeerRelayFastAvailable(input.config);
   const localQuiet = input.ctx.isLocalDdcQuiet();
   const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
-  if (localQuiet && (isSecondary || !peerConfigured)) {
+  if (localQuiet && (isSecondary || !peerAvailable)) {
     // Defer picture presets until Phase 2 confirms healthy EDID and clears the DP AUX quiet window.
     return true;
   }
 
   const preferPeerForPicture =
     !isSecondary &&
-    peerConfigured &&
+    peerAvailable &&
     (input.modeId === "windows" || localQuiet || input.ctx.isLocalDdcSilentFast(input.config) || input.dispatcher.usedRelay());
   if (input.dispatcher.usedRelay() || preferPeerForPicture || usbBounced) {
     if (!(await input.dispatcher.waitFor(350))) return false;
@@ -199,12 +200,14 @@ async function verifyAsleepLocalFallback(
   displayBefore: DisplaySummary,
   inputStep: { ok: boolean; via: "local" | "windows-relay"; peerError?: string }
 ): Promise<{ ok: boolean; aborted: boolean; error?: string }> {
-  const { ctx, modeId, dispatcher, isStale } = input;
+  const { ctx, config, modeId, dispatcher, isStale } = input;
+  const peerFailedOrBackedOff =
+    Boolean(inputStep.peerError) || (ctx.isPeerRelayConfigured(config) && !ctx.isPeerRelayFastAvailable(config));
   if (
     !inputStep.ok ||
     modeId !== "mac" ||
     inputStep.via !== "local" ||
-    !inputStep.peerError ||
+    !peerFailedOrBackedOff ||
     (!displayBefore.asleep && displayBefore.physicalCount > 0)
   ) {
     return { ok: inputStep.ok, aborted: false };
@@ -334,7 +337,16 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
     meta: {
       phase: 1, mode: modeId, inputHex: toHexByte(targetInput), phase1DisplayMs,
       pbpExited, usbBounced, usbVcpConfigured, usbVcpSent, usedRelay: dispatcher.usedRelay(),
-      ...(failureError ? { error: failureError, peerError: inputStep.peerError } : {}),
+      ...(failureError
+        ? {
+            error: failureError,
+            peerError:
+              inputStep.peerError ??
+              (ctx.isPeerRelayConfigured(config) && !ctx.isPeerRelayFastAvailable(config)
+                ? "peer_unreachable"
+                : undefined),
+          }
+        : {}),
       timings, steps,
     },
   });

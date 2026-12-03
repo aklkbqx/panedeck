@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { KvmProvider, SplitModeConfig, UsbHubBinding } from "../config";
-import { createPersistentHwClient } from "./hw-client";
+import { createPersistentHwClient, HW_WORKER_BIN } from "./hw-client";
 import {
   execPlatformQuiet,
   firstExistingPath,
@@ -17,6 +17,10 @@ import {
 
 const APPLE_INTERNAL_USB_RE =
   /^Apple\s*(USB|T\d|Internal|Embedded|Bus|Root|Virtual|Mobile|Sensor|Keystore|Bluetooth|MagSafe)/i;
+
+/** Matches built-in monitor USB Gigabit Ethernet controllers (Realtek RTL815x, ASIX AX88178/AX88179, generic USB LAN/Ethernet). */
+const MONITOR_USB_LAN_RE =
+  /USB 10[/_]100[/_]1000(?:[/_]2500)? LAN|\bAX8817[89][A-Z]?\b|\bRTL815[236]\b|Realtek[^\n"]*(?:LAN|Ethernet)|Ethernet Adapter/i;
 
 const MAC_IGNORE_USB_NAMES = new Set([
   "Root",
@@ -109,11 +113,7 @@ export function parseMacIoregUsb(output: string): UsbDeviceInfo[] {
 
 function defaultMacHwBin(exists: (p: string) => boolean): string | null {
   const envBin = process.env.PANEDECK_HW_BIN?.trim();
-  const nativeDir = join(import.meta.dir, "../../native");
-  return firstExistingPath(
-    [...(envBin ? [envBin] : []), join(nativeDir, "panedeck-hw-bin")],
-    exists
-  );
+  return firstExistingPath([...(envBin ? [envBin] : []), HW_WORKER_BIN], exists);
 }
 
 function detectMacKvmBinary(provider: KvmProvider, exists: (p: string) => boolean): string | null {
@@ -158,7 +158,7 @@ function holdMacDisplayWake(seconds = 14): () => void {
   };
 }
 
-function parseMacUsbHubOutput(stdout: string, binding?: UsbHubBinding): UsbHubInspection {
+export function parseMacUsbHubOutput(stdout: string, binding?: UsbHubBinding): UsbHubInspection {
   if (!stdout) {
     return {
       hubAttachedToMac: false,
@@ -170,9 +170,7 @@ function parseMacUsbHubOutput(stdout: string, binding?: UsbHubBinding): UsbHubIn
   const lines = stdout.split("\n");
   const devices = parseMacIoregUsb(stdout);
   const webcamDetected = lines.some((l) => l.includes("UVC WebCam"));
-  const monitorLanDetected = lines.some(
-    (l) => l.includes("USB 10/100/1000 LAN") || l.includes("USB 10_100_1000 LAN")
-  );
+  const monitorLanDetected = lines.some((l) => MONITOR_USB_LAN_RE.test(l));
   const targetVidPid = binding?.vidPid?.trim().toLowerCase() ?? "";
   const matchedDev = targetVidPid
     ? devices.find((d) => d.vidPid.toLowerCase() === targetVidPid)

@@ -1,20 +1,16 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { atomicWriteJson0600 } from "../auth-net";
 import { normalizeAllowedPeerUrl, parseIntStrict, toHexByte, type MonitorConfig } from "../config";
-import {
-  callPeerRelayAction,
-  sendPeerVcp,
-  type DdcRunner,
-  type DisplaySummary,
-  type VcpValueEntry,
-} from "../ddc";
+import { callPeerRelayAction, type DdcRunner, type DisplaySummary, type VcpValueEntry } from "../ddc";
 import type { SystemLogger } from "../logger";
 
 const LOCAL_DDC_SILENT_TTL_MS = 600_000;
+export const PEER_UNREACHABLE_BACKOFF_MS = 4_000;
 
 export interface VcpRoutingRuntime {
   localDdcSilentUntil: number;
   localDdcQuietUntil: number;
+  peerUnreachableUntil?: number;
   lastAwakeMonitorSignature: string;
   cachedFastDdc: { key: string; value: Record<string, unknown>; at: number } | null;
   cachedDisplays: { key: string; value: unknown[]; at: number } | null;
@@ -32,8 +28,32 @@ export function createVcpRoutingHelpers(opts: {
     runtime.cachedDisplays = null;
   };
 
+  let lastPeerConfigKey = "";
+  let lastPeerUnreachableError = "peer_unreachable";
+
+  const peerConfigKey = (cfg: MonitorConfig): string =>
+    `${cfg.peerRelay.enabled ? "1" : "0"}|${cfg.peerRelay.windowsUrl.trim()}|${cfg.peerRelay.token ?? ""}`;
+
   const isPeerRelayConfigured = (cfg: MonitorConfig): boolean =>
     cfg.peerRelay.enabled && Boolean(normalizeAllowedPeerUrl(cfg.peerRelay.windowsUrl));
+
+  const markPeerAlive = () => {
+    runtime.peerUnreachableUntil = 0;
+  };
+
+  const markPeerUnreachable = (cfg: MonitorConfig, err?: string, ttlMs = PEER_UNREACHABLE_BACKOFF_MS) => {
+    lastPeerConfigKey = peerConfigKey(cfg);
+    runtime.peerUnreachableUntil = Date.now() + Math.max(0, Math.round(ttlMs));
+    lastPeerUnreachableError = err?.trim() || "peer_unreachable";
+  };
+
+  const isPeerRelayFastAvailable = (cfg: MonitorConfig): boolean => {
+    if (!isPeerRelayConfigured(cfg)) return false;
+    const key = peerConfigKey(cfg);
+    if (lastPeerConfigKey && key !== lastPeerConfigKey) runtime.peerUnreachableUntil = 0;
+    lastPeerConfigKey = key;
+    return Date.now() >= (runtime.peerUnreachableUntil ?? 0);
+  };
 
   const isLocalDdcQuiet = (): boolean => Date.now() < runtime.localDdcQuietUntil;
 
@@ -47,7 +67,7 @@ export function createVcpRoutingHelpers(opts: {
   };
 
   const isLocalDdcSilentFast = (cfg: MonitorConfig): boolean =>
-    Date.now() < runtime.localDdcSilentUntil && isPeerRelayConfigured(cfg);
+    Date.now() < runtime.localDdcSilentUntil && isPeerRelayFastAvailable(cfg);
 
   const markLocalDdcSilent = () => {
     runtime.localDdcSilentUntil = Date.now() + LOCAL_DDC_SILENT_TTL_MS;
@@ -70,17 +90,34 @@ export function createVcpRoutingHelpers(opts: {
     runtime.lastAwakeMonitorSignature = sig;
   };
 
+  const writePeerVcpTracked = async (config: MonitorConfig, codeHex: string, value: number) => {
+    const res = await callPeerRelayAction(config.peerRelay, "/vcp", {
+      method: "POST",
+      body: { code: codeHex, value },
+      timeoutMs: 2500,
+      fetchImpl,
+    });
+    if (res.status === 0) markPeerUnreachable(config, res.error);
+    else if (res.ok) markPeerAlive();
+    return res;
+  };
+
   const readPeerVcp = async (
     config: MonitorConfig,
     codeHex: string,
     timeoutMs = 900
   ): Promise<{ ok: true; code: number; current: number; max: number } | null> => {
-    if (!config.peerRelay.enabled || !normalizeAllowedPeerUrl(config.peerRelay.windowsUrl)) return null;
+    if (!isPeerRelayFastAvailable(config)) return null;
     const res = await callPeerRelayAction(config.peerRelay, `/vcp?code=${encodeURIComponent(codeHex)}`, {
       method: "GET",
       timeoutMs,
       fetchImpl,
     });
+    if (res.status === 0) {
+      markPeerUnreachable(config, res.error);
+      return null;
+    }
+    if (res.ok) markPeerAlive();
     if (!res.ok || typeof res.data?.current !== "number") return null;
     const codeNum = parseIntStrict(codeHex, 0, 255) ?? 0;
     return {
@@ -96,7 +133,7 @@ export function createVcpRoutingHelpers(opts: {
     codes: string[],
     timeoutMs = 1800
   ): Promise<Record<string, VcpValueEntry> | null> => {
-    if (!config.peerRelay.enabled || !normalizeAllowedPeerUrl(config.peerRelay.windowsUrl)) return null;
+    if (!isPeerRelayFastAvailable(config)) return null;
     const normalized: string[] = [];
     for (const raw of codes) {
       const n = parseIntStrict(raw, 0, 255);
@@ -111,6 +148,11 @@ export function createVcpRoutingHelpers(opts: {
       `/vcp/batch?codes=${encodeURIComponent(normalized.join(","))}`,
       { method: "GET", timeoutMs, fetchImpl }
     );
+    if (batchRes.status === 0) {
+      markPeerUnreachable(config, batchRes.error);
+      return null;
+    }
+    if (batchRes.ok) markPeerAlive();
     if (batchRes.ok && batchRes.data?.values && typeof batchRes.data.values === "object") {
       const out: Record<string, VcpValueEntry> = {};
       for (const [rawKey, rawItem] of Object.entries(batchRes.data.values as Record<string, unknown>)) {
@@ -172,9 +214,9 @@ export function createVcpRoutingHelpers(opts: {
       return { ok: false, via: "local", raw: local, error: typeof local.error === "string" ? local.error : "ddc_read_failed" };
     }
 
-    const peerConfigured = isPeerRelayConfigured(config);
+    const peerAvailable = isPeerRelayFastAvailable(config);
     const peerFirst =
-      !readOpts?.forceLocalFirst && peerConfigured && (readOpts?.preferPeer || localQuiet || isLocalDdcSilentFast(config));
+      !readOpts?.forceLocalFirst && peerAvailable && (readOpts?.preferPeer || localQuiet || isLocalDdcSilentFast(config));
     if (peerFirst) {
       const pr = await readPeerVcp(config, codeHex, readOpts?.timeoutMs ?? 1100);
       if (pr) return { ok: true, via: "windows-relay", current: pr.current, max: pr.max };
@@ -192,7 +234,7 @@ export function createVcpRoutingHelpers(opts: {
       if (codeHex.toUpperCase() !== "0X60") markLocalDdcAlive();
       return { ok: true, via: "local", current: local.current, max: typeof local.max === "number" ? local.max : undefined, raw: local };
     }
-    if (!peerFirst && peerConfigured) {
+    if (!peerFirst && isPeerRelayFastAvailable(config)) {
       const pr = await readPeerVcp(config, codeHex, readOpts?.timeoutMs ?? 1100);
       if (pr) {
         const localErrStr = typeof local.error === "string" ? local.error : "";
@@ -252,7 +294,7 @@ export function createVcpRoutingHelpers(opts: {
       if (!peerConfigured) {
         return { ok: false, via: "windows-relay", durationMs: 0, error: "peer_not_configured" };
       }
-      const pr = await sendPeerVcp(config.peerRelay, codeHex, value, fetchImpl);
+      const pr = await writePeerVcpTracked(config, codeHex, value);
       return {
         ok: pr.ok,
         via: "windows-relay",
@@ -261,14 +303,18 @@ export function createVcpRoutingHelpers(opts: {
       };
     }
 
-    const peerFirst =
-      (writeOpts?.preferPeer || (writeOpts?.respectQuietWindow && localQuiet) || isLocalDdcSilentFast(config)) &&
-      peerConfigured;
-    let peerErrOnFirst: string | undefined;
-    let peerDurOnFirst: number | undefined;
+    const peerAvailable = isPeerRelayFastAvailable(config);
+    const wantsPeerFirst = Boolean(
+      writeOpts?.preferPeer || (writeOpts?.respectQuietWindow && localQuiet) || isLocalDdcSilentFast(config)
+    );
+    const peerFirst = wantsPeerFirst && peerAvailable;
+    let peerErrOnFirst: string | undefined =
+      wantsPeerFirst && peerConfigured && !peerAvailable ? lastPeerUnreachableError : undefined;
+    let peerDurOnFirst: number | undefined =
+      wantsPeerFirst && peerConfigured && !peerAvailable ? 0 : undefined;
 
     if (peerFirst) {
-      const pr = await sendPeerVcp(config.peerRelay, codeHex, value, fetchImpl);
+      const pr = await writePeerVcpTracked(config, codeHex, value);
       if (pr.ok) return { ok: true, via: "windows-relay", durationMs: Date.now() - t0 };
       peerErrOnFirst = pr.error ?? "unreachable";
       peerDurOnFirst = pr.durationMs;
@@ -296,8 +342,8 @@ export function createVcpRoutingHelpers(opts: {
       return { ok: true, via: "local", durationMs: Date.now() - t0, peerError: peerErrOnFirst, peerDurationMs: peerDurOnFirst, raw: local };
     }
 
-    if (!peerFirst && peerConfigured) {
-      const pr = await sendPeerVcp(config.peerRelay, codeHex, value, fetchImpl);
+    if (!peerFirst && isPeerRelayFastAvailable(config)) {
+      const pr = await writePeerVcpTracked(config, codeHex, value);
       if (pr.ok) {
         const localErrStr = typeof local.error === "string" ? local.error : "";
         const localEndpointDead = /No responsive external DDC endpoint/i.test(localErrStr);
@@ -323,6 +369,9 @@ export function createVcpRoutingHelpers(opts: {
   return {
     invalidateDdcCache,
     isPeerRelayConfigured,
+    isPeerRelayFastAvailable,
+    markPeerAlive,
+    markPeerUnreachable,
     isLocalDdcQuiet,
     armLocalDdcQuietWindow,
     clearLocalDdcQuietWindow,

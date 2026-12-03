@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
 import type { KvmProvider, SplitModeConfig, UsbHubBinding } from "../config";
+import { HW_WORKER_BIN } from "./hw-client";
 import {
   execPlatformQuiet,
   firstExistingPath,
@@ -219,10 +219,11 @@ function createWindowsKvmMethods(
 export function createWindowsPlatformAdapter(opts?: PlatformAdapterOptions): PlatformAdapter {
   const exec = opts?.exec ?? execPlatformQuiet;
   const exists = opts?.exists ?? existsSync;
+  const envBin = process.env.PANEDECK_HW_BIN?.trim();
   const hwBin =
     opts?.hwBin !== undefined
       ? opts.hwBin
-      : firstExistingPath([join(import.meta.dir, "../../native/panedeck-hw-bin.exe")], exists);
+      : firstExistingPath([...(envBin ? [envBin] : []), HW_WORKER_BIN], exists);
 
   const inspectUsbDevices = async (): Promise<UsbDeviceInfo[]> => {
     const ps =

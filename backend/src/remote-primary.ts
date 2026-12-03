@@ -249,9 +249,15 @@ export function createRemotePrimaryDeps(opts: {
         return res.data ?? { ok: false, error: res.error ?? "primary_relay_unreachable" };
       }
       if (cmd === "set" && args[1] && args[2] !== undefined) {
+        const respectQuiet = args.includes("--respect-quiet");
         const res = await callPrimaryAgent(relay, "/vcp", {
           method: "POST",
-          body: { code: args[1], value: args[2], ...(svc ? { serviceIndex: Number(svc) } : {}) },
+          body: {
+            code: args[1],
+            value: args[2],
+            ...(svc ? { serviceIndex: Number(svc) } : {}),
+            ...(!respectQuiet ? { bypassQuiet: true } : {}),
+          },
           timeoutMs: 2600,
           fetchImpl,
         });

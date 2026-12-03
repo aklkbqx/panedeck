@@ -221,15 +221,19 @@ export async function probeAgentRemoteHealth(
   if (authRes.ok && authRes.data) {
     const d = authRes.data;
     const disp = d.activeDisplay as Record<string, unknown> | undefined;
+    const capabilities = Array.isArray(d.capabilities)
+      ? d.capabilities.filter((c): c is string => typeof c === "string")
+      : undefined;
+    const powerCapabilities = Array.isArray(d.powerCapabilities)
+      ? d.powerCapabilities.filter((c): c is HostPowerCapability => typeof c === "string")
+      : capabilities && !capabilities.includes("power")
+        ? ([] as HostPowerCapability[])
+        : undefined;
     return {
       ok: true,
       latencyMs: authRes.durationMs,
-      capabilities: Array.isArray(d.capabilities)
-        ? d.capabilities.filter((c): c is string => typeof c === "string")
-        : undefined,
-      powerCapabilities: Array.isArray(d.powerCapabilities)
-        ? d.powerCapabilities.filter((c): c is HostPowerCapability => typeof c === "string")
-        : undefined,
+      capabilities,
+      powerCapabilities,
       remoteReady: typeof d.remoteReady === "boolean" ? d.remoteReady : undefined,
       lockScreenActive:
         typeof d.lockScreenActive === "boolean" || d.lockScreenActive === null ? d.lockScreenActive : undefined,
@@ -251,12 +255,16 @@ export async function probeAgentRemoteHealth(
       timeoutMs,
     });
     if (basic.ok) {
+      const capabilities = Array.isArray(basic.data?.capabilities)
+        ? basic.data.capabilities.filter((c): c is string => typeof c === "string")
+        : undefined;
       return {
         ok: true,
         latencyMs: basic.durationMs,
-        capabilities: Array.isArray(basic.data?.capabilities)
-          ? basic.data.capabilities.filter((c): c is string => typeof c === "string")
-          : undefined,
+        capabilities,
+        ...(capabilities && !capabilities.includes("power")
+          ? { powerCapabilities: [] as HostPowerCapability[] }
+          : {}),
       };
     }
   }
