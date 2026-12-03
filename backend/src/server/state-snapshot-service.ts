@@ -9,7 +9,7 @@ import {
   type UsbHubStatus,
   type VcpValueEntry,
 } from "../ddc";
-import { matchMonitorProfile } from "../profiles";
+import { matchMonitorProfile, resolveEffectiveDisplayName } from "../profiles";
 import { hostLabel, isPbpVcpActive, type ActiveMode, type AppContext } from "./context";
 import {
   BRIDGE_CACHE_TTL_MS,
@@ -452,8 +452,11 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
 
   const displays = annotateRelayDisplaySupport(dispsR.value, selectedDisp, requestedSvc, status);
   const matchedProfile = matchMonitorProfile({
-    displayName: display.name || config.monitorName, edidPnp: display.edidPnp,
-    edidProductCode: display.edidProductCode, capabilitiesRaw: ctx.runtime.cachedCaps?.capabilities,
+    displayName: resolveEffectiveDisplayName(display.name, config.monitorName),
+    edidPnp: display.edidPnp,
+    edidProductCode: display.edidProductCode,
+    configuredProfileId: config.profileId,
+    capabilitiesRaw: ctx.runtime.cachedCaps?.capabilities,
     ddcResponsive: status.responsive !== false && status.ok,
   });
   if (!display.pbpDetected && computePbpDetected(display, matchedProfile.profile)) {

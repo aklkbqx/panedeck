@@ -1,7 +1,7 @@
 import { Elysia, t } from "elysia";
 import { redactConfig } from "../../config";
 import { buildDisplayConfigResetPatch, buildSafePictureResetSteps, SAFE_PICTURE_DEFAULTS } from "../../config-reset";
-import { loadCommunityProfiles, matchMonitorProfile } from "../../profiles";
+import { loadCommunityProfiles, matchMonitorProfile, resolveEffectiveDisplayName } from "../../profiles";
 import type { AppContext } from "../context";
 import { monitorKeyFor, withPhase1Lock } from "../mode/concurrency";
 import { invalidateStateProbeCaches, readConnectedDisplays } from "../state-probe-cache";
@@ -123,9 +123,10 @@ async function executeConfigReset(
   if (!targetProfile) {
     const display = await checkDisplay();
     const matched = matchMonitorProfile({
-      displayName: display.name,
+      displayName: resolveEffectiveDisplayName(display.name, cur.monitorName),
       edidPnp: display.edidPnp,
       edidProductCode: display.edidProductCode,
+      configuredProfileId: cur.profileId,
       capabilitiesRaw: runtime.cachedCaps?.capabilities,
       ddcResponsive: true,
       profiles,

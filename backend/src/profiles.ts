@@ -293,10 +293,26 @@ export function parseMccsCapabilities(raw: string): ParsedCapabilities {
  *   Tier 3: Universal VESA MCCS v2.2a baseline (DDC responsive)
  *   Tier 4: Universal Software Fallback (DDC unavailable)
  */
+const PLACEHOLDER_DISPLAY_NAME_RE =
+  /^(display standby|primary host offline|external display(\s+\d+)?|generic pnp monitor|unknown|spdisplays_.*)$/i;
+
+/** Returns true when a reported display name is an offline/standby placeholder rather than a hardware model. */
+export function isPlaceholderDisplayName(name?: string): boolean {
+  const t = (name ?? "").trim();
+  return !t || PLACEHOLDER_DISPLAY_NAME_RE.test(t);
+}
+
+/** Prefers real detected hardware names while falling back to the configured monitor name during standby/offline states. */
+export function resolveEffectiveDisplayName(detected?: string, configured?: string): string {
+  if (detected && !isPlaceholderDisplayName(detected)) return detected.trim();
+  return (configured ?? detected ?? "").trim();
+}
+
 export function matchMonitorProfile(params: {
   displayName?: string;
   edidPnp?: string;
   edidProductCode?: string;
+  configuredProfileId?: string;
   capabilitiesRaw?: string;
   ddcResponsive?: boolean;
   profiles?: MonitorProfile[];
@@ -306,7 +322,9 @@ export function matchMonitorProfile(params: {
     profiles.find((p) => p.id === "generic-mccs") ??
     parseProfileYaml("id: generic-mccs\ndisplayName: Universal VESA MCCS Baseline\nverified: true\n");
 
-  const nameLower = (params.displayName ?? "").toLowerCase();
+  const nameLower = isPlaceholderDisplayName(params.displayName)
+    ? ""
+    : (params.displayName ?? "").toLowerCase();
   const pnpUpper = (params.edidPnp ?? "").toUpperCase();
   const prodUpper = (params.edidProductCode ?? "").trim().toUpperCase();
 
@@ -340,6 +358,19 @@ export function matchMonitorProfile(params: {
         confidence: profile.verified ? 95 : 84,
         matchReason: `Display name matched community profile ${profile.id}`,
         profile,
+      };
+    }
+  }
+
+  const configuredId = (params.configuredProfileId ?? "").trim();
+  if (configuredId && configuredId !== "generic-mccs" && !pnpUpper && !prodUpper) {
+    const configuredProfile = profiles.find((p) => p.id === configuredId);
+    if (configuredProfile) {
+      return {
+        tier: 1,
+        confidence: configuredProfile.verified ? 92 : 82,
+        matchReason: `Configured profile ${configuredProfile.id} preserved while display is standby/unidentified`,
+        profile: configuredProfile,
       };
     }
   }

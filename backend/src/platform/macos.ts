@@ -302,14 +302,37 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
     return audioClient.call(args);
   };
 
+  let inflightIoreg: Promise<string> | null = null;
+  let cachedIoreg: { stdout: string; at: number } | null = null;
+  const IOREG_CACHE_TTL_MS = 500;
+
+  const readMacIoregUsb = async (): Promise<string> => {
+    if (!hasCustomExec && cachedIoreg && Date.now() - cachedIoreg.at < IOREG_CACHE_TTL_MS) {
+      return cachedIoreg.stdout;
+    }
+    if (inflightIoreg) return inflightIoreg;
+    const task = exec(["ioreg", "-p", "IOUSB", "-l", "-w", "0"], 3000).then((res) => {
+      if (!hasCustomExec && res.stdout) {
+        cachedIoreg = { stdout: res.stdout, at: Date.now() };
+      }
+      return res.stdout;
+    });
+    inflightIoreg = task;
+    try {
+      return await task;
+    } finally {
+      if (inflightIoreg === task) inflightIoreg = null;
+    }
+  };
+
   const inspectUsbDevices = async (): Promise<UsbDeviceInfo[]> => {
-    const res = await exec(["ioreg", "-p", "IOUSB", "-l", "-w", "0"], 3000);
-    return res.stdout ? parseMacIoregUsb(res.stdout) : [];
+    const stdout = await readMacIoregUsb();
+    return stdout ? parseMacIoregUsb(stdout) : [];
   };
 
   const inspectUsbHub = async (binding?: UsbHubBinding): Promise<UsbHubInspection> => {
-    const res = await exec(["ioreg", "-p", "IOUSB", "-l", "-w", "0"], 3000);
-    return parseMacUsbHubOutput(res.stdout, binding);
+    const stdout = await readMacIoregUsb();
+    return parseMacUsbHubOutput(stdout, binding);
   };
 
   const inspectAudioDevices = async (): Promise<AudioDeviceInventory | null> => {

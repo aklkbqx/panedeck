@@ -16,7 +16,7 @@ import {
   type PeerHealth,
   type UsbHubStatus,
 } from "../ddc";
-import { matchMonitorProfile } from "../profiles";
+import { matchMonitorProfile, resolveEffectiveDisplayName } from "../profiles";
 import { createHostPowerManager, type HostPowerManager } from "../hosts/power-manager";
 import { createKvmController, type KvmController } from "../kvm";
 import {
@@ -189,10 +189,12 @@ export function createAppContext(deps: AppDeps = {}) {
   const checkDisplay = async (): Promise<DisplaySummary> => {
     const d = await rawCheckDisplay();
     if (d.pbpDetected || d.asleep || !d.pixelWidth || !d.pixelHeight) return d;
+    const cfg = store.read();
     const matched = matchMonitorProfile({
-      displayName: d.name || store.read().monitorName,
+      displayName: resolveEffectiveDisplayName(d.name, cfg.monitorName),
       edidPnp: d.edidPnp,
       edidProductCode: d.edidProductCode,
+      configuredProfileId: cfg.profileId,
       ddcResponsive: true,
     });
     return computePbpDetected(d, matched.profile) ? { ...d, pbpDetected: true } : d;

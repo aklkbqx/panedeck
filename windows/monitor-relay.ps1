@@ -376,6 +376,12 @@ function Find-PreferredPlaybackRender {
   return $null
 }
 
+function Normalize-SonoBusCmdPassword {
+  param([string]$Raw)
+  if (-not $Raw) { return $Raw }
+  return [Regex]::Replace($Raw, '(-p\s+")''([^''"\r\n]+)''(")', '$1$2$3')
+}
+
 function Ensure-WindowsReceiverPreset {
   param([string]$OutputFriendlyName = "")
   $sbDir = Join-Path $env:APPDATA "SonoBus"
@@ -441,7 +447,11 @@ function Ensure-WindowsReceiverPreset {
   $receiverVbs = Join-Path $PSScriptRoot "run-sonobus-receiver.vbs"
   if (Test-Path $senderCmd) {
     $raw = Get-Content -Raw -Path $senderCmd
-    $recvRaw = $raw.Replace("display-audio-sender.sonobus", "display-audio-receiver.sonobus").Replace("sonobus-sender.log", "sonobus-receiver.log")
+    $cleanRaw = Normalize-SonoBusCmdPassword -Raw $raw
+    if ($cleanRaw -ne $raw) {
+      [System.IO.File]::WriteAllText($senderCmd, $cleanRaw, (New-Object System.Text.UTF8Encoding($false)))
+    }
+    $recvRaw = $cleanRaw.Replace("display-audio-sender.sonobus", "display-audio-receiver.sonobus").Replace("sonobus-sender.log", "sonobus-receiver.log")
     [System.IO.File]::WriteAllText($receiverCmd, $recvRaw, (New-Object System.Text.UTF8Encoding($false)))
     $vbs = "Set sh = CreateObject(""WScript.Shell"")`r`nsh.Run """"""$receiverCmd"""""", 0, False`r`n"
     [System.IO.File]::WriteAllText($receiverVbs, $vbs, (New-Object System.Text.UTF8Encoding($false)))
@@ -531,22 +541,39 @@ function Normalize-ValidBroadcastIpv4([string]$raw) {
 }
 
 function Test-LocalTcpPort([int]$TargetPort, [int]$TimeoutMs = 180) {
-  $client = New-Object System.Net.Sockets.TcpClient
   try {
-    $iar = $client.BeginConnect("127.0.0.1", $TargetPort, $null, $null)
-    if ($iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
-      $client.EndConnect($iar)
-      return $true
+    $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    foreach ($ep in $listeners) {
+      if ($ep.Port -eq $TargetPort) {
+        return $true
+      }
     }
     return $false
   } catch {
-    return $false
-  } finally {
-    $client.Dispose()
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+      $iar = $client.BeginConnect("127.0.0.1", $TargetPort, $null, $null)
+      if ($iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
+        $client.EndConnect($iar)
+        return $true
+      }
+      return $false
+    } catch {
+      return $false
+    } finally {
+      $client.Dispose()
+    }
   }
 }
 
-function Get-LocalMacInventory {
+$script:cachedMacInventory = $null
+$script:cachedMacInventoryAt = [DateTime]::MinValue
+
+function Get-LocalMacInventory([switch]$Force) {
+  $now = [DateTime]::UtcNow
+  if (-not $Force -and $null -ne $script:cachedMacInventory -and (($now - $script:cachedMacInventoryAt).TotalSeconds -lt 60)) {
+    return $script:cachedMacInventory
+  }
   $list = @()
   try {
     foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
@@ -579,6 +606,10 @@ function Get-LocalMacInventory {
       }
     }
   } catch { }
+  if ($list.Count -gt 0) {
+    $script:cachedMacInventory = $list
+    $script:cachedMacInventoryAt = $now
+  }
   return $list
 }
 
@@ -997,6 +1028,16 @@ while ($listener.IsListening) {
       }
       if ($cableOut) {
         [PaneDeckWinNative]::SetUnityUnmuted($cableOut)
+      }
+      # Heal accidental stray inner single quotes in run-sonobus-sender.cmd (-p "'secret'" -> -p "secret")
+      $senderCmdPath = Join-Path $PSScriptRoot "run-sonobus-sender.cmd"
+      if (Test-Path $senderCmdPath) {
+        $rawSender = Get-Content -Raw -Path $senderCmdPath
+        $cleanSender = Normalize-SonoBusCmdPassword -Raw $rawSender
+        if ($cleanSender -ne $rawSender) {
+          [System.IO.File]::WriteAllText($senderCmdPath, $cleanSender, (New-Object System.Text.UTF8Encoding($false)))
+          $forceRestart = $true
+        }
       }
       [System.IO.File]::WriteAllText($audioRoleFile, "win-to-mac`n", (New-Object System.Text.UTF8Encoding($false)))
       $existing = Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue

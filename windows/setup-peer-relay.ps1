@@ -129,7 +129,11 @@ if (Test-Path $senderCmdPath) {
   $recvCmdPath = Join-Path $InstallDir "run-sonobus-receiver.cmd"
   $recvVbsPath = Join-Path $InstallDir "run-sonobus-receiver.vbs"
   $rawSender = Get-Content -Raw -Path $senderCmdPath
-  $rawRecv = $rawSender.Replace("display-audio-sender.sonobus", "display-audio-receiver.sonobus").Replace("sonobus-sender.log", "sonobus-receiver.log")
+  $cleanSender = [Regex]::Replace($rawSender, '(-p\s+")''([^''"\r\n]+)''(")', '$1$2$3')
+  if ($cleanSender -ne $rawSender) {
+    [System.IO.File]::WriteAllText($senderCmdPath, $cleanSender, (New-Object System.Text.UTF8Encoding($false)))
+  }
+  $rawRecv = $cleanSender.Replace("display-audio-sender.sonobus", "display-audio-receiver.sonobus").Replace("sonobus-sender.log", "sonobus-receiver.log")
   [System.IO.File]::WriteAllText($recvCmdPath, $rawRecv, (New-Object System.Text.UTF8Encoding($false)))
   $recvVbs = "Set sh = CreateObject(""WScript.Shell"")`r`nsh.Run """"""$recvCmdPath"""""", 0, False`r`n"
   [System.IO.File]::WriteAllText($recvVbsPath, $recvVbs, (New-Object System.Text.UTF8Encoding($false)))

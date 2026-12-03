@@ -7,6 +7,7 @@ import { BridgeQuickStrip } from "./deck/BridgeQuickStrip";
 import { ModeSwitcherBar } from "./deck/ModeSwitcherBar";
 import { LiveDisplayStage } from "./LiveDisplayStage";
 import { ModeDeckDiagnostics } from "./ModeDeckDiagnostics";
+import { resolveDisplayLabel } from "./stage/stage-helpers";
 
 export interface ModeDeckProps {
   compactStage?: boolean;
@@ -69,7 +70,8 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
       tone: "warning",
       title: t("confirm.retrainDisplayTitle"),
       description: t("confirm.retrainDisplayDesc"),
-      targetLabel: state?.display?.name || state?.config.monitorName || undefined,
+      targetLabel:
+        resolveDisplayLabel(state?.display?.name, state?.config.monitorName) || undefined,
       confirmLabel: t("confirm.retrainDisplayBtn"),
     });
     if (ok) void actions.handleRetrainDisplay();

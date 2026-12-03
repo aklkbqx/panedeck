@@ -714,4 +714,179 @@ describe("KVM Split PBP, Peer Relay Recovery & Hub Parity Regressions", () => {
       rmSync(cfg, { force: true });
     }
   });
+
+  it("preserves configured monitor profile (philips-499p9h) in /api/state and /api/profiles when Primary display is in Display Standby", async () => {
+    const cfg = tempCfg();
+    const app = createApp({
+      authDisabled: true,
+      configPath: cfg,
+      kvm: makeMockKvm(false).controller,
+      audio: makeMockAudio(false).controller,
+      logger: new SystemLogger({ filePath: "" }),
+      ddc: {
+        async run() {
+          return { ok: false, error: "No responsive external DDC endpoint available" };
+        },
+      },
+      displayInspector: async () =>
+        makeDisplay({
+          name: "Display Standby",
+          resolution: "Standby",
+          asleep: true,
+          pixelWidth: null,
+          pixelHeight: null,
+          physicalCount: 0,
+          edidPnp: undefined,
+          edidProductCode: undefined,
+          pbpDetected: false,
+          aspectRatio: "16:9",
+        }),
+      usbInspector: async () => ({
+        hubAttachedToMac: false,
+        webcamDetected: false,
+        monitorLanDetected: false,
+        peripherals: [],
+      }),
+    });
+
+    try {
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            monitorName: "Philips Brilliance 499P9H",
+            profileId: "philips-499p9h",
+          }),
+        })
+      );
+
+      const stRes = await app.handle(new Request("http://localhost/api/state"));
+      expect(stRes.status).toBe(200);
+      const st = (await stRes.json()) as {
+        matchedProfile: { profile: { id: string; aspectRatio: string; pbpVcp: string } };
+      };
+      expect(st.matchedProfile.profile.id).toBe("philips-499p9h");
+      expect(st.matchedProfile.profile.aspectRatio).toBe("32:9");
+      expect(st.matchedProfile.profile.pbpVcp).toBe("0xA5");
+
+      const profRes = await app.handle(new Request("http://localhost/api/profiles"));
+      expect(profRes.status).toBe(200);
+      const prof = (await profRes.json()) as {
+        matched: { profile: { id: string; aspectRatio: string } };
+      };
+      expect(prof.matched.profile.id).toBe("philips-499p9h");
+      expect(prof.matched.profile.aspectRatio).toBe("32:9");
+    } finally {
+      rmSync(cfg, { force: true });
+    }
+  });
+
+  it("ignores Display Standby and spdisplays_* placeholders in web stage-helpers so monitor bezel keeps Philips model stamp", async () => {
+    const { deriveStageTelemetry, isPlaceholderDisplayName, resolveDisplayLabel } = await import(
+      "../../web/src/components/stage/stage-helpers"
+    );
+    expect(isPlaceholderDisplayName("spdisplays_display")).toBe(true);
+    expect(isPlaceholderDisplayName("Display Standby")).toBe(true);
+    expect(isPlaceholderDisplayName("Generic PnP Monitor")).toBe(true);
+    expect(isPlaceholderDisplayName("PHL 499P9")).toBe(false);
+    expect(resolveDisplayLabel("Display Standby", "Philips Brilliance 499P9H")).toBe(
+      "Philips Brilliance 499P9H"
+    );
+    const telemetry = deriveStageTelemetry({
+      ok: true,
+      timestamp: new Date().toISOString(),
+      host: "hub",
+      activeMode: "windows",
+      matchedProfile: {
+        tier: 1,
+        confidence: 95,
+        matchReason: "Configured profile philips-499p9h",
+        profile: {
+          id: "philips-499p9h",
+          displayName: "Philips Brilliance 499P9H (49\" 32:9)",
+          vendor: "Philips",
+          aspectRatio: "32:9",
+          nativeWidth: 5120,
+          nativeHeight: 1440,
+          pbpHalfWidth: 2560,
+        },
+      },
+      display: {
+        name: "Display Standby",
+        resolution: "Standby",
+        refreshHz: null,
+        asleep: true,
+        pixelWidth: null,
+        pixelHeight: null,
+        physicalCount: 0,
+        mirrored: false,
+        ghostExtendedRisk: false,
+        pbpDetected: false,
+        aspectRatio: "16:9",
+      },
+      usbHub: { hubAttachedToMac: false, webcamDetected: false, monitorLanDetected: false, peripherals: [] },
+      kvm: null,
+      audio: null,
+      ddc: { ok: true, via: "windows-relay", values: { "0x60": { code: 0x60, current: 17, max: 19, type: 0 } } },
+      config: {
+        monitorName: "Philips Brilliance 499P9H",
+        profileId: "philips-499p9h",
+        modes: {
+          mac: { id: "mac", label: "Mac mini", subtitle: "", inputVcp: 16 },
+          windows: { id: "windows", label: "Windows PC", subtitle: "", inputVcp: 17 },
+        },
+        split: { layout: "mac-left" },
+        inputs: [
+          { id: "usbc", vcpValue: 16, hex: "0x10", portLabel: "USB-C", deviceName: "Mac mini" },
+          { id: "hdmi1", vcpValue: 17, hex: "0x11", portLabel: "HDMI 1", deviceName: "Windows PC" },
+        ],
+      },
+    } as never);
+    expect(telemetry.modelStamp).toBe("Philips 499P9H");
+    expect(telemetry.aspectRatio).toBe("32:9");
+  });
+
+  it("uses instant GetActiveTcpListeners with MAC inventory caching in monitor-relay.ps1 and strips stray SonoBus password quotes", () => {
+    const relayScript = readFileSync(join(import.meta.dir, "../../windows/monitor-relay.ps1"), "utf8");
+    const setupScript = readFileSync(join(import.meta.dir, "../../windows/setup-peer-relay.ps1"), "utf8");
+
+    // Fast in-memory socket table check instead of 3 serial blocking TcpClient timeouts
+    expect(relayScript).toContain("GetActiveTcpListeners()");
+    // MAC inventory cache avoids re-enumerating NICs on every /remote/health poll
+    expect(relayScript).toMatch(/cachedMacInventory/);
+    // Both scripts strip accidental inner single quotes around SonoBus -p "'secret'" password
+    expect(relayScript).toContain("Normalize-SonoBusCmdPassword");
+    expect(setupScript).toContain("(-p\\s+\")''([^''\"\\r\\n]+)''(\")");
+  });
+
+  it("coalesces concurrent macOS ioreg USB hub inspections into a single subprocess", async () => {
+    let ioregCalls = 0;
+    let releaseIoreg!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseIoreg = resolve;
+    });
+    const mac = createMacosPlatformAdapter({
+      exec: async (cmd) => {
+        if (cmd[0] === "ioreg") {
+          ioregCalls++;
+          await gate;
+          return {
+            code: 0,
+            stdout: '+-o Keychron C75@1\n  "idVendor" = 0x362d\n  "idProduct" = 0x1716\n  "USB Product Name" = "Keychron C75"',
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+
+    const pA = mac.inspectUsbHub();
+    const pB = mac.inspectUsbDevices();
+    releaseIoreg();
+    const [a, b] = await Promise.all([pA, pB]);
+    expect(a.devices?.length ?? 0).toBeGreaterThanOrEqual(1);
+    expect(b.length).toBeGreaterThanOrEqual(1);
+    expect(ioregCalls).toBe(1);
+  });
 });

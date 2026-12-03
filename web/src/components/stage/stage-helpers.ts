@@ -205,6 +205,23 @@ function deriveBridgeTelemetry(state: MonitorStatePayload | null) {
   };
 }
 
+const PLACEHOLDER_DISPLAY_RE =
+  /^(spdisplays_.*|display standby|primary host offline|external display(\s+\d+)?|generic pnp monitor|unknown)$/i;
+
+/** Returns true when a display name is an offline/standby/generic placeholder rather than a hardware model. */
+export function isPlaceholderDisplayName(rawName?: string): boolean {
+  const trimmed = rawName?.trim() ?? "";
+  return !trimmed || PLACEHOLDER_DISPLAY_RE.test(trimmed);
+}
+
+/** Prefers real detected display names, falling back to configured monitor name during standby/offline states. */
+export function resolveDisplayLabel(detected?: string, configured?: string, fallback = ""): string {
+  const cleanDetected = detected?.trim() ?? "";
+  if (cleanDetected && !isPlaceholderDisplayName(cleanDetected)) return cleanDetected;
+  const cleanConfigured = configured?.trim() ?? "";
+  return cleanConfigured || fallback;
+}
+
 function derivePanelTelemetry(state: MonitorStatePayload | null, isWin: boolean) {
   const hz = state?.display?.refreshHz ? `${Math.round(state.display.refreshHz)} Hz` : null;
   const pbpW =
@@ -212,8 +229,11 @@ function derivePanelTelemetry(state: MonitorStatePayload | null, isWin: boolean)
     (state?.display?.pixelWidth ? Math.round(state.display.pixelWidth / 2) : 2560);
   const pbpH = state?.display?.pixelHeight ?? 1440;
   const colorTempCode = state?.ddc?.values?.["0x14"]?.current;
-  const rawName = state?.display?.name?.trim() || "";
-  const cleanName = rawName && !/^spdisplays_/i.test(rawName) ? rawName : "";
+  const resolvedName = resolveDisplayLabel(
+    state?.display?.name,
+    state?.config.monitorName,
+    "Universal Display"
+  );
 
   return {
     hz,
@@ -226,7 +246,7 @@ function derivePanelTelemetry(state: MonitorStatePayload | null, isWin: boolean)
     ghostRisk: Boolean(state?.display?.ghostExtendedRisk && !isWin),
     colorTempCode,
     colorTempLabel: COLOR_TEMP_MODES.find((c) => c.value === colorTempCode)?.label ?? null,
-    modelStamp: (cleanName || state?.config.monitorName || "Universal Display")
+    modelStamp: resolvedName
       .replace(/^Philips Brilliance\s+/i, "Philips ")
       .trim(),
     aspectRatio:

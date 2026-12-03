@@ -16,6 +16,7 @@ import type {
   RealtimeTransport,
 } from "../../lib/api";
 import type { ConsoleView, MobileTab } from "../../state";
+import { resolveDisplayLabel } from "../stage/stage-helpers";
 import type { SelectOption } from "../ui/SelectField";
 
 export interface ShellNavItem {
@@ -106,10 +107,11 @@ export function deriveShellDisplayMeta(params: {
   } = params;
 
   const ddcOnline = Boolean(state?.ddc?.ok && state?.ddc?.responsive !== false);
-  const rawDisplayName = state?.display?.name?.trim() || "";
-  const cleanDisplayName =
-    rawDisplayName && !/^spdisplays_/i.test(rawDisplayName) ? rawDisplayName : "";
-  const shortMonitor = (cleanDisplayName || state?.config.monitorName || "Universal Display")
+  const shortMonitor = resolveDisplayLabel(
+    state?.display?.name,
+    state?.config.monitorName,
+    "Universal Display"
+  )
     .replace(/^Philips Brilliance\s+/i, "Philips ")
     .trim();
   const compactModel = shortMonitor.replace(/^Philips\s+/i, "");

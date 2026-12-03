@@ -16,6 +16,7 @@ import {
   loadCommunityProfiles,
   matchMonitorProfile,
   parseMccsCapabilities,
+  resolveEffectiveDisplayName,
 } from "../../profiles";
 import { MAX_SSE_CLIENTS, buildBaseSecurityHeaders, type AppContext } from "../context";
 import { getProbeCache, readCachedDisplay, readFastDdcStatus } from "../state-probe-cache";
@@ -280,9 +281,10 @@ export function createSystemRoutes(ctx: AppContext) {
       const status = statusRaw as unknown as DdcStatusResponse;
       const profiles = loadCommunityProfiles();
       const matched = matchMonitorProfile({
-        displayName: display.name,
+        displayName: resolveEffectiveDisplayName(display.name, config.monitorName),
         edidPnp: display.edidPnp,
         edidProductCode: display.edidProductCode,
+        configuredProfileId: config.profileId,
         capabilitiesRaw: runtime.cachedCaps?.capabilities,
         ddcResponsive: status.responsive !== false && status.ok,
         profiles,
