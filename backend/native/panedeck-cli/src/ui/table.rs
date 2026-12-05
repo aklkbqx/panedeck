@@ -51,9 +51,9 @@ impl Table {
 
         for row in &self.rows {
             let mut row_parts = Vec::with_capacity(col_count);
-            for i in 0..col_count {
-                let cell = row.get(i).map(|s| s.as_str()).unwrap_or("");
-                row_parts.push(pad_visible(cell, widths[i]));
+            for (i, &w) in widths.iter().enumerate().take(col_count) {
+                let cell = row.get(i).map(String::as_str).unwrap_or("");
+                row_parts.push(pad_visible(cell, w));
             }
             lines.push(format!("  {}", row_parts.join("  ")));
         }

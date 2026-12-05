@@ -173,16 +173,26 @@ pub fn cmd_wake(
     Ok(())
 }
 
-pub fn cmd_power(
-    client: &PaneDeckClient,
-    host_id: &str,
-    action: PowerActionArg,
-    confirm: bool,
-    delay_sec: u8,
-    dry_run: bool,
-    json_out: bool,
-    palette: &StylePalette,
-) -> Result<(), String> {
+pub struct PowerCommandOpts<'a> {
+    pub host_id: &'a str,
+    pub action: PowerActionArg,
+    pub confirm: bool,
+    pub delay_sec: u8,
+    pub dry_run: bool,
+    pub json_out: bool,
+    pub palette: &'a StylePalette,
+}
+
+pub fn cmd_power(client: &PaneDeckClient, opts: PowerCommandOpts<'_>) -> Result<(), String> {
+    let PowerCommandOpts {
+        host_id,
+        action,
+        confirm,
+        delay_sec,
+        dry_run,
+        json_out,
+        palette,
+    } = opts;
     let act = action.as_str();
     let destructive = matches!(action, PowerActionArg::Reboot | PowerActionArg::Shutdown);
     if destructive && !confirm && !dry_run {

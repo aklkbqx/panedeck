@@ -21,11 +21,21 @@ export interface DemoMockBridge {
   jsonResponse: (payload: unknown, status?: number) => Response;
 }
 
+export interface DemoHostsMockOptions {
+  wakeStepDelaysMs?: readonly [number, number, number];
+}
+
+type WakeWaiter = (outcome: { cancelled: boolean }) => void;
+
+const DEFAULT_WAKE_STEP_DELAYS_MS: readonly [number, number, number] = [650, 1300, 1850];
+
 interface DemoHostsStore {
   bridge: DemoMockBridge;
   hostsStatus: Record<string, HostRuntimeStatus>;
   remoteSessions: RemoteSessionView[];
   wakeTimers: Map<string, ReturnType<typeof setTimeout>[]>;
+  wakeWaiters: Map<string, Set<WakeWaiter>>;
+  wakeStepDelaysMs: readonly [number, number, number];
 }
 
 function createDefaultHostStatus(
@@ -67,11 +77,31 @@ function syncHostsStatus(store: DemoHostsStore): Record<string, HostRuntimeStatu
   return { ...store.hostsStatus };
 }
 
+function settleWakeWaiters(store: DemoHostsStore, hostId: string, cancelled: boolean): void {
+  const waiters = store.wakeWaiters.get(hostId);
+  if (!waiters || waiters.size === 0) return;
+  store.wakeWaiters.delete(hostId);
+  for (const resolve of waiters) resolve({ cancelled });
+}
+
+function addWakeWaiter(store: DemoHostsStore, hostId: string): Promise<{ cancelled: boolean }> {
+  return new Promise((resolve) => {
+    let waiters = store.wakeWaiters.get(hostId);
+    if (!waiters) {
+      waiters = new Set();
+      store.wakeWaiters.set(hostId, waiters);
+    }
+    waiters.add(resolve);
+  });
+}
+
 function clearWakeTimers(store: DemoHostsStore, hostId: string): void {
   const timers = store.wakeTimers.get(hostId);
-  if (!timers) return;
-  for (const timer of timers) clearTimeout(timer);
-  store.wakeTimers.delete(hostId);
+  if (timers) {
+    for (const timer of timers) clearTimeout(timer);
+    store.wakeTimers.delete(hostId);
+  }
+  settleWakeWaiters(store, hostId, true);
 }
 
 function scheduleWakeSequence(store: DemoHostsStore, hostId: string): string {
@@ -102,16 +132,17 @@ function scheduleWakeSequence(store: DemoHostsStore, hostId: string): string {
   });
   store.bridge.emitEvent("host_status_changed", { hostId, status: store.hostsStatus[hostId] });
 
+  const [probeDelayMs, agentDelayMs, remoteDelayMs] = store.wakeStepDelaysMs;
   const steps: Array<{
     delayMs: number;
     stage: HostRuntimeStatus["wakeStage"];
     patch: Partial<HostRuntimeStatus>;
     finalOnline?: boolean;
   }> = [
-    { delayMs: 650, stage: "probing_network", patch: { networkReachable: true } },
-    { delayMs: 1300, stage: "agent_ready", patch: { networkReachable: true, agentReachable: true } },
+    { delayMs: probeDelayMs, stage: "probing_network", patch: { networkReachable: true } },
+    { delayMs: agentDelayMs, stage: "agent_ready", patch: { networkReachable: true, agentReachable: true } },
     {
-      delayMs: 1850,
+      delayMs: remoteDelayMs,
       stage: "remote_ready",
       patch: { networkReachable: true, agentReachable: true, remoteReady: true, latencyMs: 2 },
       finalOnline: true,
@@ -144,6 +175,7 @@ function scheduleWakeSequence(store: DemoHostsStore, hostId: string): string {
       if (step.finalOnline) {
         store.bridge.emitEvent("host_status_changed", { hostId, status: store.hostsStatus[hostId] });
         store.wakeTimers.delete(hostId);
+        settleWakeWaiters(store, hostId, false);
       }
     }, step.delayMs)
   );
@@ -203,7 +235,7 @@ function handleHostRequest(
   method: string,
   path: string,
   body: Record<string, unknown>
-): Response | null {
+): Promise<Response> | Response | null {
   if (method === "GET" && path === "/api/hosts/status") {
     return store.bridge.jsonResponse({ ok: true, hostsStatus: syncHostsStatus(store) });
   }
@@ -219,9 +251,32 @@ function handleHostRequest(
   if (wakeMatch) {
     const hostId = decodeURIComponent(wakeMatch[1]!);
     if (method === "POST") {
+      const existing = store.hostsStatus[hostId] ?? createDefaultHostStatus(hostId);
+      if (existing.powerState === "online") {
+        return store.bridge.jsonResponse({
+          ok: true,
+          alreadyOnline: true,
+          via: "direct",
+          status: existing,
+        });
+      }
+      // Schedule first so any prior in-flight wake's waiters settle as cancelled before registering this waiter.
       const wakeId = scheduleWakeSequence(store, hostId);
+      const wait = body.wait !== false;
       store.bridge.appendLog("info", "kvm", "host.wake", true, `Simulated Wake-on-LAN sequence for ${hostId}`);
-      return store.bridge.jsonResponse({ ok: true, wakeId, via: "direct", status: store.hostsStatus[hostId] });
+      if (!wait) {
+        return store.bridge.jsonResponse(
+          { ok: true, wakeId, via: "direct", status: store.hostsStatus[hostId] },
+          202
+        );
+      }
+      return addWakeWaiter(store, hostId).then(({ cancelled }) => {
+        const status = store.hostsStatus[hostId];
+        if (cancelled) {
+          return store.bridge.jsonResponse({ ok: false, wakeId, via: "direct", error: "cancelled", status });
+        }
+        return store.bridge.jsonResponse({ ok: true, wakeId, via: "direct", status });
+      });
     }
     if (method === "DELETE") {
       clearWakeTimers(store, hostId);
@@ -336,11 +391,13 @@ function handleRemoteRequest(
 }
 
 /** Creates stateful in-browser demo mocks for multi-host power, WoL, and remote sessions. */
-export function createDemoHostsMock(bridge: DemoMockBridge) {
+export function createDemoHostsMock(bridge: DemoMockBridge, options?: DemoHostsMockOptions) {
   const store: DemoHostsStore = {
     bridge,
     remoteSessions: [],
     wakeTimers: new Map(),
+    wakeWaiters: new Map(),
+    wakeStepDelaysMs: options?.wakeStepDelaysMs ?? DEFAULT_WAKE_STEP_DELAYS_MS,
     hostsStatus: {
       primary: createDefaultHostStatus("primary", "primary", "sunshine-webrtc"),
       peer: createDefaultHostStatus("peer", "peer", "apollo-webrtc"),

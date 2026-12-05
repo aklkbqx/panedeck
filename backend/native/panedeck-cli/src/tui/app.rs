@@ -273,8 +273,7 @@ mod tests {
 
     #[test]
     fn key_and_mouse_handlers_navigate_tabs_sliders_and_confirm_prompts() {
-        let mut snap = StateSnapshot::default();
-        snap.ok = true;
+        let mut snap = StateSnapshot { ok: true, ..Default::default() };
         snap.displays = vec![
             DisplayInfo { id: "d0".into(), service_index: Some(0), name: "PHL 499P9".into(), ddc_supported: true, ..Default::default() },
             DisplayInfo { id: "d1".into(), service_index: Some(1), name: "DELL U2723QE".into(), ddc_supported: false, ..Default::default() },
@@ -306,8 +305,7 @@ mod tests {
     fn ignores_key_release_enforces_hosts_pane_and_detects_daemon_relay_ddc() {
         use crossterm::event::{KeyEventKind, KeyEventState};
 
-        let mut snap = StateSnapshot::default();
-        snap.ok = true;
+        let mut snap = StateSnapshot { ok: true, ..Default::default() };
         snap.ddc.ok = true;
         snap.ddc.via = Some("windows-relay".into());
         snap.displays = vec![DisplayInfo {
@@ -367,8 +365,7 @@ mod tests {
         use crate::transport::VcpReading;
         use crate::tui::dispatch::{apply_state_refresh, handle_sse_event, queue_slider_delta};
 
-        let mut snap = StateSnapshot::default();
-        snap.ok = true;
+        let mut snap = StateSnapshot { ok: true, ..Default::default() };
         snap.ddc.ok = true;
         snap.ddc.values.insert(
             "0x10".into(),
@@ -403,8 +400,7 @@ mod tests {
         assert_eq!(app.snapshot.ddc.values["0x10"].current, 80);
 
         // Stale StateRefreshed (gen < current_gen) MUST NOT revert brightness to 70
-        let mut stale = StateSnapshot::default();
-        stale.ok = true;
+        let mut stale = StateSnapshot { ok: true, ..Default::default() };
         stale.ddc.values.insert(
             "0x10".into(),
             VcpReading {
@@ -435,8 +431,7 @@ mod tests {
 
     #[test]
     fn confirm_modal_guards_disruptive_actions_and_supports_confirm_and_cancel() {
-        let mut snap = StateSnapshot::default();
-        snap.ok = true;
+        let mut snap = StateSnapshot { ok: true, ..Default::default() };
         snap.displays.push(DisplayInfo { id: "d0".into(), service_index: Some(0), ddc_supported: true, ..Default::default() });
         snap.kvm.server_running = true;
         snap.audio.active = false;
@@ -508,8 +503,7 @@ mod tests {
 
     #[test]
     fn wake_key_blocks_empty_hosts_and_displays_target_host_id() {
-        let mut snap = StateSnapshot::default();
-        snap.ok = true;
+        let snap = StateSnapshot { ok: true, ..Default::default() };
         let mut app = AppState::new(
             TransportMode::Daemon {
                 base_url: "http://127.0.0.1:3190".into(),
@@ -571,8 +565,7 @@ mod tests {
         use std::sync::mpsc;
 
         // 1. DDC brightness (0x10) multi-step burst (70 -> 75 -> 80) rolls back to original 70 on failure.
-        let mut snap = StateSnapshot::default();
-        snap.ok = true;
+        let mut snap = StateSnapshot { ok: true, ..Default::default() };
         snap.ddc.ok = true;
         snap.ddc.values.insert(
             "0x10".into(),
@@ -632,8 +625,7 @@ mod tests {
         assert!(!app.snapshot.ddc.values.contains_key("0x12"));
 
         // 3. Software-gamma brightness rolls back from 65 -> 60 on failed write.
-        let mut sw_snap = StateSnapshot::default();
-        sw_snap.ok = true;
+        let mut sw_snap = StateSnapshot { ok: true, ..Default::default() };
         sw_snap.displays.push(DisplayInfo {
             id: "sw-0".into(),
             service_index: Some(0),

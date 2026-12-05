@@ -67,7 +67,7 @@ pub enum WorkerEvent {
     Coalesced,
     StateRefreshed {
         gen: u64,
-        result: Result<StateSnapshot, String>,
+        result: Box<Result<StateSnapshot, String>>,
         gamma_brightness: Option<u16>,
         logs: Option<Vec<LogEntry>>,
         sessions: Option<(Vec<RemoteSessionItem>, usize, bool)>,
@@ -270,7 +270,7 @@ fn run_refresh_all(
 
     WorkerEvent::StateRefreshed {
         gen,
-        result,
+        result: Box::new(result),
         gamma_brightness,
         logs,
         sessions,

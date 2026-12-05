@@ -251,9 +251,7 @@ fn remote_and_power_daemon_endpoints_roundtrip() {
             let mut buf = [0u8; 2048];
             let n = stream.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]);
-            let payload = if req.starts_with("GET /healthz") {
-                r#"{"ok":true,"service":"panedeck"}"#
-            } else if req.starts_with("GET /api/health") {
+            let payload = if req.starts_with("GET /healthz") || req.starts_with("GET /api/health") {
                 r#"{"ok":true,"service":"panedeck"}"#
             } else if req.starts_with("POST /api/hosts/win-1/wake") {
                 r#"{"ok":true,"via":"hub-udp","wakeId":"w-1"}"#

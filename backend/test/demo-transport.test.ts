@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { createInitialDemoConfig } from "../../web/src/lib/demo-fixtures";
+import { createDemoHostsMock } from "../../web/src/lib/demo-hosts-mock";
 import { demoFetch } from "../../web/src/lib/demo-transport";
 
 describe("Browser-Only DemoTransport", () => {
@@ -130,5 +132,104 @@ describe("Browser-Only DemoTransport", () => {
     expect(clearedJson.usbHub.matchedVidPid).toBe("");
     const primaryAfterClear = clearedJson.config.hosts.find((h) => h.id === "primary" || h.role === "primary");
     expect(primaryAfterClear?.usbHubVidPid).toBeUndefined();
+  });
+
+  it("awaits wake completion when wait=true and avoids 409 host_offline on Wake & Remote", async () => {
+    const config = createInitialDemoConfig("Studio Monitors");
+    const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const mock = createDemoHostsMock(
+      {
+        getConfig: () => config,
+        emitEvent: (type, payload) => events.push({ type, payload }),
+        appendLog: () => undefined,
+        jsonResponse: (payload, status = 200) =>
+          new Response(JSON.stringify(payload), {
+            status,
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+          }),
+      },
+      { wakeStepDelaysMs: [5, 10, 15] }
+    );
+
+    // 1. Default wait=true blocks until remote_ready/online, allowing session creation immediately.
+    const wakeRes = await mock.handleHostRequest("POST", "/api/hosts/peer/wake", {
+      wait: true,
+      awaitRemote: true,
+    });
+    expect(wakeRes).not.toBeNull();
+    expect(wakeRes!.status).toBe(200);
+    const wakeJson = (await wakeRes!.json()) as {
+      ok: boolean;
+      status: { powerState: string; wakeStage: string; remoteReady: boolean };
+    };
+    expect(wakeJson.ok).toBe(true);
+    expect(wakeJson.status.powerState).toBe("online");
+    expect(wakeJson.status.wakeStage).toBe("remote_ready");
+    expect(wakeJson.status.remoteReady).toBe(true);
+
+    const sessionRes = await mock.handleRemoteRequest("POST", "/api/remote/sessions", {
+      hostId: "peer",
+      provider: "apollo-webrtc",
+    });
+    expect(sessionRes).not.toBeNull();
+    expect(sessionRes!.status).toBe(200);
+    const sessionJson = (await sessionRes!.json()) as { ok: boolean; sessionId?: string };
+    expect(sessionJson.ok).toBe(true);
+    expect(typeof sessionJson.sessionId).toBe("string");
+
+    // 2. Sleep host again, then verify wait=false returns 202 immediately while waking.
+    await mock.handleHostRequest("POST", "/api/hosts/peer/power", { action: "sleep" });
+    const asyncWakeRes = await mock.handleHostRequest("POST", "/api/hosts/peer/wake", {
+      wait: false,
+    });
+    expect(asyncWakeRes!.status).toBe(202);
+    const asyncWakeJson = (await asyncWakeRes!.json()) as {
+      ok: boolean;
+      status: { powerState: string };
+    };
+    expect(asyncWakeJson.ok).toBe(true);
+    expect(asyncWakeJson.status.powerState).toBe("waking");
+
+    // 3. Cancel in-flight wake via DELETE /wake and confirm a waiting caller resolves with cancelled.
+    await mock.handleHostRequest("POST", "/api/hosts/peer/power", { action: "sleep" });
+    const pendingWakePromise = Promise.resolve(
+      mock.handleHostRequest("POST", "/api/hosts/peer/wake", { wait: true })
+    );
+    const cancelRes = await mock.handleHostRequest("DELETE", "/api/hosts/peer/wake", {});
+    expect(cancelRes!.status).toBe(200);
+    const pendingWakeRes = await pendingWakePromise;
+    const pendingWakeJson = (await pendingWakeRes!.json()) as { ok: boolean; error?: string };
+    expect(pendingWakeJson.ok).toBe(false);
+    expect(pendingWakeJson.error).toBe("cancelled");
+  });
+
+  it("supports end-to-end demoFetch Wake & Remote sequence without 409 host_offline", async () => {
+    await demoFetch("/api/hosts/peer/power", {
+      method: "POST",
+      body: JSON.stringify({ action: "sleep" }),
+    });
+    const wakeRes = await demoFetch("/api/hosts/peer/wake", {
+      method: "POST",
+      body: JSON.stringify({ wait: true, awaitRemote: true }),
+    });
+    expect(wakeRes.status).toBe(200);
+    const wakeJson = (await wakeRes.json()) as { ok: boolean; status: { powerState: string } };
+    expect(wakeJson.ok).toBe(true);
+    expect(wakeJson.status.powerState).toBe("online");
+
+    const sessionRes = await demoFetch("/api/remote/sessions", {
+      method: "POST",
+      body: JSON.stringify({ hostId: "peer", provider: "apollo-webrtc" }),
+    });
+    expect(sessionRes.status).toBe(200);
+    const sessionJson = (await sessionRes.json()) as { ok: boolean; sessionId?: string };
+    expect(sessionJson.ok).toBe(true);
+    expect(sessionJson.sessionId).toBeTruthy();
+
+    // Restore peer sleeping default for any subsequent checks.
+    await demoFetch("/api/hosts/peer/power", {
+      method: "POST",
+      body: JSON.stringify({ action: "sleep" }),
+    });
   });
 });

@@ -116,7 +116,18 @@ pub fn dispatch_command(
             confirm,
             delay_sec,
             dry_run,
-        } => remote::cmd_power(client, &host_id, action, confirm, delay_sec, dry_run, json, palette),
+        } => remote::cmd_power(
+            client,
+            remote::PowerCommandOpts {
+                host_id: &host_id,
+                action,
+                confirm,
+                delay_sec,
+                dry_run,
+                json_out: json,
+                palette,
+            },
+        ),
         Commands::Remote { action } => remote::cmd_remote(client, action, json, palette),
         Commands::Peers { action } => bridges::cmd_peers(client, action, json, palette),
         Commands::Relay { args } => {

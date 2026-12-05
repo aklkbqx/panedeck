@@ -266,8 +266,7 @@ pub fn render_confirm_modal(frame: &mut Frame, area: Rect, action: &ConfirmActio
     let modal_w = area
         .width
         .saturating_sub(horiz_margin)
-        .min(64)
-        .max(1)
+        .clamp(1, 64)
         .min(area.width);
     let inner_w = modal_w.saturating_sub(2).max(1) as usize;
     let summary_text = format!("  {}", action.summary());
@@ -287,7 +286,7 @@ pub fn render_confirm_modal(frame: &mut Frame, area: Rect, action: &ConfirmActio
         .saturating_sub(if area.height > 12 { 2 } else { 0 })
         .max(1);
     let max_inner_h = avail_h.saturating_sub(2) as usize;
-    let add_gap = core_rows + 1 <= max_inner_h;
+    let add_gap = core_rows < max_inner_h;
     let add_top_pad = core_rows + 2 <= max_inner_h;
     let extra_blanks = usize::from(add_gap) + usize::from(add_top_pad);
     let modal_h = ((core_rows + extra_blanks + 2) as u16).min(avail_h).max(1);

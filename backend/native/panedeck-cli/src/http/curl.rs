@@ -276,12 +276,14 @@ pub fn request_json_https(
         String::from_utf8_lossy(&buf).to_string()
     });
 
-    let stdout_res = read_bounded_stream(stdout_pipe, MAX_HTTP_BODY_BYTES + 32);
-    if stdout_res.is_err() {
-        drop(guard);
-        let _ = stderr_handle.join();
-        return Err(stdout_res.unwrap_err());
-    }
+    let stdout_text = match read_bounded_stream(stdout_pipe, MAX_HTTP_BODY_BYTES + 32) {
+        Ok(text) => text,
+        Err(err) => {
+            drop(guard);
+            let _ = stderr_handle.join();
+            return Err(err);
+        }
+    };
 
     let mut child = guard
         .take()
@@ -295,7 +297,7 @@ pub fn request_json_https(
         return Err(map_curl_exit_error(code, &stderr_text));
     }
 
-    parse_curl_writeout(&stdout_res?)
+    parse_curl_writeout(&stdout_text)
 }
 
 fn spawn_stop_reaper(

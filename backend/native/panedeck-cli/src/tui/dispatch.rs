@@ -99,7 +99,7 @@ pub(super) fn drain_worker_events(worker: &TuiWorker, state: &mut AppState) {
             } => apply_state_refresh(
                 state,
                 gen,
-                result,
+                *result,
                 gamma_brightness,
                 logs,
                 sessions,
