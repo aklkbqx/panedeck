@@ -2,6 +2,17 @@ use ratatui::layout::Rect;
 use std::time::Instant;
 
 #[derive(Debug, Clone)]
+pub struct SliderRollback {
+    pub gen: u64,
+    pub slider: PictureSlider,
+    pub service_idx: Option<usize>,
+    pub display_id: Option<String>,
+    pub was_gamma: bool,
+    pub prev_gamma: Option<u16>,
+    pub prev_vcp: Option<crate::transport::VcpReading>,
+}
+
+#[derive(Debug, Clone)]
 pub struct PendingSlider {
     pub slider: PictureSlider,
     pub value: u16,
@@ -9,6 +20,7 @@ pub struct PendingSlider {
     pub display_id: Option<String>,
     pub ddc_supported: bool,
     pub updated_at: Instant,
+    pub rollback: SliderRollback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,7 +177,7 @@ pub enum ConfirmAction {
     StopKvm,
     StartAudio,
     StopAudio,
-    WakeSelectedHost,
+    WakeSelectedHost(String),
     LockHost(String),
     SleepHost(String),
     KillSession(String),
@@ -185,7 +197,7 @@ impl ConfirmAction {
             | Self::StopKvm
             | Self::StartAudio
             | Self::StopAudio
-            | Self::WakeSelectedHost
+            | Self::WakeSelectedHost(_)
             | Self::LockHost(_)
             | Self::KillSession(_)
             | Self::MirrorRepair
@@ -212,7 +224,7 @@ impl ConfirmAction {
             Self::StopKvm => "Stop active KVM keyboard/mouse bridge?".to_string(),
             Self::StartAudio => "Start 48 kHz LAN audio bridge?".to_string(),
             Self::StopAudio => "Stop active 48 kHz LAN audio bridge?".to_string(),
-            Self::WakeSelectedHost => "Send Wake-on-LAN to selected host?".to_string(),
+            Self::WakeSelectedHost(id) => format!("Send Wake-on-LAN to host '{id}'?"),
             Self::LockHost(id) => format!("Lock host '{id}'?"),
             Self::SleepHost(id) => format!("Put host '{id}' to sleep?"),
             Self::KillSession(id) => format!("Disconnect remote session '{id}'?"),
@@ -231,7 +243,7 @@ impl ConfirmAction {
             Self::StopKvm => "Disconnects shared mouse & keyboard routing across screens.",
             Self::StartAudio => "Starts 48 kHz LAN audio bridge and switches system audio output.",
             Self::StopAudio => "Halts low-latency 48 kHz LAN audio streaming between hosts.",
-            Self::WakeSelectedHost => "Broadcasts Wake-on-LAN magic packets to power on the host.",
+            Self::WakeSelectedHost(_) => "Broadcasts Wake-on-LAN magic packets to power on the host.",
             Self::LockHost(_) => "Locks the remote OS session immediately until unlocked locally.",
             Self::SleepHost(_) => "Suspends the host and drops active remote, KVM, and audio links.",
             Self::KillSession(_) => "Ends the selected remote desktop stream immediately.",
@@ -256,7 +268,7 @@ pub enum TuiAction {
     ToggleUsb,
     ToggleKvm,
     ToggleAudio,
-    WakeSelectedHost,
+    WakeSelectedHost(String),
     PowerHost { host_id: String, action: &'static str },
     KillSession { session_id: String },
     KillAllSessions,

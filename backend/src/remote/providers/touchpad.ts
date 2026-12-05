@@ -97,7 +97,8 @@ function createTouchpadSessionHandle(opts: {
   deadmanMs: number;
 }): RemoteProviderSessionHandle {
   let closed = false;
-  let hasHeldInput = false;
+  const heldInputs = new Set<string>();
+  const hasHeldInput = () => heldInputs.size > 0;
   let deadmanTimer: ReturnType<typeof setTimeout> | null = null;
   let windowStartMs = opts.nowMs();
   let windowFrames = 0;
@@ -111,7 +112,7 @@ function createTouchpadSessionHandle(opts: {
 
   const sendReleaseAllRaw = () => {
     clearDeadman();
-    hasHeldInput = false;
+    heldInputs.clear();
     if (opts.ws.readyState === REMOTE_WS_OPEN) {
       try {
         opts.ws.send(RELEASE_ALL_FRAME);
@@ -123,9 +124,9 @@ function createTouchpadSessionHandle(opts: {
 
   const armDeadman = () => {
     clearDeadman();
-    if (!hasHeldInput || closed) return;
+    if (!hasHeldInput() || closed) return;
     deadmanTimer = setTimeout(() => {
-      if (!closed && hasHeldInput) {
+      if (!closed && hasHeldInput()) {
         sendReleaseAllRaw();
       }
     }, opts.deadmanMs);
@@ -153,18 +154,25 @@ function createTouchpadSessionHandle(opts: {
     if (valid.opcode === REMOTE_FRAME.TOUCH) {
       return { ok: false, error: "touch_frame_unsupported_by_touchpad_agent" };
     }
-    if (!valid.isReleaseAll && !allowRate()) {
+    if (!valid.isReleaseAll && !valid.isRelease && !allowRate()) {
       return { ok: false, error: "input_rate_limited" };
     }
     try {
       opts.ws.send(data);
       if (valid.isReleaseAll) {
-        hasHeldInput = false;
+        heldInputs.clear();
         clearDeadman();
-      } else if (valid.holdsModifierOrButton) {
-        hasHeldInput = true;
+      } else if (valid.holdsModifierOrButton && valid.heldKey) {
+        heldInputs.add(valid.heldKey);
         armDeadman();
-      } else if (hasHeldInput) {
+      } else if (valid.isRelease && valid.heldKey) {
+        heldInputs.delete(valid.heldKey);
+        if (hasHeldInput()) {
+          armDeadman();
+        } else {
+          clearDeadman();
+        }
+      } else if (hasHeldInput()) {
         armDeadman();
       }
       return { ok: true };
@@ -191,7 +199,7 @@ function createTouchpadSessionHandle(opts: {
         return sendBinary(frame);
       }
       if (msg.type === "ping") {
-        if (hasHeldInput) {
+        if (hasHeldInput()) {
           armDeadman();
           // Refresh target agent's 2s input deadman while drag-lock / sticky modifiers are held
           if (opts.ws.readyState === REMOTE_WS_OPEN) {

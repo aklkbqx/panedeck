@@ -13,6 +13,7 @@ import {
   type CreateRemoteSessionInput,
   type IceServerConfig,
   type RemoteProviderAdapter,
+  type RemoteRateLimitResult,
   type RemoteSessionRecord,
   type RemoteSignalSocketLike,
 } from "./types";
@@ -214,25 +215,49 @@ type BufferedProviderFrame =
   | { kind: "binary"; bytes: Uint8Array };
 
 const MAX_BUFFERED_PRE_AUTH_FRAMES = 64;
-const deferredAuthSessions = new Set<string>();
-const pendingProviderFlushes = new Map<string, { flush: () => void; clear: () => void }>();
+const FALLBACK_DEFER_TOKEN = Symbol("defer");
+const deferredAuthSockets = new Map<string, Set<RemoteSignalSocketLike | symbol>>();
+const pendingProviderFlushes = new Map<
+  string,
+  { socket: RemoteSignalSocketLike; flush: () => void; clear: () => void }
+>();
 const sessionFrameBuffers = new WeakMap<RemoteSessionRecord, BufferedProviderFrame[]>();
+
+function isDeferredAuthActive(remoteSessionId: string): boolean {
+  return (deferredAuthSockets.get(remoteSessionId)?.size ?? 0) > 0;
+}
 
 /**
  * Defers provider-emitted signaling/binary frames for `remoteSessionId` until the
  * signaling handler sends `{ type: "authenticated", ... }` and calls `flushPendingProviderFrames`.
  */
-export function deferProviderFramesUntilAuth(remoteSessionId: string): void {
-  deferredAuthSessions.add(remoteSessionId);
+export function deferProviderFramesUntilAuth(
+  remoteSessionId: string,
+  socket?: RemoteSignalSocketLike
+): void {
+  let set = deferredAuthSockets.get(remoteSessionId);
+  if (!set) {
+    set = new Set();
+    deferredAuthSockets.set(remoteSessionId, set);
+  }
+  set.add(socket ?? FALLBACK_DEFER_TOKEN);
 }
 
 /**
  * Flushes any buffered pre-auth provider frames immediately after `{ type: "authenticated" }` is sent.
  */
-export function flushPendingProviderFrames(remoteSessionId: string): void {
-  deferredAuthSessions.delete(remoteSessionId);
+export function flushPendingProviderFrames(
+  remoteSessionId: string,
+  socket?: RemoteSignalSocketLike
+): void {
+  const set = deferredAuthSockets.get(remoteSessionId);
+  if (set) {
+    set.delete(socket ?? FALLBACK_DEFER_TOKEN);
+    if (set.size === 0) deferredAuthSockets.delete(remoteSessionId);
+  }
   const entry = pendingProviderFlushes.get(remoteSessionId);
   if (!entry) return;
+  if (socket && entry.socket !== socket) return;
   pendingProviderFlushes.delete(remoteSessionId);
   entry.flush();
 }
@@ -240,10 +265,25 @@ export function flushPendingProviderFrames(remoteSessionId: string): void {
 /**
  * Discards buffered pre-auth provider frames when auth or socket attach fails/closes early.
  */
-export function discardPendingProviderFrames(remoteSessionId: string): void {
-  deferredAuthSessions.delete(remoteSessionId);
+export function discardPendingProviderFrames(
+  remoteSessionId: string,
+  socket?: RemoteSignalSocketLike
+): void {
+  if (!socket) {
+    deferredAuthSockets.delete(remoteSessionId);
+    const entry = pendingProviderFlushes.get(remoteSessionId);
+    if (!entry) return;
+    pendingProviderFlushes.delete(remoteSessionId);
+    entry.clear();
+    return;
+  }
+  const set = deferredAuthSockets.get(remoteSessionId);
+  if (set) {
+    set.delete(socket);
+    if (set.size === 0) deferredAuthSockets.delete(remoteSessionId);
+  }
   const entry = pendingProviderFlushes.get(remoteSessionId);
-  if (!entry) return;
+  if (!entry || entry.socket !== socket) return;
   pendingProviderFlushes.delete(remoteSessionId);
   entry.clear();
 }
@@ -259,14 +299,16 @@ function getOrCreateFrameBuffer(rec: RemoteSessionRecord): BufferedProviderFrame
 
 function registerPendingFlush(
   rec: RemoteSessionRecord,
+  socket: RemoteSignalSocketLike,
   buf: BufferedProviderFrame[],
   idrRequested: Set<string>
 ): void {
-  if (!deferredAuthSessions.has(rec.remoteSessionId)) return;
+  if (!isDeferredAuthActive(rec.remoteSessionId) || rec.signalSocket !== socket) return;
   pendingProviderFlushes.set(rec.remoteSessionId, {
+    socket,
     flush: () => {
       const queued = buf.splice(0, buf.length);
-      if (isSessionClosed(rec)) return;
+      if (isSessionClosed(rec) || rec.signalSocket !== socket) return;
       for (const frame of queued) {
         if (frame.kind === "json") {
           safeSendSignalJson(rec.signalSocket, frame.msg);
@@ -288,14 +330,30 @@ export async function attachProviderToSession(opts: {
   adapter: RemoteProviderAdapter | undefined;
   iceServers: IceServerConfig[];
   idrRequested: Set<string>;
+  isSocketClosed?: () => boolean;
+  isSuperseded?: () => boolean;
   onSessionsChanged?: (reason: string) => void;
   onProviderClosed?: (reason: string) => void;
 }): Promise<{ ok: true } | { ok: false; error: string; detail?: string }> {
-  const { rec, socket, config, adapter, iceServers, idrRequested, onSessionsChanged, onProviderClosed } = opts;
+  const {
+    rec,
+    socket,
+    config,
+    adapter,
+    iceServers,
+    idrRequested,
+    isSocketClosed,
+    isSuperseded,
+    onSessionsChanged,
+    onProviderClosed,
+  } = opts;
   const buf = getOrCreateFrameBuffer(rec);
-  registerPendingFlush(rec, buf, idrRequested);
+  registerPendingFlush(rec, socket, buf, idrRequested);
 
   if (rec.providerHandle) {
+    if (rec.signalSocket !== socket || isSuperseded?.()) {
+      return { ok: false, error: "signal_replaced" };
+    }
     await rec.providerHandle.unpause().catch(() => undefined);
     return { ok: true };
   }
@@ -311,14 +369,14 @@ export async function attachProviderToSession(opts: {
     viewport: rec.viewport,
     preferredCodec: rec.remoteConfig.preferredCodec,
     onSignalMessage: (msg) => {
-      if (deferredAuthSessions.has(rec.remoteSessionId)) {
+      if (isDeferredAuthActive(rec.remoteSessionId)) {
         if (buf.length < MAX_BUFFERED_PRE_AUTH_FRAMES) buf.push({ kind: "json", msg });
         return;
       }
       safeSendSignalJson(rec.signalSocket, msg);
     },
     onBinaryMessage: (bytes) => {
-      if (deferredAuthSessions.has(rec.remoteSessionId)) {
+      if (isDeferredAuthActive(rec.remoteSessionId)) {
         if (buf.length < MAX_BUFFERED_PRE_AUTH_FRAMES) {
           buf.push({ kind: "binary", bytes: new Uint8Array(bytes) });
         }
@@ -333,7 +391,7 @@ export async function attachProviderToSession(opts: {
     onClosed: (reason) => {
       if (rec.state !== "closed") {
         const msg = { type: "provider_closed", reason };
-        if (deferredAuthSessions.has(rec.remoteSessionId)) {
+        if (isDeferredAuthActive(rec.remoteSessionId)) {
           if (buf.length < MAX_BUFFERED_PRE_AUTH_FRAMES) buf.push({ kind: "json", msg });
         } else {
           safeSendSignalJson(rec.signalSocket, msg);
@@ -343,7 +401,7 @@ export async function attachProviderToSession(opts: {
     },
   });
   if (!opened.ok) {
-    discardPendingProviderFrames(rec.remoteSessionId);
+    discardPendingProviderFrames(rec.remoteSessionId, socket);
     safeSendSignalJson(socket, {
       type: "provider_unavailable",
       provider: rec.provider,
@@ -356,6 +414,16 @@ export async function attachProviderToSession(opts: {
     discardPendingProviderFrames(rec.remoteSessionId);
     await opened.handle.close("session_closed_during_open").catch(() => undefined);
     return { ok: false, error: "session_closed_during_open" };
+  }
+  if (rec.signalSocket !== socket || isSuperseded?.()) {
+    discardPendingProviderFrames(rec.remoteSessionId, socket);
+    await opened.handle.close("signal_replaced").catch(() => undefined);
+    return { ok: false, error: "signal_replaced" };
+  }
+  if (isSocketClosed?.()) {
+    discardPendingProviderFrames(rec.remoteSessionId, socket);
+    await opened.handle.close("socket_closed_during_attach").catch(() => undefined);
+    return { ok: false, error: "socket_closed_during_attach" };
   }
   rec.providerHandle = opened.handle;
   rec.transport = opened.handle.transport;
@@ -407,9 +475,10 @@ export async function routeAuthenticatedSignalToProvider(opts: {
   msg: Record<string, unknown>;
   now: number;
   mintIceServers: (sid: string, remoteSessionId: string) => IceServerConfig[];
+  checkIceRestartRateLimit?: (remoteSessionId: string) => RemoteRateLimitResult;
   onSessionsChanged?: (reason: string) => void;
-}): Promise<{ ok: boolean; error?: string }> {
-  const { rec, msg, now, mintIceServers, onSessionsChanged } = opts;
+}): Promise<{ ok: boolean; error?: string; retryAfterSec?: number }> {
+  const { rec, msg, now, mintIceServers, checkIceRestartRateLimit, onSessionsChanged } = opts;
   const type = String(msg.type ?? "");
 
   if (type === "stream_pause") {
@@ -448,6 +517,10 @@ export async function routeAuthenticatedSignalToProvider(opts: {
     return { ok: true };
   }
   if (type === "ice_restart") {
+    const rl = checkIceRestartRateLimit?.(rec.remoteSessionId);
+    if (rl && !rl.allowed) {
+      return { ok: false, error: "rate_limited", retryAfterSec: rl.retryAfterSec };
+    }
     const freshIce = mintIceServers(rec.sid, rec.remoteSessionId);
     safeSendSignalJson(rec.signalSocket, { type: "ice_servers", iceServers: freshIce });
     await rec.providerHandle?.resume(freshIce).catch(() => undefined);
@@ -455,6 +528,10 @@ export async function routeAuthenticatedSignalToProvider(opts: {
   }
   if (!rec.providerHandle) return { ok: false, error: "provider_not_attached" };
   if (type === "offer" && (msg.restart === true || msg.iceRestart === true)) {
+    const rl = checkIceRestartRateLimit?.(rec.remoteSessionId);
+    if (rl && !rl.allowed) {
+      return { ok: false, error: "rate_limited", retryAfterSec: rl.retryAfterSec };
+    }
     const freshIce = mintIceServers(rec.sid, rec.remoteSessionId);
     safeSendSignalJson(rec.signalSocket, { type: "ice_servers", iceServers: freshIce });
     return rec.providerHandle.sendSignal({ ...msg, restart: true, iceServers: freshIce });

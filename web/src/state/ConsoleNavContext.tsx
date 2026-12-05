@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type ReactNode,
@@ -148,7 +149,8 @@ function useConsoleThemeState() {
 
 export interface ConsoleNavContextValue {
   activeView: ConsoleView;
-  setActiveView: (view: ConsoleView) => void;
+  setActiveView: (view: ConsoleView) => Promise<boolean>;
+  registerLeaveGuard: (guard: ((nextView: ConsoleView) => Promise<boolean>) | null) => void;
   pendingRemoteAction: "touchpad" | null;
   consumePendingRemoteAction: () => void;
   sidebarCollapsed: boolean;
@@ -170,7 +172,7 @@ export interface ConsoleNavContextValue {
   tab: MobileTab;
   setTab: Dispatch<SetStateAction<MobileTab>>;
   desktopView: DesktopView;
-  setDesktopView: (view: DesktopView) => void;
+  setDesktopView: (view: DesktopView) => Promise<boolean>;
   settingsOpen: boolean;
   setSettingsOpen: Dispatch<SetStateAction<boolean>>;
   settingsTab: SettingsTab;
@@ -188,6 +190,10 @@ export function ConsoleNavProvider({ children }: { children: ReactNode }) {
 
   const [initialUrl] = useState(readInitialViewFromUrl);
   const [activeView, setActiveViewState] = useState<ConsoleView>(initialUrl.view);
+  const activeViewRef = useRef<ConsoleView>(activeView);
+  activeViewRef.current = activeView;
+  const leaveGuardRef = useRef<((nextView: ConsoleView) => Promise<boolean>) | null>(null);
+  const inFlightGuardRef = useRef<Promise<boolean> | null>(null);
   const [pendingRemoteAction, setPendingRemoteAction] = useState<"touchpad" | null>(
     initialUrl.action
   );
@@ -222,28 +228,68 @@ export function ConsoleNavProvider({ children }: { children: ReactNode }) {
     replaceNavUrl("remote", null);
   }, []);
 
-  const setActiveView = useCallback((view: ConsoleView) => {
-    setActiveViewState(view);
-    setMobileDrawerOpen(false);
-    if (view !== "remote") setPendingRemoteAction(null);
-    replaceNavUrl(view, null);
-    if (view === "inspector") {
-      setDesktopViewState("inspector");
-      setTab("inspector");
-    } else if (view === "console") {
-      setDesktopViewState("console");
-      setTab("deck");
-    } else {
-      setDesktopViewState("console");
-    }
-  }, []);
+  const registerLeaveGuard = useCallback(
+    (guard: ((nextView: ConsoleView) => Promise<boolean>) | null) => {
+      leaveGuardRef.current = guard;
+    },
+    []
+  );
 
-  const setDesktopView = useCallback((view: DesktopView) => {
-    setDesktopViewState(view);
-    const mapped: ConsoleView = view === "inspector" ? "inspector" : "console";
-    setActiveViewState(mapped);
-    replaceNavUrl(mapped, null);
-  }, []);
+  const runWithLeaveGuard = useCallback(
+    (nextView: ConsoleView, apply: () => void): Promise<boolean> => {
+      const guard = leaveGuardRef.current;
+      if (!guard || nextView === activeViewRef.current) {
+        apply();
+        return Promise.resolve(true);
+      }
+      if (inFlightGuardRef.current) return inFlightGuardRef.current;
+      const p = guard(nextView)
+        .then((allowed) => {
+          if (allowed) apply();
+          return allowed;
+        })
+        .finally(() => {
+          inFlightGuardRef.current = null;
+        });
+      inFlightGuardRef.current = p;
+      return p;
+    },
+    []
+  );
+
+  const setActiveView = useCallback(
+    (view: ConsoleView) =>
+      runWithLeaveGuard(view, () => {
+        activeViewRef.current = view;
+        setActiveViewState(view);
+        setMobileDrawerOpen(false);
+        if (view !== "remote") setPendingRemoteAction(null);
+        replaceNavUrl(view, null);
+        if (view === "inspector") {
+          setDesktopViewState("inspector");
+          setTab("inspector");
+        } else if (view === "console") {
+          setDesktopViewState("console");
+          setTab("deck");
+        } else {
+          setDesktopViewState("console");
+        }
+      }),
+    [runWithLeaveGuard]
+  );
+
+  const setDesktopView = useCallback(
+    (view: DesktopView) => {
+      const mapped: ConsoleView = view === "inspector" ? "inspector" : "console";
+      return runWithLeaveGuard(mapped, () => {
+        setDesktopViewState(view);
+        activeViewRef.current = mapped;
+        setActiveViewState(mapped);
+        replaceNavUrl(mapped, null);
+      });
+    },
+    [runWithLeaveGuard]
+  );
 
   const toggleSidebarCollapsed = useCallback(() => {
     setSidebarCollapsed((prev) => !prev);
@@ -258,6 +304,7 @@ export function ConsoleNavProvider({ children }: { children: ReactNode }) {
     () => ({
       activeView,
       setActiveView,
+      registerLeaveGuard,
       pendingRemoteAction,
       consumePendingRemoteAction,
       sidebarCollapsed,
@@ -286,6 +333,7 @@ export function ConsoleNavProvider({ children }: { children: ReactNode }) {
     [
       activeView,
       setActiveView,
+      registerLeaveGuard,
       pendingRemoteAction,
       consumePendingRemoteAction,
       sidebarCollapsed,

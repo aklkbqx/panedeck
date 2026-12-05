@@ -670,7 +670,7 @@ static bool has_awake_external_display(void) {
     for (uint32_t i = 0; i < dcount; i++) {
         if (CGDisplayIsBuiltin(displays[i])) continue;
         uint32_t v = CGDisplayVendorNumber(displays[i]);
-        if (v == 0x756e6b6e) continue;
+        if (v == 0 || v == 0x756e6b6e) continue;
         if (!CGDisplayIsAsleep(displays[i])) return true;
     }
     return false;
@@ -1368,6 +1368,38 @@ static bool resolve_gamma_target(const char *display_id_str, CGDirectDisplayID *
     return false;
 }
 
+static double clamp_unit_ratio(double val) {
+    if (!isfinite(val)) return 1.0;
+    if (val < 0.05) return 0.05;
+    if (val > 1.0) return 1.0;
+    return val;
+}
+
+static void compute_white_point_ratios(
+    CGGammaValue rmax,
+    CGGammaValue gmax,
+    CGGammaValue bmax,
+    double *out_r,
+    double *out_g,
+    double *out_b
+) {
+    double r = isfinite((double)rmax) ? (double)rmax : 0.0;
+    double g = isfinite((double)gmax) ? (double)gmax : 0.0;
+    double b = isfinite((double)bmax) ? (double)bmax : 0.0;
+    double peak = r;
+    if (g > peak) peak = g;
+    if (b > peak) peak = b;
+    if (!isfinite(peak) || peak <= 0.01) {
+        *out_r = 1.0;
+        *out_g = 1.0;
+        *out_b = 1.0;
+        return;
+    }
+    *out_r = clamp_unit_ratio(r / peak);
+    *out_g = clamp_unit_ratio(g / peak);
+    *out_b = clamp_unit_ratio(b / peak);
+}
+
 static int read_live_gamma_pct(CGDirectDisplayID target) {
     CGGammaValue rmin = 0.0f, rmax = 0.0f, rgam = 0.0f;
     CGGammaValue gmin = 0.0f, gmax = 0.0f, ggam = 0.0f;
@@ -1379,9 +1411,14 @@ static int read_live_gamma_pct(CGDirectDisplayID target) {
         &bmin, &bmax, &bgam
     );
     if (err == kCGErrorSuccess) {
-        double avg_max = ((double)rmax + (double)gmax + (double)bmax) / 3.0;
-        if (isfinite(avg_max) && avg_max > 0.01) {
-            long long pct = llround(((avg_max - 0.15) / 0.85) * 100.0);
+        double r = isfinite((double)rmax) ? (double)rmax : 0.0;
+        double g = isfinite((double)gmax) ? (double)gmax : 0.0;
+        double b = isfinite((double)bmax) ? (double)bmax : 0.0;
+        double peak = r;
+        if (g > peak) peak = g;
+        if (b > peak) peak = b;
+        if (isfinite(peak) && peak > 0.01) {
+            long long pct = llround(((peak - 0.15) / 0.85) * 100.0);
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
             return (int)pct;
@@ -1419,15 +1456,17 @@ static int handle_gamma_cmd(int argc, const char * const *argv, JsonOut *j) {
     }
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
-    float scale = 0.15f + 0.85f * ((float)pct / 100.0f);
+    double scale = 0.15 + 0.85 * ((double)pct / 100.0);
 
     CGGammaValue rmin = 0.0f, rmax = 1.0f, rgam = 1.0f;
     CGGammaValue gmin = 0.0f, gmax = 1.0f, ggam = 1.0f;
     CGGammaValue bmin = 0.0f, bmax = 1.0f, bgam = 1.0f;
+    double wr = 1.0, wg = 1.0, wb = 1.0;
     if (CGGetDisplayTransferByFormula(target, &rmin, &rmax, &rgam, &gmin, &gmax, &ggam, &bmin, &bmax, &bgam) == kCGErrorSuccess) {
         rgam = sanitize_gamma_exp(rgam);
         ggam = sanitize_gamma_exp(ggam);
         bgam = sanitize_gamma_exp(bgam);
+        compute_white_point_ratios(rmax, gmax, bmax, &wr, &wg, &wb);
     } else {
         rgam = 1.0f;
         ggam = 1.0f;
@@ -1436,9 +1475,9 @@ static int handle_gamma_cmd(int argc, const char * const *argv, JsonOut *j) {
 
     CGError err = CGSetDisplayTransferByFormula(
         target,
-        0.0f, scale, rgam,
-        0.0f, scale, ggam,
-        0.0f, scale, bgam
+        0.0f, (CGGammaValue)(scale * wr), rgam,
+        0.0f, (CGGammaValue)(scale * wg), ggam,
+        0.0f, (CGGammaValue)(scale * wb), bgam
     );
     if (err != kCGErrorSuccess) {
         jprintf(j, "{\"ok\":false,\"error\":\"cg_gamma_failed\",\"code\":%d}", (int)err);
@@ -1633,14 +1672,51 @@ static int handle_lock_screen_cmd(JsonOut *j) {
     return 0;
 }
 
+static CGPoint clamp_point_to_rect(CGPoint pt, CGRect b) {
+    double max_x = b.size.width > 1.0 ? (double)b.origin.x + (double)b.size.width - 1.0 : (double)b.origin.x;
+    double max_y = b.size.height > 1.0 ? (double)b.origin.y + (double)b.size.height - 1.0 : (double)b.origin.y;
+    double x = (double)pt.x;
+    double y = (double)pt.y;
+    if (x < (double)b.origin.x) x = (double)b.origin.x;
+    if (x > max_x) x = max_x;
+    if (y < (double)b.origin.y) y = (double)b.origin.y;
+    if (y > max_y) y = max_y;
+    return CGPointMake((CGFloat)x, (CGFloat)y);
+}
+
+static CGPoint clamp_point_to_online_displays(CGPoint pt) {
+    CGDirectDisplayID displays[16];
+    uint32_t dcount = 0;
+    if (CGGetOnlineDisplayList(16, displays, &dcount) != kCGErrorSuccess || dcount == 0) {
+        return clamp_point_to_rect(pt, CGDisplayBounds(CGMainDisplayID()));
+    }
+    CGPoint best = pt;
+    double best_dist2 = -1.0;
+    for (uint32_t i = 0; i < dcount; i++) {
+        CGRect b = CGDisplayBounds(displays[i]);
+        CGPoint cand = clamp_point_to_rect(pt, b);
+        double dx = (double)cand.x - (double)pt.x;
+        double dy = (double)cand.y - (double)pt.y;
+        double dist2 = dx * dx + dy * dy;
+        if (dist2 == 0.0) {
+            return cand;
+        }
+        if (best_dist2 < 0.0 || dist2 < best_dist2) {
+            best_dist2 = dist2;
+            best = cand;
+        }
+    }
+    return best;
+}
+
 static void select_mouse_move_event(CGEventType *out_ty, CGMouseButton *out_btn) {
     if (g_held_mouse_mask & 0x01) {
         *out_ty = kCGEventLeftMouseDragged;
         *out_btn = kCGMouseButtonLeft;
-    } else if (g_held_mouse_mask & 0x02) {
+    } else if (g_held_mouse_mask & 0x04) {
         *out_ty = kCGEventRightMouseDragged;
         *out_btn = kCGMouseButtonRight;
-    } else if (g_held_mouse_mask & 0x1C) {
+    } else if (g_held_mouse_mask & 0x1A) {
         *out_ty = kCGEventOtherMouseDragged;
         *out_btn = kCGMouseButtonCenter;
     } else {
@@ -1664,11 +1740,13 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
         CGPoint pt = current_cursor_point();
         pt.x += (CGFloat)dx;
         pt.y += (CGFloat)dy;
+        pt = clamp_point_to_online_displays(pt);
         CGEventType move_ty = kCGEventMouseMoved;
         CGMouseButton move_btn = kCGMouseButtonLeft;
         select_mouse_move_event(&move_ty, &move_btn);
         CGEventRef ev = CGEventCreateMouseEvent(NULL, move_ty, pt, move_btn);
         if (ev) {
+            CGEventSetFlags(ev, mods_to_cg_flags(g_held_mod_mask));
             CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, dx);
             CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, dy);
             CGEventPost(kCGHIDEventTap, ev);
@@ -1697,9 +1775,7 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
         select_mouse_move_event(&move_ty, &move_btn);
         CGEventRef ev = CGEventCreateMouseEvent(NULL, move_ty, pt, move_btn);
         if (ev) {
-            if (g_held_mod_mask != 0) {
-                CGEventSetFlags(ev, mods_to_cg_flags(g_held_mod_mask));
-            }
+            CGEventSetFlags(ev, mods_to_cg_flags(g_held_mod_mask));
             CGEventPost(kCGHIDEventTap, ev);
             CFRelease(ev);
         }
@@ -1712,8 +1788,20 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
             jputs(j, "{\"ok\":false,\"error\":\"invalid_wheel_delta\"}");
             return 1;
         }
-        CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, (int32_t)dy, (int32_t)dx);
+        if (dx < -2048) dx = -2048;
+        if (dx > 2048) dx = 2048;
+        if (dy < -2048) dy = -2048;
+        if (dy > 2048) dy = 2048;
+        /* Wire dx > 0 scrolls viewport RIGHT; macOS wheel2 > 0 scrolls LEFT, so negate dx. */
+        CGEventRef ev = CGEventCreateScrollWheelEvent(
+            NULL,
+            kCGScrollEventUnitPixel,
+            2,
+            (int32_t)dy,
+            (int32_t)(-dx)
+        );
         if (ev) {
+            CGEventSetFlags(ev, mods_to_cg_flags(g_held_mod_mask));
             CGEventPost(kCGHIDEventTap, ev);
             CFRelease(ev);
         }
@@ -1730,9 +1818,11 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
         uint8_t extra_mods = 0;
         if (argc >= 5 && argv[4][0]) {
             uint16_t m_u16 = 0;
-            if (parse_u16_strict(argv[4], &m_u16) && m_u16 <= 255) {
-                extra_mods = (uint8_t)m_u16;
+            if (!parse_u16_strict(argv[4], &m_u16) || m_u16 > 255) {
+                jputs(j, "{\"ok\":false,\"error\":\"invalid_mouse_mods\"}");
+                return 1;
             }
+            extra_mods = (uint8_t)m_u16;
         }
         uint8_t bit = (uint8_t)(1u << (btn - 1));
         if (down) g_held_mouse_mask |= bit;
@@ -1756,10 +1846,15 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
         } else {
             click_state = (btn == g_last_click_btn && g_click_state > 0) ? g_click_state : 1;
         }
-        CGMouseButton cgbtn = (btn == 2) ? kCGMouseButtonRight : (btn >= 3) ? kCGMouseButtonCenter : kCGMouseButtonLeft;
-        CGEventType ty = (btn == 2)
+        /* Wire standard: 1 = Left, 2 = Middle, 3 = Right, 4 = X1, 5 = X2. */
+        CGMouseButton cgbtn = (btn == 3)
+            ? kCGMouseButtonRight
+            : (btn == 2 || btn >= 4)
+                ? kCGMouseButtonCenter
+                : kCGMouseButtonLeft;
+        CGEventType ty = (btn == 3)
             ? (down ? kCGEventRightMouseDown : kCGEventRightMouseUp)
-            : (btn >= 3)
+            : (btn == 2 || btn >= 4)
                 ? (down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp)
                 : (down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp);
         CGEventRef ev = CGEventCreateMouseEvent(NULL, ty, pt, cgbtn);
@@ -1769,9 +1864,7 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
                 CGEventSetIntegerValueField(ev, kCGMouseEventButtonNumber, btn - 1);
             }
             uint8_t eff_mods = (uint8_t)(extra_mods | g_held_mod_mask);
-            if (eff_mods != 0) {
-                CGEventSetFlags(ev, mods_to_cg_flags(eff_mods));
-            }
+            CGEventSetFlags(ev, mods_to_cg_flags(eff_mods));
             CGEventPost(kCGHIDEventTap, ev);
             CFRelease(ev);
         }
@@ -1792,8 +1885,8 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
             return 1;
         }
         bool is_mod_hid = (hid >= 0xE0 && hid <= 0xE7);
+        uint8_t mbit = is_mod_hid ? (uint8_t)(1u << (hid - 0xE0)) : 0;
         if (is_mod_hid) {
-            uint8_t mbit = (uint8_t)(1u << (hid - 0xE0));
             if (down) g_held_mod_mask |= mbit;
             else g_held_mod_mask &= (uint8_t)~mbit;
         }
@@ -1802,7 +1895,7 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
             if (is_mod_hid) {
                 CGEventSetType(ev, kCGEventFlagsChanged);
             }
-            uint8_t eff_mods = (uint8_t)(mods | g_held_mod_mask);
+            uint8_t eff_mods = (uint8_t)((is_mod_hid && !down ? (mods & (uint8_t)~mbit) : mods) | g_held_mod_mask);
             CGEventSetFlags(ev, mods_to_cg_flags(eff_mods));
             CGEventPost(kCGHIDEventTap, ev);
             CFRelease(ev);
@@ -1860,6 +1953,7 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
         for (int i = 0; i < 3; i++) {
             CGEventRef ev = CGEventCreateMouseEvent(NULL, up_types[i], pt, btns[i]);
             if (ev) {
+                CGEventSetFlags(ev, 0);
                 CGEventPost(kCGHIDEventTap, ev);
                 CFRelease(ev);
             }
@@ -1867,6 +1961,7 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
         for (int bnum = 3; bnum <= 4; bnum++) {
             CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventOtherMouseUp, pt, kCGMouseButtonCenter);
             if (ev) {
+                CGEventSetFlags(ev, 0);
                 CGEventSetIntegerValueField(ev, kCGMouseEventButtonNumber, bnum);
                 CGEventPost(kCGHIDEventTap, ev);
                 CFRelease(ev);

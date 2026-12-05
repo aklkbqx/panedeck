@@ -12,29 +12,57 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if ($Action -eq "start") {
-  $existing = Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue
-  if ($Force -and $existing) {
-    $existing | Stop-Process -Force -ErrorAction SilentlyContinue
-    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 150
-    $existing = $null
-  }
-  if (-not $existing) {
-    Start-ScheduledTask -TaskName $TaskName
-    Start-Sleep -Milliseconds 900
-  }
-} elseif ($Action -eq "stop") {
-  Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 250
+function Get-InteractiveDeskflowCore {
+  return @(Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 })
 }
 
-$proc = Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue | Select-Object -First 1
-[PSCustomObject]@{
-  ok        = $true
+if ($Action -eq "start") {
+  $existing = Get-InteractiveDeskflowCore
+  if ($Force -and $existing.Count -gt 0) {
+    $existing | Stop-Process -Force -ErrorAction SilentlyContinue
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 8; $i++) {
+      Start-Sleep -Milliseconds 80
+      if ((Get-InteractiveDeskflowCore).Count -eq 0) { break }
+    }
+    $existing = @()
+  }
+  if ($existing.Count -eq 0) {
+    Start-ScheduledTask -TaskName $TaskName
+    for ($i = 0; $i -lt 12; $i++) {
+      Start-Sleep -Milliseconds 100
+      if ((Get-InteractiveDeskflowCore).Count -gt 0) { break }
+    }
+  }
+} elseif ($Action -eq "stop") {
+  Get-InteractiveDeskflowCore | Stop-Process -Force -ErrorAction SilentlyContinue
+  Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  for ($i = 0; $i -lt 8; $i++) {
+    Start-Sleep -Milliseconds 80
+    if ((Get-InteractiveDeskflowCore).Count -eq 0) { break }
+  }
+}
+
+$proc = Get-InteractiveDeskflowCore | Select-Object -First 1
+$ok = $true
+$err = $null
+if ($Action -eq "start" -and $null -eq $proc) {
+  $ok = $false
+  $err = "deskflow_failed_to_start"
+} elseif ($Action -eq "stop" -and $null -ne $proc) {
+  $ok = $false
+  $err = "process_stop_failed_check_runlevel"
+}
+
+$out = [PSCustomObject]@{
+  ok        = $ok
   action    = $Action
   running   = ($null -ne $proc)
   pid       = if ($proc) { $proc.Id } else { $null }
   sessionId = if ($proc) { $proc.SessionId } else { $null }
-} | ConvertTo-Json -Compress
+}
+if ($err) {
+  $out | Add-Member -NotePropertyName "error" -NotePropertyValue $err
+}
+$out | ConvertTo-Json -Compress
+if (-not $ok) { exit 1 }

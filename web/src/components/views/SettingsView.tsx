@@ -1,7 +1,8 @@
 import { Save } from "lucide-react";
+import { useEffect } from "react";
 import { useConsoleActions } from "../../hooks/useConsoleActions";
 import { useI18n } from "../../i18n";
-import { useConsoleTelemetry } from "../../state";
+import { useConfirm, useConsoleNav, useConsoleTelemetry } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { SettingsModalSkeleton } from "../ui/Skeleton";
 import { StatusChip } from "../ui/StatusChip";
@@ -14,6 +15,8 @@ import { WorkflowSettingsCard } from "./settings/WorkflowSettingsCard";
 
 export function SettingsView() {
   const { t } = useI18n();
+  const requestConfirm = useConfirm();
+  const { registerLeaveGuard } = useConsoleNav();
   const { state, busyAction, handleConfigSaved } = useConsoleTelemetry();
   const { handleRouteUsb } = useConsoleActions();
   const config = state?.config ?? null;
@@ -23,6 +26,29 @@ export function SettingsView() {
     active: true,
     onSaved: handleConfigSaved,
   });
+
+  useEffect(() => {
+    if (!form.isDirty) {
+      registerLeaveGuard(null);
+      return;
+    }
+    registerLeaveGuard(async () =>
+      requestConfirm({
+        tone: "warning",
+        title: t("confirm.discardSettingsTitle"),
+        description: t("confirm.discardSettingsDesc"),
+        confirmLabel: t("confirm.discardSettingsBtn"),
+      })
+    );
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      registerLeaveGuard(null);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [form.isDirty, registerLeaveGuard, requestConfirm, t]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5">

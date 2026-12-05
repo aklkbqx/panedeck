@@ -89,6 +89,9 @@ fn resolve_global_banner(state: &AppState) -> Option<(String, bool)> {
             true,
         ));
     }
+    if let Some(sse_err) = &state.sse_error {
+        return Some((sse_err.clone(), true));
+    }
     if let Some(err) = &state.last_error {
         return Some((format!("{err} (press [r] to retry or [D] Doctor)"), true));
     }
@@ -111,6 +114,7 @@ fn header_left_spans<'a>(state: &'a AppState, show_transport: bool, max_name: us
     } else {
         match &state.transport_mode {
             TransportMode::Daemon { .. } if state.sse_connected => ("Daemon · SSE", theme.emerald),
+            TransportMode::Daemon { .. } if state.sse_error.is_some() => ("Daemon · SSE ERR", theme.crimson),
             TransportMode::Daemon { .. } => ("Daemon · Poll", theme.sky),
             TransportMode::Sim => ("Sim · DDC", theme.emerald),
             TransportMode::Direct => {
@@ -487,5 +491,107 @@ mod tests {
         assert!(out_28.contains("Picture & Sound"));
         assert!(!out_28.contains("[Space]"));
         assert!(out_28.contains("0%") && out_28.contains("100%"));
+    }
+
+    #[test]
+    fn renders_hosts_touchpad_and_compact_46x12_without_clipping_and_shows_sse_fatal_banner() {
+        use crate::http::{self, SseMessage};
+        use crate::tui::app::HostsSubPane;
+        use crate::tui::dispatch::drain_sse_events;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        // 1. Hosts view at 46x12 and 46x16 collapses cleanly to the active sub-pane and shows TOUCHPAD/READY rows.
+        let mut app = sample_state(TuiTheme::truecolor(), true);
+        app.snapshot.hosts_status.insert(
+            "mac-pad".into(),
+            HostRuntimeStatus {
+                host_id: "mac-pad".into(),
+                power_state: "online".into(),
+                remote_provider: "touchpad-only".into(),
+                remote_ready: false,
+                touchpad_ready: Some(true),
+                wake_stage: "idle".into(),
+                ..Default::default()
+            },
+        );
+        app.active_view = TuiView::Hosts;
+        for (w, h) in [(46, 12), (46, 16)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            app.hosts_pane = HostsSubPane::Hosts;
+            term.draw(|f| render_app(f, &mut app)).unwrap();
+            let h_txt = buf_text(term.backend().buffer());
+            assert!(h_txt.contains("win-pc"), "missing win-pc at {w}x{h}:\n{h_txt}");
+            assert!(h_txt.contains("READY"), "missing READY at {w}x{h}:\n{h_txt}");
+            assert!(h_txt.contains("mac-pad"), "missing mac-pad at {w}x{h}:\n{h_txt}");
+            assert!(h_txt.contains("TOUCHPAD"), "missing TOUCHPAD at {w}x{h}:\n{h_txt}");
+
+            app.hosts_pane = HostsSubPane::Sessions;
+            term.draw(|f| render_app(f, &mut app)).unwrap();
+            let s_txt = buf_text(term.backend().buffer());
+            assert!(s_txt.contains("Workstation"), "missing session host at {w}x{h}:\n{s_txt}");
+
+            app.hosts_pane = HostsSubPane::Relays;
+            term.draw(|f| render_app(f, &mut app)).unwrap();
+            let r_txt = buf_text(term.backend().buffer());
+            assert!(r_txt.contains("win-relay"), "missing relay at {w}x{h}:\n{r_txt}");
+        }
+
+        // 2. End-to-end SSE FatalError banner renders in header & global banner on HTTP 401.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            if let Some(mut stream) = listener.incoming().flatten().next() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut sub = http::spawn_sse_listener(format!("http://127.0.0.1:{port}"), Some("bad".into()), stop);
+        let msg = sub.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(msg, SseMessage::FatalError("sse_http_401".into()));
+
+        // Re-seed via a fresh channel check using drain_sse_events
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let handle2 = thread::spawn(move || {
+            if let Some(mut stream) = listener2.incoming().flatten().next() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        let mut sub2 = http::spawn_sse_listener(
+            format!("http://127.0.0.1:{port2}"),
+            Some("bad".into()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        thread::sleep(Duration::from_millis(60));
+        let mut sse_app = sample_state(TuiTheme::truecolor(), true);
+        sse_app.transport_mode = TransportMode::Daemon {
+            base_url: format!("http://127.0.0.1:{port2}"),
+        };
+        drain_sse_events(Some(&sub2), &mut sse_app);
+        // Simulate toast expiry so persistent `sse_error` banner must still show!
+        sse_app.status_toast = None;
+        let mut wide = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        wide.draw(|f| render_app(f, &mut sse_app)).unwrap();
+        let sse_txt = buf_text(wide.backend().buffer());
+        assert!(sse_txt.contains("SSE ERR"), "header missing SSE ERR:\n{sse_txt}");
+        assert!(sse_txt.contains("sse_http_403"), "banner missing sse_http_403:\n{sse_txt}");
+
+        sub.stop();
+        sub2.stop();
+        let _ = handle.join();
+        let _ = handle2.join();
     }
 }

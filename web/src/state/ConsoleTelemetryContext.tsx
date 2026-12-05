@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 import { useI18n, type MessageKey, type TranslationVars } from "../i18n";
 import {
+  fetchDisplayGamma,
   fetchState,
   type ConnectedDisplay,
   type LogEntry,
@@ -25,12 +26,13 @@ import {
   type RealtimeTransport,
 } from "../lib/api";
 import { useConsoleRealtime, type ActiveSyncToast } from "../hooks/useConsoleRealtime";
+import { deriveActiveDisplay, type ActiveDisplayTarget } from "../components/stage/stage-helpers";
 import { useConsoleAuth, type AuthState } from "./ConsoleAuthContext";
 import { useConsoleControls } from "./ConsoleControlsContext";
 import { useConsoleNav } from "./ConsoleNavContext";
 import type { VcpStore } from "./vcp-store";
 
-const EMPTY_DISPLAYS: ConnectedDisplay[] = [];
+export { deriveActiveDisplay, type ActiveDisplayTarget };
 
 const PROGRESS_PHASE_KEYS: Record<string, MessageKey> = {
   checking_display: "progress.checking_display",
@@ -53,13 +55,6 @@ const PROGRESS_PHASE_KEYS: Record<string, MessageKey> = {
   waking_peer: "progress.waking_peer",
   applying_preset: "progress.applying_preset",
 };
-
-export interface ActiveDisplayTarget {
-  id?: string;
-  serviceIndex: number | null;
-  ddcSupported: boolean;
-  transport?: string;
-}
 
 export interface ConsoleTelemetryContextValue {
   state: MonitorStatePayload | null;
@@ -127,54 +122,6 @@ function resolveProgressLabel(
   if (busyAction.startsWith("usb:")) return t("progress.routing_usb");
   if (busyAction.startsWith("input:")) return t("progress.switching_input");
   return t("appToast.applyingHardware");
-}
-
-function deriveActiveDisplay(
-  state: MonitorStatePayload | null,
-  selectedServiceIndex: number | null
-): {
-  displays: ConnectedDisplay[];
-  activeDisplay: ConnectedDisplay | null;
-  activeServiceIndex: number | null;
-  activeDisplayTarget: ActiveDisplayTarget;
-} {
-  const displays = state?.displays ?? EMPTY_DISPLAYS;
-  const activeDisplay =
-    displays.find((d) =>
-      selectedServiceIndex !== null
-        ? (d.serviceIndex ?? d.index) === selectedServiceIndex
-        : (d.serviceIndex ?? d.index) === state?.selectedServiceIndex
-    ) ??
-    displays.find((d) => d.isMain && !d.builtin) ??
-    displays[0] ??
-    null;
-
-  const activeServiceIndex =
-    selectedServiceIndex ?? activeDisplay?.serviceIndex ?? state?.selectedServiceIndex ?? null;
-  const targetServiceIndex = displays.length > 1 ? activeServiceIndex : null;
-  const ddcOnline = Boolean(state?.ddc?.ok && state?.ddc?.responsive !== false);
-  const relayDdcForPrimary =
-    ddcOnline &&
-    state?.ddc?.via === "windows-relay" &&
-    (selectedServiceIndex === null || selectedServiceIndex === 0);
-  const ddcSupported = (activeDisplay ? activeDisplay.ddcSupported : true) || relayDdcForPrimary;
-  const transport = activeDisplay?.ddcSupported
-    ? activeDisplay.transport
-    : relayDdcForPrimary
-      ? "windows-relay"
-      : (activeDisplay?.transport ?? state?.ddc?.transport);
-
-  return {
-    displays,
-    activeDisplay,
-    activeServiceIndex,
-    activeDisplayTarget: {
-      id: activeDisplay?.id,
-      serviceIndex: targetServiceIndex,
-      ddcSupported,
-      transport,
-    },
-  };
 }
 
 function useTelemetryActivity() {
@@ -364,7 +311,9 @@ export function ConsoleTelemetryProvider({ children }: { children: ReactNode }) 
 
   const [selectedServiceIndex, setSelectedServiceIndex] = useState<number | null>(null);
   const selectedServiceRef = useRef<number | null>(null);
+  const activeServiceRef = useRef<number | null>(null);
   const activeDisplayRef = useRef<ActiveDisplayTarget>({ serviceIndex: null, ddcSupported: true });
+  const hydratedGammaKeyRef = useRef<string>("");
 
   const loader = useTelemetryLoader({
     authState,
@@ -382,11 +331,41 @@ export function ConsoleTelemetryProvider({ children }: { children: ReactNode }) 
 
   useEffect(() => {
     selectedServiceRef.current = selectedServiceIndex;
-  }, [selectedServiceIndex]);
+    activeServiceRef.current = derived.activeServiceIndex;
+  }, [derived.activeServiceIndex, selectedServiceIndex]);
 
   useEffect(() => {
     activeDisplayRef.current = derived.activeDisplayTarget;
   }, [derived.activeDisplayTarget]);
+
+  useEffect(() => {
+    if (authState !== "unlocked" || !loader.state) return;
+    if (derived.activeDisplayTarget.ddcSupported) {
+      hydratedGammaKeyRef.current = "";
+      return;
+    }
+    const epoch = vcpStore.getDisplayEpoch();
+    const targetId = derived.activeDisplayTarget.id;
+    const gammaKey = `${epoch}:${targetId ?? derived.activeServiceIndex ?? "default"}`;
+    if (hydratedGammaKeyRef.current === gammaKey) return;
+    hydratedGammaKeyRef.current = gammaKey;
+    let cancelled = false;
+    void fetchDisplayGamma(targetId).then((res) => {
+      if (cancelled || !res.ok || typeof res.brightness !== "number") return;
+      if (vcpStore.getDisplayEpoch() !== epoch) return;
+      vcpStore.applyConfirmedVcp("0x10", res.brightness);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authState,
+    derived.activeDisplayTarget.ddcSupported,
+    derived.activeDisplayTarget.id,
+    derived.activeServiceIndex,
+    loader.state,
+    vcpStore,
+  ]);
 
   const handleSessionRevoked = useCallback(() => {
     loader.hasStateRef.current = false;
@@ -400,6 +379,7 @@ export function ConsoleTelemetryProvider({ children }: { children: ReactNode }) 
   const { realtimeStatus, realtimeTransport, realtimeRef } = useConsoleRealtime({
     authState,
     selectedServiceRef,
+    activeServiceRef,
     busyActionRef: activity.busyActionRef,
     tRef,
     hasStateRef: loader.hasStateRef,

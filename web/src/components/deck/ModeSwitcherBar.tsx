@@ -185,10 +185,10 @@ export function ModeSwitcherBar({
         ))}
       </div>
 
-      {/* Unified Utility Row: Swap Sides + Peer Status / Wake Windows Quick Pill */}
-      {(pbpEnabled || peerConfigured || hasHosts) && (
+      {/* Unified Utility Row: Swap Sides (Split PBP only) + Peer Status / Wake Windows Quick Pill */}
+      {((pbpEnabled && activeMode === "split") || peerConfigured || hasHosts) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          {pbpEnabled ? (
+          {pbpEnabled && activeMode === "split" ? (
             <ActionButton
               variant="ghost"
               size="xs"

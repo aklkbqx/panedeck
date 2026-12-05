@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn macos_shim_reports_clean_json_error_on_buffer_overflow() {
-        let c_cmd = CString::new("audio-devices").unwrap();
+        let c_cmd = CString::new("gamma-get").unwrap();
         let ptrs = [c_cmd.as_ptr()];
         let mut tiny = vec![0u8; 64];
         let rc = unsafe {
@@ -106,11 +106,8 @@ mod tests {
         };
         let nul = tiny.iter().position(|&b| b == 0).unwrap_or(tiny.len());
         let text = String::from_utf8_lossy(&tiny[..nul]).to_string();
-        if rc != 0 {
-            assert_eq!(text, "{\"ok\":false,\"error\":\"macos_shim_output_overflow\"}");
-        } else {
-            assert!(text.starts_with('{') && text.ends_with('}'));
-        }
+        assert_ne!(rc, 0, "expected overflow rc!=0, got: {text}");
+        assert_eq!(text, "{\"ok\":false,\"error\":\"macos_shim_output_overflow\"}");
     }
 
     #[test]

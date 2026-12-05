@@ -352,4 +352,48 @@ describe("Web UI HeroUI v3, CSP & No-Built-in-Widgets Invariants", () => {
     }
     expect(forbidden).toEqual([]);
   });
+
+  it("enforces unified Split-Pane P brand mark across PaneDeckLogo.tsx and web/public icons", () => {
+    const canonicalPaths = [
+      "M 7.2 3.5 H 13.4 A 1.4 1.4 0 0 1 14.8 4.9 V 18.1 A 1.4 1.4 0 0 1 13.4 19.5 H 10.6 A 1.4 1.4 0 0 0 9.2 20.9 V 26.3 A 2.2 2.2 0 0 1 7.0 28.5 H 5.2 A 2.2 2.2 0 0 1 3 26.3 V 7.7 A 4.2 4.2 0 0 1 7.2 3.5 Z",
+      "M 18.6 3.5 H 24.8 A 4.2 4.2 0 0 1 29 7.7 V 15.3 A 4.2 4.2 0 0 1 24.8 19.5 H 18.6 A 1.4 1.4 0 0 1 17.2 18.1 V 4.9 A 1.4 1.4 0 0 1 18.6 3.5 Z",
+      "M 13.4 22.1 H 27.2 A 1.8 1.8 0 0 1 29 23.9 V 24.9 A 3.6 3.6 0 0 1 25.4 28.5 H 13.4 A 1.8 1.8 0 0 1 11.6 26.7 V 23.9 A 1.8 1.8 0 0 1 13.4 22.1 Z",
+    ];
+
+    const logoSrc = readFileSync(join(WEB_SRC, "components", "PaneDeckLogo.tsx"), "utf8");
+    expect(logoSrc).toContain('viewBox="0 0 32 32"');
+    expect(logoSrc).toContain("var(--ink)");
+    expect(logoSrc).toContain("var(--signal)");
+    expect(logoSrc).toContain("#CAA278");
+    expect(logoSrc).toContain("#7E5731");
+    for (const d of canonicalPaths) {
+      expect(logoSrc).toContain(d);
+    }
+
+    const svgExpectations: Array<[string, string]> = [
+      ["icon.svg", 'fill="#090A0C"'],
+      ["icon-light.svg", 'fill="#FFFFFF"'],
+      ["icon-mono.svg", 'fill="currentColor"'],
+    ];
+    for (const [file, requiredToken] of svgExpectations) {
+      const svg = readFileSync(join(WEB_ROOT, "public", file), "utf8");
+      expect(svg).toContain(requiredToken);
+      for (const d of canonicalPaths) {
+        expect(svg).toContain(d);
+      }
+    }
+
+    const pngExpectations: Array<[string, number, number]> = [
+      ["icon-192.png", 192, 192],
+      ["icon-512.png", 512, 512],
+      ["icon-maskable-512.png", 512, 512],
+      ["apple-touch-icon.png", 180, 180],
+    ];
+    for (const [file, expectedW, expectedH] of pngExpectations) {
+      const buf = readFileSync(join(WEB_ROOT, "public", file));
+      expect(buf.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+      expect(buf.readUInt32BE(16)).toBe(expectedW);
+      expect(buf.readUInt32BE(20)).toBe(expectedH);
+    }
+  });
 });

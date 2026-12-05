@@ -34,6 +34,7 @@ function useDesktopCanvasState(props: RemoteDesktopCanvasProps) {
   const [avoidNotch, setAvoidNotch] = useState(false);
   const [autoFollowCursor, setAutoFollowCursor] = useState(true);
   const [loupeEnabled, setLoupeEnabledRaw] = useState(readStoredLoupeEnabled);
+  const [twoFingerPan, setTwoFingerPan] = useState(false);
   const [stageMetrics, setStageMetrics] = useState<{ width: number; height: number } | null>(null);
 
   const setLoupeEnabled = useCallback((next: boolean) => {
@@ -60,6 +61,8 @@ function useDesktopCanvasState(props: RemoteDesktopCanvasProps) {
     inputMode: remote.inputMode,
     sensitivity: remote.touchpadSensitivity,
     zoom: viewport.transform.zoom,
+    naturalScroll: remote.naturalScroll,
+    twoFingerPan,
     projectPoint: viewport.clientPointToNormalized,
     onMouseRel: (dx, dy) => {
       remote.sendMouseRel(dx, dy);
@@ -96,6 +99,8 @@ function useDesktopCanvasState(props: RemoteDesktopCanvasProps) {
     setAutoFollowCursor,
     loupeEnabled,
     setLoupeEnabled,
+    twoFingerPan,
+    setTwoFingerPan,
     setStageMetrics,
   };
 }
@@ -169,6 +174,11 @@ export function RemoteDesktopCanvas(props: RemoteDesktopCanvasProps) {
         onToggleAvoidNotch={s.setAvoidNotch}
         loupeEnabled={s.loupeEnabled}
         onToggleLoupe={s.setLoupeEnabled}
+        naturalScroll={remote.naturalScroll}
+        onToggleNaturalScroll={remote.setNaturalScroll}
+        showTwoFingerPan={remote.inputMode === "direct" && viewport.transform.zoom > 1.02}
+        twoFingerPan={s.twoFingerPan}
+        onToggleTwoFingerPan={s.setTwoFingerPan}
         displayInfo={remote.displayInfo}
         activeMonitorId={viewport.activeMonitorId}
         onSelectMonitor={viewport.setActiveMonitorId}

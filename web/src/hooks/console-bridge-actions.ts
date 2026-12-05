@@ -133,7 +133,7 @@ export async function runSwapLayout(cs: ConsoleActionDeps) {
   } finally {
     setBusyAction(null);
   }
-  if (res.ok) {
+  if (res.ok && res.pbpSwapped !== false) {
     setState((prev) =>
       prev
         ? {
@@ -155,7 +155,12 @@ export async function runSwapLayout(cs: ConsoleActionDeps) {
     }
     scheduleQuietRefresh(450);
   } else {
-    toast.error(t("appToast.swapFailed", { error: res.error ?? "error" }), { id: toastId });
+    toast.error(
+      res.pbpSwapped === false && !res.error
+        ? t("appToast.swapPbpFailed")
+        : t("appToast.swapFailed", { error: res.error ?? "pbp_swap_failed" }),
+      { id: toastId }
+    );
   }
 }
 

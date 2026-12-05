@@ -131,7 +131,7 @@ async function handleFirstFrameAuth(
 
   const remoteSessionId = consumed.session.remoteSessionId;
   state.authenticating = true;
-  deferProviderFramesUntilAuth(remoteSessionId);
+  deferProviderFramesUntilAuth(remoteSessionId, raw);
   let attached: Awaited<ReturnType<RemoteController["attachSignalSocket"]>>;
   try {
     attached = await controller.attachSignalSocket(
@@ -142,12 +142,12 @@ async function handleFirstFrameAuth(
     );
   } catch (err) {
     state.authenticating = false;
-    discardPendingProviderFrames(remoteSessionId);
+    discardPendingProviderFrames(remoteSessionId, raw);
     throw err;
   }
   state.authenticating = false;
   if (!attached.ok || state.closed) {
-    discardPendingProviderFrames(remoteSessionId);
+    discardPendingProviderFrames(remoteSessionId, raw);
     const errReason = attached.ok ? "socket_closed_during_attach" : attached.error;
     ctx.auth.audit.record({
       kind: "remote_session_auth",
@@ -179,7 +179,7 @@ async function handleFirstFrameAuth(
     idleTimeoutSec: Math.round(attached.session.idleTimeoutMs / 1000),
     hardExpiresAt: new Date(attached.session.hardExpiresAtMs).toISOString(),
   });
-  flushPendingProviderFrames(attached.session.remoteSessionId);
+  flushPendingProviderFrames(attached.session.remoteSessionId, raw);
 }
 
 async function handleClipboardSignal(

@@ -9,7 +9,8 @@ import {
   type UsbHubStatus,
   type VcpValueEntry,
 } from "../ddc";
-import { matchMonitorProfile, resolveEffectiveDisplayName } from "../profiles";
+import type { KnownRelayHealth } from "../hosts/status-probe";
+import { matchMonitorProfile, resolveEffectiveDisplayName, type MonitorProfile } from "../profiles";
 import { hostLabel, isPbpVcpActive, type ActiveMode, type AppContext } from "./context";
 import {
   BRIDGE_CACHE_TTL_MS,
@@ -25,6 +26,7 @@ import {
   invalidateStateProbeCaches,
   readCachedAudio,
   readCachedDisplay,
+  readCachedGamma,
   readCachedKvm,
   readCachedPeerHealth,
   readCachedPrimaryHealth,
@@ -50,17 +52,53 @@ export {
 
 const BASE_PEER_VCP_CODES = ["0x60", "0x10", "0x12", "0x62", "0x14", "0xDC", "0x8D"];
 
+function deriveProvisionalProfile(
+  display: { name?: string; edidPnp?: string; edidProductCode?: string },
+  config: MonitorConfig,
+  capabilitiesRaw?: string
+): MonitorProfile {
+  return matchMonitorProfile({
+    displayName: resolveEffectiveDisplayName(display.name ?? "", config.monitorName),
+    edidPnp: display.edidPnp,
+    edidProductCode: display.edidProductCode,
+    configuredProfileId: config.profileId,
+    capabilitiesRaw,
+    ddcResponsive: true,
+  }).profile;
+}
+
+function syncQuietMetaFromDisplay(ctx: AppContext, disp: unknown): void {
+  if (!disp || typeof disp !== "object") return;
+  const rec = disp as Record<string, unknown>;
+  const remMs =
+    typeof rec.ddcQuietRemainingMs === "number" && rec.ddcQuietRemainingMs > 0
+      ? rec.ddcQuietRemainingMs
+      : typeof rec.ddcQuietUntilMs === "number"
+        ? rec.ddcQuietUntilMs - Date.now()
+        : 0;
+  if (remMs > 0) ctx.armLocalDdcQuietWindow(remMs);
+}
+
 function applySelectedDisplay(
   display: DisplaySummary,
   selectedDisp: ConnectedDisplay | null,
   requestedSvc: number | null,
-  hasDisplayInspector: boolean
+  hasDisplayInspector: boolean,
+  config: MonitorConfig,
+  capabilitiesRaw?: string
 ): DisplaySummary {
   const edidMissing = Boolean(display.edidMissing || selectedDisp?.edidMissing);
   if (edidMissing) return { ...display, edidMissing: true, physicalCount: 0 };
   if (!selectedDisp || (requestedSvc === null && hasDisplayInspector)) return display;
   const selW = selectedDisp.pixelWidth ?? display.pixelWidth;
   const selH = selectedDisp.pixelHeight ?? display.pixelHeight;
+  const edidPnp = selectedDisp.edidPnp ?? display.edidPnp;
+  const edidProductCode = selectedDisp.modelHex ?? display.edidProductCode;
+  const profile = deriveProvisionalProfile(
+    { name: selectedDisp.name, edidPnp, edidProductCode },
+    config,
+    capabilitiesRaw
+  );
   return {
     ...display,
     name: selectedDisp.name,
@@ -74,9 +112,9 @@ function applySelectedDisplay(
     pixelWidth: selW,
     pixelHeight: selH,
     mirrored: selectedDisp.mirrored,
-    pbpDetected: computePbpDetected({ asleep: selectedDisp.asleep, pixelWidth: selW, pixelHeight: selH }),
-    edidPnp: selectedDisp.edidPnp ?? display.edidPnp,
-    edidProductCode: selectedDisp.modelHex ?? display.edidProductCode,
+    pbpDetected: computePbpDetected({ asleep: selectedDisp.asleep, pixelWidth: selW, pixelHeight: selH }, profile),
+    edidPnp,
+    edidProductCode,
     aspectRatio: selectedDisp.aspectRatio || display.aspectRatio,
   };
 }
@@ -101,13 +139,19 @@ async function resolveDdcWithPeerFallback(
   const startEpoch = opts.cache.epoch;
   const startGen = ctx.runtime.transitionGen;
 
-  if (!opts.localQuietNow && !opts.primaryAsleepSkipped && (!opts.peerHealth.reachable || !ctx.isLocalDdcSilentFast(opts.config))) {
+  let localHadQuietErr =
+    opts.localQuietNow ||
+    ctx.syncAgentQuietIfPresent(status as unknown as Record<string, unknown>);
+
+  if (!localHadQuietErr && !opts.primaryAsleepSkipped && (!opts.peerHealth.reachable || !ctx.isLocalDdcSilentFast(opts.config))) {
     if (!opts.peerHealth.reachable) ctx.markLocalDdcAlive();
     if (opts.skippedLocal) {
       attemptedLocal = true;
       const t0 = Date.now();
       status = { ...((await ctx.ddc.run(opts.ddcArgs)) as unknown as DdcStatusResponse) };
       extraDdcMs += Date.now() - t0;
+      localHadQuietErr =
+        ctx.syncAgentQuietIfPresent(status as unknown as Record<string, unknown>) || localHadQuietErr;
     }
   }
 
@@ -144,7 +188,9 @@ async function resolveDdcWithPeerFallback(
       Boolean(values?.["0x60"]) &&
       (!localDegraded || Boolean(values?.["0x10"]) || Object.keys(values ?? {}).length > localKeys.length);
     if (peerRichEnough && values) {
-      if (attemptedLocal) ctx.markLocalDdcSilent();
+      if (attemptedLocal && !localHadQuietErr && !ctx.isLocalDdcQuiet()) {
+        ctx.markLocalDdcSilent(status.error);
+      }
       status.ok = true;
       status.responsive = true;
       status.via = "windows-relay";
@@ -164,14 +210,22 @@ async function resolveDdcWithPeerFallback(
       delete status.error;
       return { status, extraDdcMs };
     }
-    if (!attemptedLocal && !opts.localQuietNow && !opts.primaryAsleepSkipped) {
+    if (!attemptedLocal && !localHadQuietErr && !ctx.isLocalDdcQuiet() && !opts.primaryAsleepSkipped) {
       ctx.markLocalDdcAlive();
       const t0 = Date.now();
       status = { ...((await ctx.ddc.run(opts.ddcArgs)) as unknown as DdcStatusResponse) };
       extraDdcMs += Date.now() - t0;
+      const fallbackQuietErr = ctx.syncAgentQuietIfPresent(status as unknown as Record<string, unknown>);
       if (status.ok) {
         status.via = "local";
         delete status.error;
+      }
+      if (!fallbackQuietErr && !opts.full && opts.cache.epoch === startEpoch && ctx.runtime.transitionGen === startGen) {
+        ctx.runtime.cachedFastDdc = {
+          key: opts.stateKey,
+          value: { ...(status as unknown as Record<string, unknown>) },
+          at: Date.now(),
+        };
       }
     }
   } else if (localDegraded) {
@@ -207,6 +261,10 @@ function resolveActiveMode(
       return "mac";
     }
     if (currentInput === config.modes.windows.inputVcp) {
+      if (status.via !== "windows-relay" && !display.asleep && display.physicalCount > 0 && usbHub.hubAttachedToMac) {
+        ctx.runtime.lastConfirmedMode = "mac";
+        return "mac";
+      }
       ctx.runtime.lastConfirmedMode = "windows";
       return "windows";
     }
@@ -244,7 +302,9 @@ export function annotateRelayDisplaySupport(
 
 function deriveDisplaySummaryFromConnected(
   displays: ConnectedDisplay[],
-  selectedDisp: ConnectedDisplay | null
+  selectedDisp: ConnectedDisplay | null,
+  config: MonitorConfig,
+  capabilitiesRaw?: string
 ): DisplaySummary | null {
   if (displays.length === 0) return null;
   const external = displays.filter((d) => !d.builtin);
@@ -282,6 +342,11 @@ function deriveDisplaySummaryFromConnected(
   const physicalCount = sameModelPanels.length || (primary.asleep ? 0 : 1);
   const mirrored = sameModelPanels.some((d) => d.mirrored) || primary.mirrored;
   const ghostExtendedRisk = !primary.asleep && sameModelPanels.length >= 2 && !mirrored;
+  const profile = deriveProvisionalProfile(
+    { name: primary.name, edidPnp: primary.edidPnp, edidProductCode: primary.modelHex },
+    config,
+    capabilitiesRaw
+  );
   return {
     name: primary.name,
     resolution:
@@ -296,11 +361,14 @@ function deriveDisplaySummaryFromConnected(
     edidMissing: false,
     mirrored,
     ghostExtendedRisk,
-    pbpDetected: computePbpDetected({
-      asleep: primary.asleep,
-      pixelWidth: primary.pixelWidth,
-      pixelHeight: primary.pixelHeight,
-    }),
+    pbpDetected: computePbpDetected(
+      {
+        asleep: primary.asleep,
+        pixelWidth: primary.pixelWidth,
+        pixelHeight: primary.pixelHeight,
+      },
+      profile
+    ),
     edidPnp: primary.edidPnp,
     edidProductCode: primary.modelHex,
     aspectRatio: primary.aspectRatio || "16:9",
@@ -315,13 +383,28 @@ function selectTargetDisplay(displays: ConnectedDisplay[], requestedSvc: number 
   );
 }
 
+function toKnownRelayHealth(health: PeerHealth): KnownRelayHealth {
+  return {
+    reachable: health.reachable,
+    latencyMs: health.latencyMs,
+    capabilities: health.capabilities,
+    ...(health.inputEnabled !== undefined ? { inputEnabled: health.inputEnabled } : {}),
+    ...(health.openRemotePorts !== undefined ? { openRemotePorts: health.openRemotePorts } : {}),
+    ...(health.remoteReady !== undefined ? { remoteReady: health.remoteReady } : {}),
+    ...(health.lockScreenActive !== undefined ? { lockScreenActive: health.lockScreenActive } : {}),
+    ...(health.activeDisplay !== undefined ? { activeDisplay: health.activeDisplay } : {}),
+    ...(health.powerCapabilities !== undefined ? { powerCapabilities: health.powerCapabilities } : {}),
+    ...(health.authVerified !== undefined ? { authVerified: health.authVerified } : {}),
+  };
+}
+
 function buildKnownRelaysMap(peerHealth: PeerHealth, primaryHealth: PeerHealth) {
-  const known = new Map<string, { reachable: boolean; latencyMs?: number; capabilities?: string[] }>();
+  const known = new Map<string, KnownRelayHealth>();
   if (peerHealth.configured && peerHealth.url) {
-    known.set(peerHealth.url, { reachable: peerHealth.reachable, latencyMs: peerHealth.latencyMs, capabilities: peerHealth.capabilities });
+    known.set(peerHealth.url, toKnownRelayHealth(peerHealth));
   }
   if (primaryHealth.configured && primaryHealth.url) {
-    known.set(primaryHealth.url, { reachable: primaryHealth.reachable, latencyMs: primaryHealth.latencyMs, capabilities: primaryHealth.capabilities });
+    known.set(primaryHealth.url, toKnownRelayHealth(primaryHealth));
   }
   return known;
 }
@@ -335,6 +418,7 @@ function startParallelSnapshotProbes(
   ctx: AppContext,
   opts: {
     config: MonitorConfig; cache: SnapshotProbeCache; ddcArgs: string[]; stateKey: string;
+    requestedSvc: number | null;
     full: boolean; bypass: boolean; localSilentNow: boolean; localQuietNow: boolean;
     shouldSpeculatePeer: boolean; pbpKey: string | undefined;
   }
@@ -349,26 +433,80 @@ function startParallelSnapshotProbes(
       })
     )
   );
+  const usbP = timed(() => readCachedUsb(ctx, opts.config, opts.cache, opts.bypass));
+  const dispP = ctx.deps.displayInspector
+    ? timed(() => readCachedDisplay(ctx, opts.cache, opts.bypass))
+    : Promise.resolve({ value: null as DisplaySummary | null, ms: 0 });
+  const displaysP = timed(() =>
+    readConnectedDisplays(ctx, {
+      full: opts.full,
+      bypass: opts.bypass,
+      skipProbe: !opts.full || opts.localSilentNow || opts.localQuietNow,
+    })
+  );
+  const kvmP = timed(() => readCachedKvm(ctx, opts.config, opts.cache, opts.bypass));
+  const audioP = timed(() => readCachedAudio(ctx, opts.config, opts.cache, opts.bypass));
+  const specPeerP = opts.shouldSpeculatePeer
+    ? timed(() => ctx.readPeerVcpBatch(opts.config, peerCodesFor(opts.pbpKey), 1800))
+    : Promise.resolve({ value: null as Record<string, VcpValueEntry> | null, ms: 0 });
+
+  const needPreDdcDisplayGate =
+    !opts.localSilentNow &&
+    !opts.localQuietNow &&
+    (!ctx.runtime.cachedDisplays || opts.bypass || opts.cache.lastDisplayEdidMissing);
+
+  const ddcP = needPreDdcDisplayGate
+    ? (async () => {
+        const [dispRes, dispsRes] = await Promise.all([dispP, displaysP]);
+        const preSelected = selectTargetDisplay(dispsRes.value, opts.requestedSvc);
+        const preDerived = deriveDisplaySummaryFromConnected(
+          dispsRes.value,
+          preSelected,
+          opts.config,
+          ctx.runtime.cachedCaps?.capabilities
+        );
+        const preDispLooksOffline =
+          !dispRes.value ||
+          dispRes.value.name === "Primary Host Offline" ||
+          ((dispRes.value.asleep || dispRes.value.physicalCount === 0) &&
+            Boolean(preDerived && !preDerived.asleep && preDerived.physicalCount > 0));
+        const preBase =
+          dispRes.value && !preDispLooksOffline
+            ? dispRes.value
+            : preDerived ?? dispRes.value;
+        if (preBase) {
+          syncQuietMetaFromDisplay(ctx, preBase);
+          const preDisplay = applySelectedDisplay(
+            preBase,
+            preSelected,
+            opts.requestedSvc,
+            Boolean(ctx.deps.displayInspector),
+            opts.config,
+            ctx.runtime.cachedCaps?.capabilities
+          );
+          ctx.syncDisplaySignature(preDisplay);
+          opts.cache.lastDisplayAsleep = Boolean(preDisplay.asleep && preDisplay.physicalCount === 0);
+          opts.cache.lastDisplayEdidMissing = Boolean(preDisplay.edidMissing);
+        }
+        return timed(() =>
+          readFastDdcStatus(ctx, {
+            ...opts,
+            localQuietNow: opts.localQuietNow || ctx.isLocalDdcQuiet(),
+          })
+        );
+      })()
+    : timed(() => readFastDdcStatus(ctx, opts));
+
   const coreProbes = Promise.all([
-    timed(() => readFastDdcStatus(ctx, opts)),
-    timed(() => readCachedUsb(ctx, opts.config, opts.cache, opts.bypass)),
-    ctx.deps.displayInspector
-      ? timed(() => readCachedDisplay(ctx, opts.cache, opts.bypass))
-      : Promise.resolve({ value: null as DisplaySummary | null, ms: 0 }),
-    timed(() =>
-      readConnectedDisplays(ctx, {
-        full: opts.full,
-        bypass: opts.bypass,
-        skipProbe: !opts.full || opts.localSilentNow || opts.localQuietNow,
-      })
-    ),
+    ddcP,
+    usbP,
+    dispP,
+    displaysP,
     peerP,
     primaryP,
-    timed(() => readCachedKvm(ctx, opts.config, opts.cache, opts.bypass)),
-    timed(() => readCachedAudio(ctx, opts.config, opts.cache, opts.bypass)),
-    opts.shouldSpeculatePeer
-      ? timed(() => ctx.readPeerVcpBatch(opts.config, peerCodesFor(opts.pbpKey), 1800))
-      : Promise.resolve({ value: null as Record<string, VcpValueEntry> | null, ms: 0 }),
+    kvmP,
+    audioP,
+    specPeerP,
   ]);
   return { coreProbes, hostsStatusP };
 }
@@ -402,18 +540,24 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
     (localSilentNow || localQuietNow) && isPrimaryQuery && ctx.isPeerRelayConfigured(config) && !peerCachedWarm;
 
   const { coreProbes, hostsStatusP } = startParallelSnapshotProbes(ctx, {
-    config, cache, ddcArgs, stateKey: opts.stateKey, full: opts.full, bypass,
+    config, cache, ddcArgs, stateKey: opts.stateKey, requestedSvc, full: opts.full, bypass,
     localSilentNow, localQuietNow, shouldSpeculatePeer, pbpKey,
   });
   const [ddcR, usbR, dispR, dispsR, peerR, primaryR, kvmR, audioR, specPeerR] = await coreProbes;
 
   const skippedLocal = Boolean((ddcR.value as Record<string, unknown>).skippedLocal);
   const primaryAsleepSkipped = Boolean((ddcR.value as Record<string, unknown>).primaryAsleep);
+  ctx.syncAgentQuietIfPresent(ddcR.value);
   delete (ddcR.value as Record<string, unknown>).skippedLocal;
   delete (ddcR.value as Record<string, unknown>).quietWindow;
   delete (ddcR.value as Record<string, unknown>).primaryAsleep;
   const selectedDisp = selectTargetDisplay(dispsR.value, requestedSvc);
-  const derived = deriveDisplaySummaryFromConnected(dispsR.value, selectedDisp);
+  const derived = deriveDisplaySummaryFromConnected(
+    dispsR.value,
+    selectedDisp,
+    config,
+    ctx.runtime.cachedCaps?.capabilities
+  );
   const dispLooksOffline =
     !dispR.value ||
     dispR.value.name === "Primary Host Offline" ||
@@ -432,10 +576,19 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
     baseDisplay = fallbackDisp.value;
     displayMs = fallbackDisp.ms;
   }
-  let display = applySelectedDisplay(baseDisplay, selectedDisp, requestedSvc, Boolean(ctx.deps.displayInspector));
+  syncQuietMetaFromDisplay(ctx, baseDisplay);
+  let display = applySelectedDisplay(
+    baseDisplay,
+    selectedDisp,
+    requestedSvc,
+    Boolean(ctx.deps.displayInspector),
+    config,
+    ctx.runtime.cachedCaps?.capabilities
+  );
   ctx.syncDisplaySignature(display);
   const primaryAsleepNow = Boolean(display.asleep && display.physicalCount === 0);
   cache.lastDisplayAsleep = primaryAsleepNow;
+  cache.lastDisplayEdidMissing = Boolean(display.edidMissing);
 
   const resolved = await resolveDdcWithPeerFallback(ctx, {
     config, cache, ddcArgs, status: ddcR.value as unknown as DdcStatusResponse, skippedLocal,
@@ -463,10 +616,28 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
     display = { ...display, pbpDetected: true };
   }
 
+  let finalStatus: DdcStatusResponse & { gammaBrightness?: number } = status;
+  if (!status.ok && !display.asleep && (selectedDisp ? selectedDisp.ddcSupported === false : matchedProfile.tier === 4)) {
+    const t0 = Date.now();
+    const gamma = await readCachedGamma(ctx, cache, selectedDisp?.id, bypass);
+    ddcR.ms += Date.now() - t0;
+    if (typeof gamma === "number") {
+      finalStatus = {
+        ...status,
+        transport: "software-gamma",
+        gammaBrightness: gamma,
+        values: {
+          ...status.values,
+          "0x10": { code: 0x10, current: gamma, max: 100, type: 0 },
+        },
+      };
+    }
+  }
+
   const hostsStatusR = await hostsStatusP;
-  const activeMode = resolveActiveMode(ctx, config, status, display, usbR.value, pbpKey);
+  const activeMode = resolveActiveMode(ctx, config, finalStatus, display, usbR.value, pbpKey);
   const resolvedServiceIndex =
-    requestedSvc !== null ? requestedSvc : selectedDisp?.serviceIndex ?? (typeof status.serviceIndex === "number" ? status.serviceIndex : null);
+    requestedSvc !== null ? requestedSvc : selectedDisp?.serviceIndex ?? (typeof finalStatus.serviceIndex === "number" ? finalStatus.serviceIndex : null);
   const totalMs = Date.now() - startedAt;
   ctx.logger.observeStateFetch(totalMs);
   const timings = { totalMs, ddcMs: ddcR.ms, displayMs, usbMs: usbR.ms, kvmMs: kvmR.ms, audioMs: audioR.ms, peerMs: peerR.ms, hostsMs: hostsStatusR.ms };
@@ -484,6 +655,6 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
     display, displays, selectedServiceIndex: resolvedServiceIndex, usbHub: usbR.value,
     kvm: { ...kvmR.value, provider: kvmR.value.provider ?? config.modules.kvmProvider },
     audio: { ...audioR.value, provider: audioR.value.provider ?? config.modules.audioProvider },
-    ddc: status, timings, config: redactConfig(config),
+    ddc: finalStatus, timings, config: redactConfig(config),
   };
 }

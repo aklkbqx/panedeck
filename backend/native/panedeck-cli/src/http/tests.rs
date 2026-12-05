@@ -300,3 +300,233 @@ fn parses_sse_events_from_loopback_stream() {
     sub.stop();
     let _ = handle.join();
 }
+
+#[test]
+fn allows_tailscale_ula_link_local_and_mdns_local_hosts() {
+    // Tailscale / RFC6598 100.64.0.0/10
+    assert!(is_private_or_loopback_host("100.64.0.1"));
+    assert!(is_private_or_loopback_host("100.100.100.100"));
+    assert!(is_private_or_loopback_host("100.127.255.254"));
+    assert!(!is_private_or_loopback_host("100.63.255.255"));
+    assert!(!is_private_or_loopback_host("100.128.0.1"));
+    // IPv4 link-local / cloud metadata remains blocked
+    assert!(!is_private_or_loopback_host("169.254.169.254"));
+    // IPv6 ULA (fc00::/7), link-local (fe80::/10), and mapped CGNAT
+    assert!(is_private_or_loopback_host("fc00::1"));
+    assert!(is_private_or_loopback_host("fd12:3456::1"));
+    assert!(is_private_or_loopback_host("fe80::1"));
+    assert!(is_private_or_loopback_host("fe80::1%en0"));
+    assert!(is_private_or_loopback_host("febf::1"));
+    assert!(is_private_or_loopback_host("::ffff:100.64.1.2"));
+    assert!(!is_private_or_loopback_host("fec0::1"));
+    assert!(!is_private_or_loopback_host("2001:db8::1"));
+    assert!(!is_private_or_loopback_host("::ffff:8.8.8.8"));
+    // mDNS .local hostnames
+    assert!(is_private_or_loopback_host("hub.local"));
+    assert!(is_private_or_loopback_host("Mac-mini.local."));
+    assert!(!is_private_or_loopback_host(".local"));
+    assert!(!is_private_or_loopback_host("..local"));
+    assert!(!is_private_or_loopback_host("hub.local.evil.com"));
+}
+
+#[test]
+fn emits_cacert_in_curl_config_when_configured() {
+    let json_cfg = curl::build_curl_json_config_with_ca(
+        "GET",
+        "https://hub.local:3190/api/health",
+        Some("tok"),
+        None,
+        Duration::from_secs(2),
+        Some("/etc/ssl/certs/panedeck-\"ca\".pem"),
+    );
+    assert!(json_cfg.contains("cacert = \"/etc/ssl/certs/panedeck-\\\"ca\\\".pem\""));
+
+    let sse_cfg = curl::build_curl_sse_config_with_ca(
+        "https://hub.local:3190/api/events",
+        Some("tok"),
+        Some("/tmp/panedeck-ca.pem"),
+    );
+    assert!(sse_cfg.contains("cacert = \"/tmp/panedeck-ca.pem\""));
+
+    let without_ca = curl::build_curl_json_config_with_ca(
+        "GET",
+        "https://hub.local:3190/api/health",
+        None,
+        None,
+        Duration::from_secs(2),
+        Some("   "),
+    );
+    assert!(!without_ca.contains("cacert ="));
+}
+
+#[test]
+fn sse_listener_stops_without_retrying_on_terminal_errors() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for (status_line, expected_err) in [
+        ("401 Unauthorized", "sse_http_401"),
+        ("403 Forbidden", "sse_http_403"),
+        ("404 Not Found", "sse_http_404"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        let stop_srv = Arc::new(AtomicBool::new(false));
+        let stop_srv_bg = stop_srv.clone();
+        listener.set_nonblocking(true).unwrap();
+
+        let handle = thread::spawn(move || {
+            while !stop_srv_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf);
+                        let resp = format!(
+                            "HTTP/1.1 {status_line}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut sub = spawn_sse_listener(format!("http://127.0.0.1:{port}"), Some("bad-tok".into()), stop);
+        let msg = sub.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(msg, SseMessage::FatalError(expected_err.to_string()));
+        // Confirm SSE worker exits cleanly (channel closed) after 1 attempt without retrying.
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            sub.recv_timeout(Duration::from_millis(200)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+        stop_srv.store(true, Ordering::Relaxed);
+        sub.stop();
+        let _ = handle.join();
+    }
+
+    // Policy error on public HTTP with bearer token is also immediately terminal.
+    let stop_pub = Arc::new(AtomicBool::new(false));
+    let mut sub_pub = spawn_sse_listener(
+        "http://8.8.8.8:3190".to_string(),
+        Some("secret-token".to_string()),
+        stop_pub,
+    );
+    let pub_msg = sub_pub.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        pub_msg,
+        SseMessage::FatalError("refused_plaintext_bearer_on_public_http".to_string())
+    );
+    sub_pub.stop();
+
+    assert!(sse::is_terminal_sse_error("sse_http_401"));
+    assert!(sse::is_terminal_sse_error("sse_http_403"));
+    assert!(sse::is_terminal_sse_error("sse_http_404"));
+    assert!(sse::is_terminal_sse_error("invalid_http_path_characters"));
+    assert!(!sse::is_terminal_sse_error("sse_http_408"));
+    assert!(!sse::is_terminal_sse_error("sse_http_429"));
+    assert!(!sse::is_terminal_sse_error("sse_http_502"));
+}
+
+#[test]
+fn sse_parsers_reset_event_on_empty_block_and_preserve_data_spaces() {
+    let raw_stream = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: text/event-stream\r\n",
+        "Connection: close\r\n\r\n",
+        "event: custom\n",
+        "\n",
+        "data:   two-leading-spaces\n",
+        "data:no-leading-space\n",
+        "data: \n",
+        "\n"
+    );
+
+    // 1. Direct TCP SSE parser (`run_sse_once`)
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let raw_owned = raw_stream.to_string();
+    let handle = thread::spawn(move || {
+        if let Some(mut stream) = listener.incoming().flatten().next() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(raw_owned.as_bytes());
+        }
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut sub = spawn_sse_listener(format!("http://127.0.0.1:{port}"), None, stop);
+    assert_eq!(sub.recv_timeout(Duration::from_secs(2)).unwrap(), SseMessage::Connected);
+    let ev = sub.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        ev,
+        SseMessage::Event {
+            event: "message".to_string(),
+            data: "  two-leading-spaces\nno-leading-space\n".to_string(),
+        }
+    );
+    sub.stop();
+    let _ = handle.join();
+
+    // 2. HTTPS curl SSE parser (`curl::read_sse_lines_from_curl`)
+    let (tx, rx) = mpsc::channel();
+    let stop_curl = AtomicBool::new(false);
+    curl::read_sse_lines_from_curl(raw_stream.as_bytes(), &stop_curl, &tx).unwrap();
+    assert_eq!(rx.recv().unwrap(), SseMessage::Connected);
+    assert_eq!(
+        rx.recv().unwrap(),
+        SseMessage::Event {
+            event: "message".to_string(),
+            data: "  two-leading-spaces\nno-leading-space\n".to_string(),
+        }
+    );
+}
+
+#[test]
+fn multi_address_connect_splits_deadline_and_stop_bounded_exits_fast() {
+    assert_eq!(
+        compute_addr_connect_budget(Duration::from_millis(300), 2),
+        Duration::from_millis(150)
+    );
+    assert_eq!(
+        compute_addr_connect_budget(Duration::from_millis(300), 3),
+        Duration::from_millis(100)
+    );
+    assert_eq!(
+        compute_addr_connect_budget(Duration::from_millis(150), 1),
+        Duration::from_millis(150)
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let _ = listener.accept();
+    });
+    // First address is non-listening/TEST-NET; second is live loopback.
+    let dead_addr: std::net::SocketAddr = "192.0.2.1:81".parse().unwrap();
+    let stream = connect_addrs_with_deadline(
+        &[dead_addr, live_addr],
+        Instant::now() + Duration::from_millis(400),
+        None,
+    )
+    .unwrap();
+    assert_eq!(stream.peer_addr().unwrap(), live_addr);
+    let _ = handle.join();
+
+    // Bounded stop on stalled SSE connect returns well under 2s connect timeout.
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut sub = spawn_sse_listener("http://192.0.2.1:81".to_string(), None, stop);
+    let t0 = Instant::now();
+    sub.stop_bounded(Duration::from_millis(60));
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "stop_bounded stalled for {:?}",
+        t0.elapsed()
+    );
+}

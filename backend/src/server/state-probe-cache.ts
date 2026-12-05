@@ -1,12 +1,11 @@
 import type { AudioStatus } from "../audio";
 import { normalizeAllowedPeerUrl, type MonitorConfig, type PeerRelayConfig } from "../config";
 import {
-  callPeerRelayAction,
   inspectConnectedDisplays,
+  probeAuthenticatedRelayHealth,
   type ConnectedDisplay,
   type DisplaySummary,
   type PeerHealth,
-  type PeerRelayActionResult,
   type UsbHubStatus,
 } from "../ddc";
 import type { KvmStatus } from "../kvm";
@@ -44,6 +43,9 @@ export interface SnapshotProbeCache {
   inflightDisplays: Map<string, Promise<ConnectedDisplay[]>>;
   lastProbedDdcSupport: Map<string, { ddcSupported: boolean; transport: string }>;
   lastDisplayAsleep: boolean;
+  lastDisplayEdidMissing: boolean;
+  gamma: { key: string; value: number | null; at: number } | null;
+  inflightGamma: { key: string; promise: Promise<number | null> } | null;
 }
 
 const probeCaches = new WeakMap<AppContext["runtime"], SnapshotProbeCache>();
@@ -59,6 +61,9 @@ export function getProbeCache(runtime: AppContext["runtime"]): SnapshotProbeCach
       inflightKvm: null, inflightAudio: null,
       inflightFastDdc: new Map(), inflightDisplays: new Map(), lastProbedDdcSupport: new Map(),
       lastDisplayAsleep: false,
+      lastDisplayEdidMissing: false,
+      gamma: null,
+      inflightGamma: null,
     };
     probeCaches.set(runtime, cache);
   }
@@ -76,6 +81,7 @@ export function invalidateStateProbeCaches(runtime: AppContext["runtime"]): void
   cache.primaryHealth = null;
   cache.kvm = null;
   cache.audio = null;
+  cache.gamma = null;
   cache.lastDisplaysRef = null;
   cache.lastFastDdcRef = null;
   cache.lastTransitionGen = runtime.transitionGen;
@@ -88,6 +94,7 @@ export function invalidateBridgeProbeCaches(runtime: AppContext["runtime"]): voi
   cache.epoch++;
   cache.kvm = null;
   cache.audio = null;
+  cache.gamma = null;
 }
 
 export function syncExternalInvalidations(ctx: AppContext, cache: SnapshotProbeCache): void {
@@ -101,6 +108,7 @@ export function syncExternalInvalidations(ctx: AppContext, cache: SnapshotProbeC
     cache.display = null;
     cache.kvm = null;
     cache.audio = null;
+    cache.gamma = null;
     if (ddcInvalidated) cache.peerHealth = null;
     cache.lastDisplaysRef = null;
     cache.lastFastDdcRef = null;
@@ -111,39 +119,14 @@ export function syncExternalInvalidations(ctx: AppContext, cache: SnapshotProbeC
 async function probePeerHealthFast(relay: PeerRelayConfig, fetchImpl: typeof fetch): Promise<PeerHealth> {
   const origin = normalizeAllowedPeerUrl(relay.windowsUrl);
   if (!relay.enabled || !origin) return { configured: false, reachable: false };
-
-  const startedAt = Date.now();
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), PEER_HEALTH_TIMEOUT_MS);
+  const health = await probeAuthenticatedRelayHealth({
+    origin,
+    token: relay.token,
+    timeoutMs: PEER_HEALTH_TIMEOUT_MS,
+    fetchImpl,
   });
-  const actionPromise: Promise<PeerRelayActionResult> = callPeerRelayAction(relay, "/health", {
-    method: "GET", timeoutMs: PEER_HEALTH_TIMEOUT_MS, fetchImpl,
-  }).catch((): PeerRelayActionResult => ({
-    ok: false, status: 0, durationMs: Date.now() - startedAt, error: "peer_unreachable",
-  }));
-
-  let res: Awaited<typeof actionPromise> | null;
-  try {
-    res = await Promise.race([actionPromise, timeoutPromise]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  if (!res) {
-    void actionPromise.catch(() => undefined);
-    return { configured: true, reachable: false, url: origin, latencyMs: Date.now() - startedAt, error: "peer_health_timeout" };
-  }
-  if (!res.ok) {
-    return { configured: true, reachable: false, url: origin, latencyMs: res.durationMs, error: res.error ?? "unreachable" };
-  }
-  const caps = Array.isArray(res.data?.capabilities)
-    ? res.data.capabilities.filter((c): c is string => typeof c === "string")
-    : undefined;
-  return {
-    configured: true, reachable: true, url: origin,
-    version: typeof res.data?.version === "string" ? res.data.version : undefined,
-    capabilities: caps, latencyMs: res.durationMs,
-  };
+  const { transportError: _ignore, ...clean } = health;
+  return clean;
 }
 
 export async function readCachedUsb(ctx: AppContext, config: MonitorConfig, cache: SnapshotProbeCache, bypass: boolean) {
@@ -218,13 +201,18 @@ export async function readCachedPeerHealth(ctx: AppContext, config: MonitorConfi
 
 export async function readCachedPrimaryHealth(ctx: AppContext, cache: SnapshotProbeCache, bypass: boolean): Promise<PeerHealth> {
   if (ctx.runtimeMode !== "hub") return { configured: false, reachable: false };
-  if (!bypass && cache.primaryHealth && Date.now() - cache.primaryHealth.at < PEER_HEALTH_CACHE_TTL_MS) {
-    return cache.primaryHealth.value;
+  if (!bypass && cache.primaryHealth) {
+    const ttl = cache.primaryHealth.value.reachable ? PEER_HEALTH_CACHE_TTL_MS : PEER_OFFLINE_CACHE_TTL_MS;
+    if (Date.now() - cache.primaryHealth.at < ttl) {
+      return cache.primaryHealth.value;
+    }
   }
   if (!bypass && cache.inflightPrimaryHealth) return cache.inflightPrimaryHealth;
   const startEpoch = cache.epoch;
   const startGen = ctx.runtime.transitionGen;
-  const promise = ctx.checkPrimaryHealth();
+  const promise = ctx.deps.primaryHealthInspector
+    ? ctx.deps.primaryHealthInspector({ bypassBackoff: bypass })
+    : ctx.checkPrimaryHealth();
   cache.inflightPrimaryHealth = promise;
   try {
     const value = await promise;
@@ -250,6 +238,8 @@ export async function readCachedKvm(
     String(config.split.deskflowPort),
     config.split.macScreenName,
     config.split.windowsScreenName,
+    config.peerRelay.enabled ? "1" : "0",
+    config.peerRelay.windowsUrl,
   ].join("|");
   if (!bypass && cache.kvm?.key === key && Date.now() - cache.kvm.at < BRIDGE_CACHE_TTL_MS) {
     return cache.kvm.value;
@@ -259,8 +249,8 @@ export async function readCachedKvm(
   const startGen = ctx.runtime.transitionGen;
   const promise =
     config.modules.kvmProvider !== "deskflow"
-      ? ctx.kvm.getStatus(config.split, config.modules.kvmProvider)
-      : ctx.kvm.getStatus(config.split);
+      ? ctx.kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
+      : ctx.kvm.getStatus(config.split, undefined, config.peerRelay);
   cache.inflightKvm = { key, promise };
   try {
     const value = await promise;
@@ -288,6 +278,8 @@ export async function readCachedAudio(
     String(config.audio.macUdpPort),
     String(config.audio.autoManageWithMode),
     String(config.audio.audioOnWindowsMode),
+    config.peerRelay.enabled ? "1" : "0",
+    config.peerRelay.windowsUrl,
   ].join("|");
   if (!bypass && cache.audio?.key === key && Date.now() - cache.audio.at < BRIDGE_CACHE_TTL_MS) {
     return cache.audio.value;
@@ -295,7 +287,7 @@ export async function readCachedAudio(
   if (!bypass && cache.inflightAudio?.key === key) return cache.inflightAudio.promise;
   const startEpoch = cache.epoch;
   const startGen = ctx.runtime.transitionGen;
-  const promise = ctx.audio.getStatus(config.audio);
+  const promise = ctx.audio.getStatus(config.audio, config.peerRelay);
   cache.inflightAudio = { key, promise };
   try {
     const value = await promise;
@@ -375,6 +367,36 @@ function hydrateDisplayDdcSupport(
     if (!remembered) return d;
     return { ...d, ddcSupported: remembered.ddcSupported, transport: remembered.transport };
   });
+}
+
+export async function readCachedGamma(
+  ctx: AppContext,
+  cache: SnapshotProbeCache,
+  displayId: string | undefined,
+  bypass: boolean
+): Promise<number | null> {
+  const key = displayId?.trim() || "default";
+  if (!bypass && cache.gamma?.key === key && Date.now() - cache.gamma.at < PROBE_CACHE_TTL_MS) {
+    return cache.gamma.value;
+  }
+  if (!bypass && cache.inflightGamma?.key === key) return cache.inflightGamma.promise;
+  const startEpoch = cache.epoch;
+  const startGen = ctx.runtime.transitionGen;
+  const args = displayId?.trim() ? ["gamma-get", "--display", displayId.trim()] : ["gamma-get"];
+  const promise = ctx.ddc
+    .run(args)
+    .then((res) => (res.ok !== false && typeof res.brightness === "number" ? res.brightness : null))
+    .catch(() => null);
+  cache.inflightGamma = { key, promise };
+  try {
+    const value = await promise;
+    if (cache.epoch === startEpoch && ctx.runtime.transitionGen === startGen) {
+      cache.gamma = { key, value, at: Date.now() };
+    }
+    return value;
+  } finally {
+    if (cache.inflightGamma?.promise === promise) cache.inflightGamma = null;
+  }
 }
 
 export async function readConnectedDisplays(

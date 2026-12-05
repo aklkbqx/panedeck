@@ -18,7 +18,9 @@ import {
   type UsbHubStatus,
 } from "../lib/api";
 import { emitRemoteRealtimeEvent } from "../state/remote-telemetry-store";
-import { normalizeVcpKey, type VcpStore } from "../state/vcp-store";
+import { normalizeVcpKey, shouldApplyVcpConfirmedEvent, type VcpStore } from "../state/vcp-store";
+
+export { shouldApplyVcpConfirmedEvent };
 
 export interface ActiveSyncToast {
   syncId: number;
@@ -29,6 +31,7 @@ export interface ActiveSyncToast {
 export interface ConsoleRealtimeBindings {
   authState: "checking" | "locked" | "unlocked";
   selectedServiceRef: MutableRefObject<number | null>;
+  activeServiceRef?: MutableRefObject<number | null>;
   busyActionRef: MutableRefObject<string | null>;
   tRef: MutableRefObject<(key: MessageKey, vars?: TranslationVars) => string>;
   hasStateRef: MutableRefObject<boolean>;
@@ -95,14 +98,20 @@ function applySnapshotWithSliderGuard(
   if (typeof vol === "number" && !isEditing("0x62")) b.setLiveVolume(vol);
 }
 
-function handleVcpConfirmedEvent(payload: Record<string, unknown>, b: ConsoleRealtimeBindings) {
+export function handleVcpConfirmedEvent(payload: Record<string, unknown>, b: ConsoleRealtimeBindings) {
   const rawCode = String(payload.code ?? "").trim();
   const val = typeof payload.value === "number" ? payload.value : null;
   if (!rawCode || val === null) return;
 
-  const evSvc = typeof payload.serviceIndex === "number" ? payload.serviceIndex : null;
-  const curSvc = b.selectedServiceRef.current;
-  if (evSvc !== null && curSvc !== null && evSvc !== curSvc) return;
+  if (
+    !shouldApplyVcpConfirmedEvent(
+      payload.serviceIndex,
+      b.selectedServiceRef.current,
+      b.activeServiceRef?.current
+    )
+  ) {
+    return;
+  }
 
   const normCode = normalizeVcpKey(rawCode);
   const isEditing =

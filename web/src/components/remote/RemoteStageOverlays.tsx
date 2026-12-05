@@ -50,7 +50,7 @@ export interface RemoteVideoViewportProps {
     onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
     onPointerMove: (e: ReactPointerEvent<HTMLElement>) => void;
     onPointerUp: (e: ReactPointerEvent<HTMLElement>) => void;
-    onPointerCancel: () => void;
+    onPointerCancel: (e: ReactPointerEvent<HTMLElement>) => void;
     onLostPointerCapture: (e: ReactPointerEvent<HTMLElement>) => void;
   };
   onAttachVideo: (el: HTMLVideoElement | null) => void;

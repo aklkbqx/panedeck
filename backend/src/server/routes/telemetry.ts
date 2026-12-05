@@ -1,9 +1,11 @@
 import { Elysia, t } from "elysia";
+import { matchesAudioDevice } from "../../audio-helpers";
 import { normalizeAllowedPeerUrl, redactConfig, sanitizeVidPid } from "../../config";
 import { checkPeerHealth } from "../../ddc";
 import type { AppContext } from "../context";
 import { withPhase1Lock } from "../mode/concurrency";
 import {
+  PROBE_CACHE_TTL_MS,
   getProbeCache,
   invalidateBridgeProbeCaches,
   invalidateStateProbeCaches,
@@ -59,6 +61,12 @@ async function handleAudioOutput(
   if (!device) {
     set.status = 400;
     return { ok: false, error: "invalid_device_name" };
+  }
+  const cfg = store.read();
+  const loopbackName = cfg.audio.macLoopbackDevice?.trim() || "BlackHole 2ch";
+  if (matchesAudioDevice([device], loopbackName) || matchesAudioDevice([device], "BlackHole 2ch")) {
+    set.status = 400;
+    return { ok: false, error: "loopback_device_not_selectable" };
   }
   const res = await (audio.setNativeOutput
     ? audio.setNativeOutput(device)
@@ -260,6 +268,23 @@ async function handleGetGamma(
   const startedAt = Date.now();
   const displayId =
     typeof query.display === "string" && query.display.trim() ? query.display.trim().slice(0, 64) : "";
+  const bypass = query.fresh === "1";
+  const cache = getProbeCache(ctx.runtime);
+  const cacheKey = displayId || "default";
+  if (
+    !bypass &&
+    cache.gamma?.key === cacheKey &&
+    typeof cache.gamma.value === "number" &&
+    Date.now() - cache.gamma.at < PROBE_CACHE_TTL_MS
+  ) {
+    return {
+      ok: true as const,
+      brightness: cache.gamma.value,
+      transport: "software-gamma" as const,
+      cached: true,
+      durationMs: Date.now() - startedAt,
+    };
+  }
   const args = displayId ? ["gamma-get", "--display", displayId] : ["gamma-get"];
   const res = await ctx.ddc.run(args);
   const durationMs = Date.now() - startedAt;
@@ -267,10 +292,12 @@ async function handleGetGamma(
     set.status = 502;
     return { ...res, ok: false, durationMs };
   }
+  const brightness = typeof res.brightness === "number" ? res.brightness : 100;
+  cache.gamma = { key: cacheKey, value: brightness, at: Date.now() };
   return {
     ...res,
     ok: true as const,
-    brightness: typeof res.brightness === "number" ? res.brightness : 100,
+    brightness,
     transport: "software-gamma" as const,
     durationMs,
   };
@@ -278,7 +305,7 @@ async function handleGetGamma(
 
 async function handlePostGamma(
   ctx: AppContext,
-  body: { brightness: number; displayId?: string },
+  body: { brightness: number; displayId?: string; serviceIndex?: number; syncAllDisplays?: boolean },
   set: { status?: number | string }
 ) {
   const startedAt = Date.now();
@@ -288,12 +315,59 @@ async function handlePostGamma(
     : ["gamma-set", String(brightness)];
   const res = await ctx.ddc.run(args);
   const durationMs = Date.now() - startedAt;
-  if (res.ok === false) {
+  const allDisplays = await readConnectedDisplays(ctx, { full: false, bypass: false, skipProbe: true }).catch(() => []);
+  const primaryDisp = allDisplays.find((d) => !d.builtin && d.isMain) ?? allDisplays.find((d) => !d.builtin) ?? null;
+  const resolvedSvcIdx =
+    typeof body.serviceIndex === "number"
+      ? body.serviceIndex
+      : body.displayId
+        ? (allDisplays.find((d) => d.id === body.displayId)?.serviceIndex ?? null)
+        : (primaryDisp?.serviceIndex ?? null);
+
+  let syncedCount = res.ok !== false ? 1 : 0;
+  if (body.syncAllDisplays === true) {
+    const targetDispId =
+      body.displayId ??
+      (typeof body.serviceIndex === "number"
+        ? (allDisplays.find((d) => d.serviceIndex === body.serviceIndex)?.id ?? null)
+        : (primaryDisp?.id ?? null));
+    for (const disp of allDisplays) {
+      if (disp.asleep || disp.mirrored) continue;
+      if (targetDispId && disp.id === targetDispId) continue;
+      if (typeof body.serviceIndex === "number" && disp.serviceIndex === body.serviceIndex) continue;
+      let r: Record<string, unknown>;
+      if (disp.serviceIndex !== null && disp.ddcSupported !== false) {
+        r = await ctx.ddc.run(["set", "0x10", String(brightness), "--service", String(disp.serviceIndex)]);
+        if (r.ok === false && disp.ddcSupported === null) {
+          r = await ctx.ddc.run(["gamma-set", String(brightness), "--display", disp.id]);
+        }
+      } else {
+        r = await ctx.ddc.run(["gamma-set", String(brightness), "--display", disp.id]);
+      }
+      if (r.ok !== false) syncedCount++;
+    }
+  }
+
+  if (res.ok === false && syncedCount === 0) {
     set.status = 502;
     return { ...res, durationMs };
   }
-  ctx.emitEvent("vcp_confirmed", { code: "0x10", value: brightness, via: "software-gamma" });
-  return { ...res, ok: true, brightness, durationMs };
+  getProbeCache(ctx.runtime).gamma = null;
+  ctx.invalidateDdcCache();
+  invalidateStateProbeCaches(ctx.runtime);
+  ctx.emitEvent("vcp_confirmed", {
+    code: "0x10",
+    value: brightness,
+    via: "software-gamma",
+    ...(resolvedSvcIdx !== null ? { serviceIndex: resolvedSvcIdx } : {}),
+  });
+  return {
+    ...res,
+    ok: true,
+    brightness,
+    ...(body.syncAllDisplays ? { syncedCount } : {}),
+    durationMs,
+  };
 }
 
 async function handleGetPlatform(ctx: AppContext) {
@@ -341,6 +415,8 @@ export function createTelemetryRoutes(ctx: AppContext) {
       body: t.Object({
         brightness: t.Number({ minimum: 0, maximum: 100 }),
         displayId: t.Optional(t.String({ maxLength: 64 })),
+        serviceIndex: t.Optional(t.Number({ minimum: 0, maximum: 32 })),
+        syncAllDisplays: t.Optional(t.Boolean()),
       }),
     })
     .get("/endpoints", async () => ddc.run(["list"]))

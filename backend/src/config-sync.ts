@@ -107,8 +107,18 @@ export function syncHostsAndModes(
     }
   }
 
-  const primaryUrlIp = extractSafeHostFromUrl(nextPrimary.url);
-  const peerUrlIp = sanitizeHostIp(nextSplit.windowsHost) || extractSafeHostFromUrl(nextPeer.windowsUrl);
+  const prevPrimaryHost = cur.hosts.find((h) => h.id === "primary");
+  const prevPeerHost = cur.hosts.find((h) => h.id === "peer");
+  const prevPrimaryRelayIp = extractSafeHostFromUrl(cur.primaryRelay?.url);
+  const prevPeerRelayIp = extractSafeHostFromUrl(cur.peerRelay.windowsUrl);
+  const nextPrimaryRelayIp = extractSafeHostFromUrl(nextPrimary.url);
+  const nextPeerRelayIp = extractSafeHostFromUrl(nextPeer.windowsUrl);
+
+  const primaryUrlIp = nextPrimaryRelayIp;
+  const peerUrlIp =
+    peerRelayUrlChanged && nextPeerRelayIp
+      ? nextPeerRelayIp
+      : sanitizeHostIp(nextSplit.windowsHost) || nextPeerRelayIp;
   const needsHostPropagation =
     primaryModeChanged ||
     peerModeChanged ||
@@ -130,7 +140,14 @@ export function syncHostsAndModes(
           if (nextPrimary.url) updated.peerUrl = nextPrimary.url;
           else delete updated.peerUrl;
         }
-        if (!updated.ip && primaryUrlIp) updated.ip = primaryUrlIp;
+        if (
+          primaryUrlIp &&
+          (!updated.ip ||
+            (primaryRelayUrlChanged &&
+              (updated.ip === prevPrimaryHost?.ip || updated.ip === prevPrimaryRelayIp)))
+        ) {
+          updated.ip = primaryUrlIp;
+        }
         if (usbBindingChanged || (body.hosts === undefined && body.usbHubBinding !== undefined)) {
           if (nextUsbBinding.vidPid) updated.usbHubVidPid = nextUsbBinding.vidPid;
           else delete updated.usbHubVidPid;
@@ -143,7 +160,14 @@ export function syncHostsAndModes(
           if (nextPeer.windowsUrl) updated.peerUrl = nextPeer.windowsUrl;
           else delete updated.peerUrl;
         }
-        if (!updated.ip && peerUrlIp) updated.ip = peerUrlIp;
+        if (
+          peerUrlIp &&
+          (!updated.ip ||
+            (peerRelayUrlChanged &&
+              (updated.ip === prevPeerHost?.ip || updated.ip === prevPeerRelayIp)))
+        ) {
+          updated.ip = peerUrlIp;
+        }
         return updated;
       }
       return h;

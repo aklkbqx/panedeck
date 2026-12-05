@@ -48,6 +48,7 @@ export interface RemoteClientCallbacks {
   onSessionKilled?: (reason: SignalKilledReason) => void;
   onWssFallbackChange?: (active: boolean) => void;
   onRendererLost?: () => void;
+  onAudioChunk?: (timestampUs: number, payload: ArrayBuffer) => void;
 }
 
 export interface RemoteClientConnectOptions {
@@ -62,6 +63,7 @@ export interface RemoteClientConnectOptions {
 const ICE_DISCONNECT_RESTART_MS = 1_500;
 const ICE_FAIL_WSS_FALLBACK_MS = 6_000;
 const STATS_INTERVAL_MS = 1_000;
+const ACTIVITY_KEEPALIVE_INTERVAL_MS = 30_000;
 
 export class RemoteWebRtcClient {
   private opts: RemoteClientConnectOptions;
@@ -76,10 +78,13 @@ export class RemoteWebRtcClient {
   private closed = false;
   private wssFallbackActive = false;
   private resuming = false;
+  private signalOnlyReconnect = false;
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private lastPingSentAt = 0;
+  private lastDataChannelInputAt = 0;
+  private lastKeepaliveSentAt = 0;
   private clipboardResolver: ((text: string | null) => void) | null = null;
   private clipboardTimer: ReturnType<typeof setTimeout> | null = null;
   private loupeBitmapHandler: ((bitmap: ImageBitmap) => void) | null = null;
@@ -158,6 +163,7 @@ export class RemoteWebRtcClient {
       },
       onVideoConfig: (cfg) => this.workerBridge.configure(cfg),
       onVideoChunk: (ts, isKey, data) => this.workerBridge.pushChunk(ts, isKey, data),
+      onAudioChunk: (ts, data) => this.opts.callbacks.onAudioChunk?.(ts, data),
       onDisplayInfo: (info) => this.opts.callbacks.onDisplayInfo(info),
       onClipboardData: (text) => this.resolveClipboard(text),
       onPong: () => {
@@ -177,13 +183,15 @@ export class RemoteWebRtcClient {
           return;
         }
         const ice = this.rtc.iceState;
-        const needsSignal =
-          this.opts.provider === "touchpad-only" ||
-          this.wssFallbackActive ||
-          !ice ||
-          ice === "new" ||
-          ice === "checking";
-        if (needsSignal) void this.triggerIceRestart();
+        const keepP2pAlive =
+          this.opts.provider !== "touchpad-only" &&
+          !this.wssFallbackActive &&
+          (ice === "connected" || ice === "completed");
+        if (keepP2pAlive) {
+          void this.reconnectSignalOnly();
+        } else {
+          void this.triggerIceRestart();
+        }
       },
       onTelemetry: (patch) => this.opts.callbacks.onTelemetry(patch),
     });
@@ -234,7 +242,17 @@ export class RemoteWebRtcClient {
     this.workerBridge.requestLoupeSample(normX, normY, zoom);
   }
   sendActivityKeepalive(): void {
-    if (!this.closed) this.signal.sendJson({ type: "activity_keepalive" });
+    if (this.closed) return;
+    if (this.signal.sendJson({ type: "activity_keepalive" })) {
+      this.lastKeepaliveSentAt = Date.now();
+    }
+  }
+  private noteDataChannelInput(): void {
+    const now = Date.now();
+    this.lastDataChannelInputAt = now;
+    if (now - this.lastKeepaliveSentAt >= ACTIVITY_KEEPALIVE_INTERVAL_MS) {
+      this.sendActivityKeepalive();
+    }
   }
   setAudioMuted(muted: boolean): void {
     this.opts.audioMuted = muted;
@@ -254,21 +272,21 @@ export class RemoteWebRtcClient {
   sendCombo(hidCodes: number[]): void { const buf = encodeCombo(hidCodes); if (buf.byteLength > 2) this.sendReliable(buf); }
   sendReleaseAll(): void { this.sendReliable(encodeReleaseAll()); }
   sendResizeDisplay(req: { width: number; height: number; dpr: number; refreshHz: number; mode: "virtual-fit" | "native" }): void {
-    this.sendControlJson({ type: "resize_display", ...req });
+    this.sendControlJson({ type: "resize_display", ...req }, true);
   }
   sendQualityHint(profile: "auto" | "crisp-text" | "low-data-5g" | "lan-120fps"): void {
-    this.sendControlJson({ type: "quality_hint", profile });
+    this.sendControlJson({ type: "quality_hint", profile }, true);
   }
   sendClipboardSet(text: string): boolean {
     if (utf8ByteLength(text) > MAX_CLIPBOARD_BYTES) return false;
-    this.sendControlJson({ type: "clipboard_set", text });
+    this.sendControlJson({ type: "clipboard_set", text }, true);
     return true;
   }
   requestClipboardGet(): Promise<string | null> {
     this.resolveClipboard(null);
     return new Promise((resolve) => {
       this.clipboardResolver = resolve;
-      this.sendControlJson({ type: "clipboard_get" });
+      this.sendControlJson({ type: "clipboard_get" }, true);
       this.clipboardTimer = setTimeout(() => {
         this.clipboardTimer = null;
         if (this.clipboardResolver === resolve) {
@@ -297,10 +315,21 @@ export class RemoteWebRtcClient {
   }
 
   async triggerIceRestart(): Promise<void> {
+    return this.resumeSignalSession({ signalOnly: false });
+  }
+
+  private async reconnectSignalOnly(): Promise<void> {
+    return this.resumeSignalSession({ signalOnly: true });
+  }
+
+  private async resumeSignalSession(opts: { signalOnly: boolean }): Promise<void> {
     if (this.closed || this.resuming) return;
     this.resuming = true;
-    this.sendReleaseAll();
-    this.opts.callbacks.onStateChange("reconnecting", "ice_restart");
+    this.signalOnlyReconnect = opts.signalOnly;
+    if (!opts.signalOnly) {
+      this.sendReleaseAll();
+      this.opts.callbacks.onStateChange("reconnecting", "ice_restart");
+    }
     try {
       const res = await postResumeRemoteSession(this.opts.sessionId);
       if (this.closed) return;
@@ -379,8 +408,15 @@ export class RemoteWebRtcClient {
       this.opts.callbacks.onStateChange("connected");
       this.startStatsLoop();
     } else if (isResume && this.rtc.canRestart) {
-      void this.rtc.restartOffer(this.opts.iceServers);
+      const keepLiveP2p =
+        this.signalOnlyReconnect &&
+        (this.rtc.iceState === "connected" || this.rtc.iceState === "completed");
+      this.signalOnlyReconnect = false;
+      if (!keepLiveP2p) {
+        void this.rtc.restartOffer(this.opts.iceServers);
+      }
     } else {
+      this.signalOnlyReconnect = false;
       void this.rtc.start(this.opts.iceServers);
     }
   }
@@ -401,7 +437,8 @@ export class RemoteWebRtcClient {
     } else if (st === "failed") {
       this.clearTimers();
       this.fallbackTimer = setTimeout(() => {
-        if (!this.closed && this.rtc.iceState !== "connected") this.forceWssFallback();
+        const curIce = this.rtc.iceState;
+        if (!this.closed && curIce !== "connected" && curIce !== "completed") this.forceWssFallback();
       }, ICE_FAIL_WSS_FALLBACK_MS);
       void this.triggerIceRestart();
     }
@@ -422,26 +459,42 @@ export class RemoteWebRtcClient {
   }
 
   private sendRealtime(buf: ArrayBuffer): void {
-    if (!this.rtc.sendRealtime(buf) && (this.opts.provider === "touchpad-only" || this.wssFallbackActive)) {
+    if (this.rtc.sendRealtime(buf)) {
+      this.noteDataChannelInput();
+    } else if (this.opts.provider === "touchpad-only" || this.wssFallbackActive) {
       this.signal.sendRaw(buf);
     }
   }
 
   private sendReliable(buf: ArrayBuffer): void {
-    if (!this.rtc.sendReliable(buf)) this.signal.sendRaw(buf);
+    if (this.rtc.sendReliable(buf)) {
+      this.noteDataChannelInput();
+    } else {
+      this.signal.sendRaw(buf);
+    }
   }
 
-  private sendControlJson(obj: Record<string, unknown>): void {
+  private sendControlJson(obj: Record<string, unknown>, isUserInput = false): void {
     const raw = JSON.stringify(obj);
-    if (!this.rtc.sendReliable(raw)) this.signal.sendRaw(raw);
+    if (this.rtc.sendReliable(raw)) {
+      if (isUserInput) this.noteDataChannelInput();
+    } else {
+      this.signal.sendRaw(raw);
+    }
   }
 
   private startStatsLoop(): void {
     if (this.statsTimer) clearInterval(this.statsTimer);
     this.statsTimer = setInterval(() => {
       if (this.closed) return;
+      if (
+        this.lastDataChannelInputAt > this.lastKeepaliveSentAt &&
+        Date.now() - this.lastKeepaliveSentAt >= ACTIVITY_KEEPALIVE_INTERVAL_MS
+      ) {
+        this.sendActivityKeepalive();
+      }
       this.lastPingSentAt = performance.now();
-      this.sendControlJson({ type: "ping", ts: Date.now() });
+      this.sendControlJson({ type: "ping", ts: Date.now() }, false);
       const pc = this.rtc.peer;
       if (pc) {
         void collectWebRtcStatsPatch(pc, this.statsCursor)

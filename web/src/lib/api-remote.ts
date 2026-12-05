@@ -8,7 +8,11 @@ import type {
   RemoteSessionView,
 } from "./api";
 
-export const WAKE_WAIT_TIMEOUT_MS = 65_000;
+export const WAKE_WAIT_TIMEOUT_MS = 70_000;
+
+export function computeWakeClientTimeoutMs(hostWakeTimeoutMs?: number): number {
+  return Math.min(185_000, (hostWakeTimeoutMs ?? 60_000) + 10_000);
+}
 
 export interface HostWakeResponse {
   ok: boolean;
@@ -18,6 +22,7 @@ export interface HostWakeResponse {
   error?: string;
   recoveryHint?: string;
   durationMs?: number;
+  timedOut?: boolean;
 }
 
 export interface HostPowerResponse {
@@ -108,9 +113,13 @@ export async function fetchHostsStatus(): Promise<HostsStatusResponse> {
 
 export async function postHostWake(
   hostId: string,
-  opts?: { wait?: boolean; awaitRemote?: boolean; timeoutMs?: number }
+  opts?: { wait?: boolean; awaitRemote?: boolean; timeoutMs?: number; clientTimeoutMs?: number }
 ): Promise<HostWakeResponse> {
-  const { data } = await deckFetch<HostWakeResponse>(
+  const fetchTimeoutMs =
+    opts?.wait === false
+      ? 15_000
+      : (opts?.clientTimeoutMs ?? computeWakeClientTimeoutMs(opts?.timeoutMs));
+  const { data, timedOut } = await deckFetch<HostWakeResponse>(
     `/api/hosts/${encodeURIComponent(hostId)}/wake`,
     {
       method: "POST",
@@ -119,9 +128,12 @@ export async function postHostWake(
         awaitRemote: opts?.awaitRemote ?? true,
         ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
       },
-      timeoutMs: opts?.wait === false ? 15_000 : WAKE_WAIT_TIMEOUT_MS,
+      timeoutMs: fetchTimeoutMs,
     }
   );
+  if (timedOut) {
+    return { ...data, ok: false, error: data?.error ?? "timeout", timedOut: true };
+  }
   return data;
 }
 

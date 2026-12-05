@@ -63,6 +63,54 @@ function resolveOrCreateController(ctx: RemoteRouteContext): RemoteController {
   return fallback;
 }
 
+function authenticateRemoteRoute(
+  ctx: RemoteRouteContext,
+  request: Request,
+  server: Parameters<RemoteRouteContext["resolvePeerIp"]>[1],
+  set: RouteSetLike
+) {
+  const peerIp = ctx.resolvePeerIp(request, server);
+  const clientIp = ctx.auth.extractClientIp(request, peerIp);
+  const cfg = ctx.store.read();
+  if (!ctx.auth.enabled) {
+    return {
+      ok: true as const,
+      cfg,
+      clientIp,
+      sid: "auth-disabled",
+      viaBearer: false,
+      authCtx: null as AuthContext | null,
+    };
+  }
+  const authCtx = ctx.auth.authenticateRequest(request, peerIp);
+  if (authCtx.rateLimited) {
+    set.status = 429;
+    set.headers["Retry-After"] = "60";
+    return { ok: false as const, response: { ok: false as const, error: "rate_limited" } };
+  }
+  if (!authCtx.authenticated) {
+    set.status = 401;
+    return { ok: false as const, response: { ok: false as const, error: "unauthorized" } };
+  }
+  if (isBearerBlockedInTunnel(authCtx, cfg, ctx.securityTierOverride)) {
+    set.status = 403;
+    return { ok: false as const, response: { ok: false as const, error: "bearer_blocked_in_tunnel" } };
+  }
+  const sid = authCtx.viaBearer ? "bearer" : (authCtx.session?.sid ?? "");
+  if (!sid) {
+    set.status = 401;
+    return { ok: false as const, response: { ok: false as const, error: "unauthorized" } };
+  }
+  return {
+    ok: true as const,
+    cfg,
+    clientIp,
+    sid,
+    viaBearer: authCtx.viaBearer,
+    authCtx,
+  };
+}
+
 async function handleCreateRemoteSession(
   ctx: RemoteRouteContext,
   controller: RemoteController,
@@ -77,38 +125,20 @@ async function handleCreateRemoteSession(
   server: Parameters<RemoteRouteContext["resolvePeerIp"]>[1],
   set: RouteSetLike
 ) {
-  const peerIp = ctx.resolvePeerIp(request, server);
-  const clientIp = ctx.auth.extractClientIp(request, peerIp);
-  const cfg = ctx.store.read();
+  const authRes = authenticateRemoteRoute(ctx, request, server, set);
+  if (!authRes.ok) return authRes.response;
+
+  const { cfg, clientIp, sid, viaBearer, authCtx } = authRes;
   const host = cfg.hosts.find((h) => h.id === body.hostId);
+  const deviceLabel =
+    authCtx?.session?.deviceLabel ?? summarizeDeviceLabel(request.headers.get("user-agent"));
 
-  let sid = "auth-disabled";
-  let viaBearer = false;
-  let deviceLabel = summarizeDeviceLabel(request.headers.get("user-agent"));
+  if (!host) {
+    set.status = 404;
+    return { ok: false as const, error: "host_not_found" };
+  }
 
-  if (ctx.auth.enabled) {
-    const authCtx = ctx.auth.authenticateRequest(request, peerIp);
-    if (authCtx.rateLimited) {
-      set.status = 429;
-      set.headers["Retry-After"] = "60";
-      return { ok: false as const, error: "rate_limited" };
-    }
-    if (!authCtx.authenticated) {
-      set.status = 401;
-      return { ok: false as const, error: "unauthorized" };
-    }
-    if (isBearerBlockedInTunnel(authCtx, cfg, ctx.securityTierOverride)) {
-      set.status = 403;
-      return { ok: false as const, error: "bearer_blocked_in_tunnel" };
-    }
-    sid = authCtx.viaBearer ? "bearer" : (authCtx.session?.sid ?? "");
-    viaBearer = authCtx.viaBearer;
-    deviceLabel = authCtx.session?.deviceLabel ?? deviceLabel;
-
-    if (!host) {
-      set.status = 404;
-      return { ok: false as const, error: "host_not_found" };
-    }
+  if (ctx.auth.enabled && authCtx) {
     const preflight = controller.preflightSession(host, cfg, Boolean(body.touchpadOnly));
     if (!preflight.ok) {
       set.status = preflight.status;
@@ -119,11 +149,6 @@ async function handleCreateRemoteSession(
       targetLabel: host.label ?? body.hostId,
     });
     if (stepUpErr) return stepUpErr;
-  }
-
-  if (!host) {
-    set.status = 404;
-    return { ok: false as const, error: "host_not_found" };
   }
 
   const result = await controller.createSession({
@@ -188,28 +213,16 @@ async function handleResumeRemoteSession(
   server: Parameters<RemoteRouteContext["resolvePeerIp"]>[1],
   set: RouteSetLike
 ) {
-  const peerIp = ctx.resolvePeerIp(request, server);
-  const clientIp = ctx.auth.extractClientIp(request, peerIp);
-  let sid = "auth-disabled";
+  const authRes = authenticateRemoteRoute(ctx, request, server, set);
+  if (!authRes.ok) return authRes.response;
 
-  if (ctx.auth.enabled) {
-    const authCtx = ctx.auth.authenticateRequest(request, peerIp);
-    if (authCtx.rateLimited) {
-      set.status = 429;
-      set.headers["Retry-After"] = "60";
-      return { ok: false as const, error: "rate_limited" };
-    }
-    if (!authCtx.authenticated || authCtx.viaBearer || !authCtx.session?.sid) {
-      set.status = authCtx.authenticated ? 403 : 401;
-      return {
-        ok: false as const,
-        error: authCtx.authenticated ? "cookie_session_required" : "unauthorized",
-      };
-    }
-    sid = authCtx.session.sid;
-  }
-
-  const res = await controller.resumeSession({ remoteSessionId: sessionId, sid, clientIp });
+  const { clientIp, sid, viaBearer } = authRes;
+  const res = await controller.resumeSession({
+    remoteSessionId: sessionId,
+    sid,
+    clientIp,
+    viaBearer,
+  });
   ctx.auth.audit.record({
     kind: "remote_session_resume",
     ok: res.ok,
@@ -234,13 +247,20 @@ async function handleDeleteRemoteSession(
   server: Parameters<RemoteRouteContext["resolvePeerIp"]>[1],
   set: RouteSetLike
 ) {
-  const peerIp = ctx.resolvePeerIp(request, server);
-  const clientIp = ctx.auth.extractClientIp(request, peerIp);
-  const authCtx = ctx.auth.enabled ? ctx.auth.authenticateRequest(request, peerIp) : null;
+  const authRes = authenticateRemoteRoute(ctx, request, server, set);
+  if (!authRes.ok) return authRes.response;
+
   const existing = controller.getSession(sessionId);
   if (!existing) {
     set.status = 404;
     return { ok: false as const, error: "remote_session_not_found" };
+  }
+  if (lockHost && ctx.auth.enabled && authRes.authCtx) {
+    const stepUpErr = requireRemoteStepUp(ctx, authRes.authCtx, set, {
+      reason: "power_lock",
+      targetLabel: existing.hostLabel ?? existing.hostId,
+    });
+    if (stepUpErr) return stepUpErr;
   }
   const durationSec = Math.max(0, Math.round((Date.now() - existing.createdAtMs) / 1000));
   const hostId = existing.hostId;
@@ -253,8 +273,8 @@ async function handleDeleteRemoteSession(
   ctx.auth.audit.record({
     kind: "remote_session_end",
     ok: true,
-    clientIp,
-    sidPrefix: authCtx?.session?.sid.slice(0, 8),
+    clientIp: authRes.clientIp,
+    sidPrefix: ctx.auth.enabled ? authRes.sid.slice(0, 8) : undefined,
     detail: `rsid=${sessionId.slice(0, 8)} durationSec=${durationSec} reason=user_disconnect`,
   });
   return { ok: true as const, sessionId };
@@ -264,17 +284,18 @@ async function handleKillAllRemoteSessions(
   ctx: RemoteRouteContext,
   controller: RemoteController,
   request: Request,
-  server: Parameters<RemoteRouteContext["resolvePeerIp"]>[1]
+  server: Parameters<RemoteRouteContext["resolvePeerIp"]>[1],
+  set: RouteSetLike
 ) {
-  const peerIp = ctx.resolvePeerIp(request, server);
-  const clientIp = ctx.auth.extractClientIp(request, peerIp);
-  const authCtx = ctx.auth.enabled ? ctx.auth.authenticateRequest(request, peerIp) : null;
+  const authRes = authenticateRemoteRoute(ctx, request, server, set);
+  if (!authRes.ok) return authRes.response;
+
   const res = await controller.killAll("user_kill_all");
   ctx.auth.audit.record({
     kind: "remote_sessions_killed",
     ok: true,
-    clientIp,
-    sidPrefix: authCtx?.session?.sid.slice(0, 8),
+    clientIp: authRes.clientIp,
+    sidPrefix: ctx.auth.enabled ? authRes.sid.slice(0, 8) : undefined,
     detail: `killed=${res.killed} ticketsCleared=${res.ticketsCleared}`,
   });
   ctx.logger.warn(
@@ -378,12 +399,12 @@ export function createRemoteRoutes(ctx: RemoteRouteContext) {
   const connStates = new WeakMap<RemoteSignalSocketLike, RemoteWsConnState>();
 
   return new Elysia({ prefix: "/api" })
-    .get("/remote/sessions", ({ request, server }) => {
-      const peerIp = ctx.resolvePeerIp(request, server);
-      const authCtx = ctx.auth.enabled ? ctx.auth.authenticateRequest(request, peerIp) : null;
+    .get("/remote/sessions", ({ request, server, set }) => {
+      const authRes = authenticateRemoteRoute(ctx, request, server, set);
+      if (!authRes.ok) return authRes.response;
       return {
         ok: true as const,
-        sessions: controller.listSessions(authCtx?.session?.sid),
+        sessions: controller.listSessions(ctx.auth.enabled ? authRes.sid : undefined),
         maxSessions: controller.maxSessions,
         gatewayConfigured: controller.gatewayConfigured,
       };
@@ -408,8 +429,8 @@ export function createRemoteRoutes(ctx: RemoteRouteContext) {
         set
       )
     )
-    .post("/remote/sessions/kill-all", ({ request, server }) =>
-      handleKillAllRemoteSessions(ctx, controller, request, server)
+    .post("/remote/sessions/kill-all", ({ request, server, set }) =>
+      handleKillAllRemoteSessions(ctx, controller, request, server, set)
     )
     .ws(
       "/remote/signal",

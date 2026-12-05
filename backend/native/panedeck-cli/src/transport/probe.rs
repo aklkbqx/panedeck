@@ -37,6 +37,23 @@ fn is_ok_health_body(body: &str) -> bool {
     val.get("ok").and_then(|v| v.as_bool()) == Some(true)
 }
 
+/// Never auto-send local `web.token` to a non-private `publicHost` during auto-discovery.
+pub(super) fn effective_probe_token<'a>(
+    cand_url: &str,
+    is_public_host_fallback: bool,
+    token: Option<&'a str>,
+) -> Option<&'a str> {
+    if is_public_host_fallback {
+        let is_private = http::parse_http_url(cand_url)
+            .map(|p| http::is_private_or_loopback_host(&p.host))
+            .unwrap_or(false);
+        if !is_private {
+            return None;
+        }
+    }
+    token
+}
+
 /// 1-RTT daemon probe: checks `/api/health` first (only falls back to `/healthz` on 401/403
 /// to verify the listener is PaneDeck rather than an unrelated service). Never masks errors as Authenticated.
 pub(super) fn probe_daemon_candidate(base_url: &str, token: Option<&str>) -> ProbeOutcome {
@@ -47,11 +64,24 @@ pub(super) fn probe_daemon_candidate(base_url: &str, token: Option<&str>) -> Pro
             let is_pd = http::get_json(base_url, "/healthz", None, timeout)
                 .map(|hz| hz.status == 200 && is_panedeck_healthz(&hz.body))
                 .unwrap_or(false);
-            if is_pd || res.body.contains("unauthorized") || res.body.contains("panedeck") {
-                ProbeOutcome::AuthError(format!(
-                    "HTTP {}: unauthorized (check web.token or pass --token)",
-                    res.status
-                ))
+            if is_pd
+                || res.body.contains("unauthorized")
+                || res.body.contains("bearer_blocked")
+                || res.body.contains("panedeck")
+            {
+                let detail = serde_json::from_str::<Value>(&res.body)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(ToString::to_string));
+                let msg = match detail {
+                    Some(err) => {
+                        format!("HTTP {}: {err} (check web.token or pass --token)", res.status)
+                    }
+                    None => format!(
+                        "HTTP {}: unauthorized (check web.token or pass --token)",
+                        res.status
+                    ),
+                };
+                ProbeOutcome::AuthError(msg)
             } else {
                 ProbeOutcome::Unreachable
             }

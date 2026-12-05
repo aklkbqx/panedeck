@@ -137,7 +137,8 @@ if ($InstallDeskflowStartup) {
   $launcherPath = Join-Path $dfDir "start-deskflow-client.vbs"
   $vbs = @"
 Set sh = CreateObject("WScript.Shell")
-sh.Run """C:\Program Files\Deskflow\deskflow-core.exe"" client -s ""$confPath""", 0, False
+rc = sh.Run("""C:\Program Files\Deskflow\deskflow-core.exe"" client -s ""$confPath""", 0, True)
+WScript.Quit rc
 "@
   [System.IO.File]::WriteAllText($launcherPath, $vbs, (New-Object System.Text.UTF8Encoding($false)))
   $action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$launcherPath`""

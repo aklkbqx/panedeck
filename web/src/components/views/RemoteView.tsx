@@ -82,7 +82,10 @@ function RemoteActiveBanners({ hosts }: { hosts: HostNode[] }) {
                   variant="bay"
                   size="xs"
                   onClick={() =>
-                    void remote.connectHost(remote.activeHostId!, { touchpadOnly: true })
+                    void remote.connectHost(remote.activeHostId!, {
+                      touchpadOnly: true,
+                      takeover: true,
+                    })
                   }
                 >
                   <Touchpad className="h-3.5 w-3.5" />
@@ -140,7 +143,9 @@ function RemoteActiveBanners({ hosts }: { hosts: HostNode[] }) {
               })
             }
             onConnectAnyway={() => void remote.connectHost(host.id)}
-            onSwitchTouchpad={() => void remote.connectHost(host.id, { touchpadOnly: true })}
+            onSwitchTouchpad={() =>
+              void remote.connectHost(host.id, { touchpadOnly: true, takeover: true })
+            }
             onOpenSettings={() => setActiveView("settings")}
             onOpenLogs={() => setActiveView("logs")}
           />

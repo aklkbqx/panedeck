@@ -41,8 +41,8 @@ async function runSplitBridges(
     }
     const readKvmStatus = () =>
       config.modules.kvmProvider !== "deskflow"
-        ? ctx.kvm.getStatus(activeSplit, config.modules.kvmProvider)
-        : ctx.kvm.getStatus(activeSplit);
+        ? ctx.kvm.getStatus(activeSplit, config.modules.kvmProvider, config.peerRelay)
+        : ctx.kvm.getStatus(activeSplit, undefined, config.peerRelay);
     if (!policy.kvmActiveByModule) {
       const curKvm = await readKvmStatus();
       return { ok: true, running: curKvm.serverRunning, error: undefined as string | undefined };
@@ -82,7 +82,7 @@ async function runSplitBridges(
       return { ok: true, active: false, state: "stopped" as const, error: undefined as string | undefined };
     }
     if (!policy.audioSonoBusManaged) {
-      const ast = await ctx.audio.getStatus(config.audio);
+      const ast = await ctx.audio.getStatus(config.audio, config.peerRelay);
       return { ok: true, active: ast.active, state: ast.state, error: undefined as string | undefined };
     }
     const r = await ctx.audio.start(config.audio, { direction: "auto", peerRelay: config.peerRelay });
@@ -106,6 +106,30 @@ export async function runSplitPhase2(
 
   try {
     if (isStale()) return null;
+    if (monitorKey !== "svc:0") {
+      const [finalUsb, displayAfter, windowsReachable, kvmStatus, audioStatus] = await Promise.all([
+        ctx.checkUsb(),
+        ctx.checkDisplay(),
+        ctx.kvm.probeWindows(activeSplit, config.peerRelay),
+        config.modules.kvmProvider !== "deskflow"
+          ? ctx.kvm.getStatus(activeSplit, config.modules.kvmProvider, config.peerRelay)
+          : ctx.kvm.getStatus(activeSplit, undefined, config.peerRelay),
+        ctx.audio.getStatus(config.audio, config.peerRelay),
+      ]);
+      completedOk = !isStale();
+      return {
+        phase2SyncMs: Date.now() - phase2StartedAt,
+        deskflowRunning: kvmStatus.serverRunning,
+        deskflowStopped: !kvmStatus.serverRunning,
+        audioActive: audioStatus.active,
+        audioState: audioStatus.state,
+        finalUsb,
+        displayAfter,
+        windowsReachable,
+        kvmStatus,
+        audioStatus,
+      };
+    }
     ctx.emitSyncStatus({
       active: true,
       syncId: myGen,
@@ -131,11 +155,11 @@ export async function runSplitPhase2(
     const [finalUsb, displayAfter, windowsReachable, kvmStatus, audioStatus] = await Promise.all([
       ctx.checkUsb(),
       ctx.checkDisplay(),
-      ctx.kvm.probeWindows(activeSplit),
+      ctx.kvm.probeWindows(activeSplit, config.peerRelay),
       config.modules.kvmProvider !== "deskflow"
-        ? ctx.kvm.getStatus(activeSplit, config.modules.kvmProvider)
-        : ctx.kvm.getStatus(activeSplit),
-      ctx.audio.getStatus(config.audio),
+        ? ctx.kvm.getStatus(activeSplit, config.modules.kvmProvider, config.peerRelay)
+        : ctx.kvm.getStatus(activeSplit, undefined, config.peerRelay),
+      ctx.audio.getStatus(config.audio, config.peerRelay),
     ]);
     if (isStale()) return null;
 

@@ -219,8 +219,85 @@ pub fn render_help_modal(frame: &mut Frame, area: Rect, theme: &TuiTheme) {
     frame.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: true }), modal_rect);
 }
 
+fn wrapped_line_count(text: &str, max_width: usize) -> usize {
+    if max_width == 0 {
+        return 1;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return 1;
+    }
+    let mut rows = 1usize;
+    // Account for up to 2 leading spaces on first line if present.
+    let leading = text.len().saturating_sub(text.trim_start().len());
+    let mut col = leading.min(max_width);
+    for word in trimmed.split_whitespace() {
+        let wlen = crate::ui::table::visible_width(word);
+        if col == 0 {
+            if wlen <= max_width {
+                col = wlen;
+            } else {
+                rows += (wlen - 1) / max_width;
+                col = wlen % max_width;
+                if col == 0 {
+                    col = max_width;
+                }
+            }
+        } else if col + 1 + wlen <= max_width {
+            col += 1 + wlen;
+        } else {
+            rows += 1;
+            if wlen <= max_width {
+                col = wlen;
+            } else {
+                rows += (wlen - 1) / max_width;
+                col = wlen % max_width;
+                if col == 0 {
+                    col = max_width;
+                }
+            }
+        }
+    }
+    rows
+}
+
 pub fn render_confirm_modal(frame: &mut Frame, area: Rect, action: &ConfirmAction, theme: &TuiTheme) {
-    let modal_rect = centered_safe_rect(area, 64, 9);
+    let horiz_margin = if area.width >= 52 { 4 } else { 2 };
+    let modal_w = area
+        .width
+        .saturating_sub(horiz_margin)
+        .min(64)
+        .max(1)
+        .min(area.width);
+    let inner_w = modal_w.saturating_sub(2).max(1) as usize;
+    let summary_text = format!("  {}", action.summary());
+    let detail_text = format!("  {}", action.detail());
+    let compact_footer = inner_w < 38;
+    let footer_text = if compact_footer {
+        "[y/Enter] Confirm [n/Esc] Cancel"
+    } else {
+        "  [y/Enter] Confirm   [n/Esc] Cancel"
+    };
+
+    let core_rows = wrapped_line_count(&summary_text, inner_w)
+        + wrapped_line_count(&detail_text, inner_w)
+        + wrapped_line_count(footer_text, inner_w);
+    let avail_h = area
+        .height
+        .saturating_sub(if area.height > 12 { 2 } else { 0 })
+        .max(1);
+    let max_inner_h = avail_h.saturating_sub(2) as usize;
+    let add_gap = core_rows + 1 <= max_inner_h;
+    let add_top_pad = core_rows + 2 <= max_inner_h;
+    let extra_blanks = usize::from(add_gap) + usize::from(add_top_pad);
+    let modal_h = ((core_rows + extra_blanks + 2) as u16).min(avail_h).max(1);
+    let modal_rect = Rect::new(
+        area.x + area.width.saturating_sub(modal_w) / 2,
+        area.y + area.height.saturating_sub(modal_h) / 2,
+        modal_w,
+        modal_h,
+    );
+
     frame.render_widget(Clear, modal_rect);
     let accent = match action.tone() {
         ConfirmTone::Danger => theme.crimson,
@@ -241,27 +318,27 @@ pub fn render_confirm_modal(frame: &mut Frame, area: Rect, action: &ConfirmActio
         ));
 
     let mut lines = Vec::with_capacity(6);
-    if modal_rect.height >= 9 {
+    if add_top_pad {
         lines.push(Line::from(""));
     }
     lines.push(Line::from(Span::styled(
-        format!("  {}", action.summary()),
+        summary_text,
         Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
     )));
     lines.push(Line::from(Span::styled(
-        format!("  {}", action.detail()),
+        detail_text,
         Style::default().fg(theme.muted),
     )));
-    if modal_rect.height >= 8 {
+    if add_gap {
         lines.push(Line::from(""));
     }
     lines.push(Line::from(vec![
         Span::styled(
-            "  [y/Enter] ",
+            if compact_footer { "[y/Enter] " } else { "  [y/Enter] " },
             Style::default().fg(confirm_key_color).add_modifier(Modifier::BOLD),
         ),
         Span::styled("Confirm", Style::default().fg(theme.text).add_modifier(Modifier::BOLD)),
-        Span::raw("   "),
+        Span::raw(if compact_footer { " " } else { "   " }),
         Span::styled(
             "[n/Esc] ",
             Style::default().fg(theme.amber).add_modifier(Modifier::BOLD),
@@ -280,6 +357,8 @@ mod tests {
     #[test]
     fn renders_warning_and_danger_confirm_modals_across_sizes() {
         let cases = [
+            (ConfirmAction::WakeSelectedHost("win-pc".into()), "! Confirm Action", "Send Wake-on-LAN to host 'win-pc'?"),
+            (ConfirmAction::SwitchMode("split"), "! Confirm Action", "Switch display to Split PBP?"),
             (ConfirmAction::LockHost("win-pc".into()), "! Confirm Action", "Lock host 'win-pc'?"),
             (ConfirmAction::SleepHost("win-pc".into()), "DANGER", "Put host 'win-pc' to sleep?"),
             (ConfirmAction::KillSession("rs-1".into()), "! Confirm Action", "Disconnect remote session 'rs-1'?"),
@@ -289,7 +368,7 @@ mod tests {
             (ConfirmAction::StopKvm, "! Confirm Action", "Stop active KVM keyboard/mouse bridge?"),
             (ConfirmAction::StopAudio, "! Confirm Action", "Stop active 48 kHz LAN audio bridge?"),
         ];
-        for (w, h) in [(60, 18), (80, 24), (120, 32)] {
+        for (w, h) in [(46, 12), (46, 16), (60, 18), (80, 24), (120, 32)] {
             for (action, title_snip, prompt_snip) in &cases {
                 let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
                 let theme = TuiTheme::truecolor();
@@ -302,10 +381,10 @@ mod tests {
                     }
                     txt.push('\n');
                 }
-                assert!(txt.contains(title_snip), "missing title '{title_snip}' at {w}x{h}");
-                assert!(txt.contains(prompt_snip), "missing prompt '{prompt_snip}' at {w}x{h}");
-                assert!(txt.contains("[y/Enter] Confirm"), "missing confirm footer at {w}x{h}");
-                assert!(txt.contains("[n/Esc] Cancel"), "missing cancel footer at {w}x{h}");
+                assert!(txt.contains(title_snip), "missing title '{title_snip}' at {w}x{h}:\n{txt}");
+                assert!(txt.contains(prompt_snip), "missing prompt '{prompt_snip}' at {w}x{h}:\n{txt}");
+                assert!(txt.contains("[y/Enter] Confirm"), "missing confirm footer at {w}x{h}:\n{txt}");
+                assert!(txt.contains("[n/Esc] Cancel"), "missing cancel footer at {w}x{h}:\n{txt}");
             }
         }
     }

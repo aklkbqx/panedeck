@@ -152,7 +152,7 @@ export class DemoRemoteCanvasEngine {
   }
 
   applyWheel(_dx: number, dy: number): void {
-    this.scrollOffset = Math.max(0, Math.min(480, this.scrollOffset + dy * 0.5));
+    this.scrollOffset = Math.max(0, Math.min(480, this.scrollOffset - dy * 0.5));
     this.lastActionLabel = `Scroll ${Math.round(this.scrollOffset)}px`;
   }
 

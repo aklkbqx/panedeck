@@ -53,7 +53,13 @@ export function parseDisplayInfoMessage(msg: Record<string, unknown>): RemoteDis
       ? monitorsRaw.map((m, idx) => {
           const rec = m as Record<string, unknown>;
           const rawId = rec.id !== undefined && rec.id !== null ? String(rec.id) : String(idx);
-          const numericId = /^\d+$/.test(rawId) ? Number.parseInt(rawId, 10) : idx;
+          const monIndex =
+            typeof rec.index === "number" &&
+            Number.isInteger(rec.index) &&
+            rec.index >= 0 &&
+            rec.index < monitorsRaw.length
+              ? rec.index
+              : idx;
           const label =
             typeof rec.name === "string" && rec.name.trim()
               ? rec.name
@@ -62,7 +68,7 @@ export function parseDisplayInfoMessage(msg: Record<string, unknown>): RemoteDis
                 : `Display ${idx + 1}`;
           return {
             id: rawId,
-            index: Number.isInteger(numericId) && numericId >= 0 ? numericId : idx,
+            index: monIndex,
             label,
             width: Number(rec.width ?? width),
             height: Number(rec.height ?? height),

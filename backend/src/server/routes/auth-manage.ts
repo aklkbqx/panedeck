@@ -188,6 +188,8 @@ function handleStepUpToken(
       clientIp,
       sidPrefix: authCtx.session.sid.slice(0, 8),
     });
+    const nextRlErr = checkIpRateLimit(ctx, clientIp, set);
+    if (nextRlErr) return nextRlErr;
     set.status = 401;
     return { ok: false as const, error: "invalid_token" };
   }

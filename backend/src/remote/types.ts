@@ -72,6 +72,7 @@ export const REMOTE_RATE_LIMITS = {
   resumeSid: { limit: 6, windowMs: 60_000 },
   wsUpgradeIp: { limit: 12, windowMs: 60_000 },
   clipboardSession: { limit: 5, windowMs: 10_000 },
+  iceRestartSession: { limit: 6, windowMs: 60_000 },
 } as const;
 
 export const MAX_SIGNAL_TEXT_BYTES = 81_920; // 80 KB (64 KB clipboard text + JSON envelope/escaping headroom)
@@ -377,6 +378,7 @@ export interface RemoteController {
     remoteSessionId: string;
     sid: string;
     clientIp: string;
+    viaBearer?: boolean;
   }): Promise<ResumeRemoteSessionResult>;
   consumeTicket(rawTicket: string, sid: string): ConsumeRemoteTicketResult;
   attachSignalSocket(
@@ -430,6 +432,7 @@ export interface RemoteControllerDeps {
   onSessionsChanged?: (reason: string) => void;
   onLockHost?: (hostId: string) => Promise<void>;
   onMonitorPowerSave?: (ev: MonitorPowerSaveEvent) => Promise<boolean | void>;
+  onRecoverPendingMonitorRestores?: () => void | Promise<void>;
   onAudit?: (entry: {
     kind: string;
     ok: boolean;

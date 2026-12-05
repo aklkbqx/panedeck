@@ -3,6 +3,7 @@ import { networkInterfaces } from "node:os";
 import {
   isPrivateLanHost,
   normalizeAllowedPeerUrl,
+  type HostPowerCapability,
   type PeerRelayConfig,
   type UsbHubBinding,
 } from "./config";
@@ -13,7 +14,12 @@ import {
   resolveHwWorkerBin,
   runWorkerOneshot,
 } from "./platform/hw-client";
-import { loadCommunityProfiles, matchMonitorProfile, type MonitorProfile } from "./profiles";
+import {
+  isPlaceholderDisplayName,
+  loadCommunityProfiles,
+  matchMonitorProfile,
+  type MonitorProfile,
+} from "./profiles";
 
 export { HW_WORKER_BIN };
 export type { UsbDeviceInfo };
@@ -100,6 +106,7 @@ export interface DdcStatusResponse {
 }
 
 export interface UsbHubStatus {
+  ok?: boolean;
   hubAttachedToMac: boolean;
   webcamDetected: boolean;
   monitorLanDetected: boolean;
@@ -133,6 +140,13 @@ export interface PeerHealth {
   capabilities?: string[];
   latencyMs?: number;
   error?: string;
+  authVerified?: boolean;
+  inputEnabled?: boolean;
+  openRemotePorts?: number[];
+  remoteReady?: boolean;
+  lockScreenActive?: boolean | null;
+  activeDisplay?: { width: number; height: number; aspectRatio: string };
+  powerCapabilities?: HostPowerCapability[];
 }
 
 export interface DiscoveredPeer {
@@ -158,7 +172,6 @@ const FAST_LANE_CMDS = new Set([
   "input",
   "lock-screen",
   "wol",
-  "wake",
   "mirror",
   "audio-devices",
   "audio-set-output",
@@ -345,7 +358,7 @@ function displayMetaKey(edidPnp?: string, modelHex?: string): string {
 function isGenericDisplayName(name: string | undefined): boolean {
   if (!name) return true;
   const t = name.trim();
-  return !t || /^External Display(?:\s+\d+)?$/i.test(t) || /^[A-Z]{3}\s+[0-9A-Fa-f]{4}$/.test(t);
+  return !t || isPlaceholderDisplayName(t) || /^[A-Z]{3}\s+[0-9A-Fa-f]{4}$/.test(t);
 }
 
 function scheduleDisplayMetaHydration(): void {
@@ -727,9 +740,13 @@ export async function callPeerRelayAction(
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const parsedRaw: unknown = await res.json().catch(() => null);
+    const parsed =
+      parsedRaw !== null && typeof parsedRaw === "object" && !Array.isArray(parsedRaw)
+        ? (parsedRaw as Record<string, unknown>)
+        : null;
     const durationMs = Date.now() - startedAt;
-    const ok = res.ok && parsed?.ok !== false;
+    const ok = res.ok && parsed !== null && parsed.ok !== false;
     return {
       ok,
       status: res.status,
@@ -739,7 +756,9 @@ export async function callPeerRelayAction(
         ? undefined
         : typeof parsed?.error === "string"
           ? parsed.error
-          : `relay_http_${res.status}`,
+          : parsed === null && res.ok
+            ? "invalid_json_response"
+            : `relay_http_${res.status}`,
     };
   } catch (err) {
     return {
@@ -775,6 +794,161 @@ export async function sendPeerVcp(
   return { ok: res.ok, error: res.error, data: res.data, durationMs: res.durationMs };
 }
 
+export function parseRelayHealthFields(
+  d: Record<string, unknown>
+): Omit<PeerHealth, "configured" | "reachable" | "url" | "latencyMs" | "error" | "authVerified"> {
+  const disp = d.activeDisplay as Record<string, unknown> | undefined;
+  const capabilities = Array.isArray(d.capabilities)
+    ? d.capabilities.filter((c): c is string => typeof c === "string")
+    : undefined;
+  const powerCapabilities = Array.isArray(d.powerCapabilities)
+    ? d.powerCapabilities.filter((c): c is HostPowerCapability => typeof c === "string")
+    : capabilities && !capabilities.includes("power")
+      ? ([] as HostPowerCapability[])
+      : undefined;
+  const openRemotePorts = Array.isArray(d.openRemotePorts)
+    ? d.openRemotePorts
+        .map((p) => Number(p))
+        .filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535)
+    : undefined;
+  return {
+    version: typeof d.version === "string" ? d.version : undefined,
+    capabilities,
+    powerCapabilities,
+    ...(typeof d.inputEnabled === "boolean" ? { inputEnabled: d.inputEnabled } : {}),
+    ...(openRemotePorts ? { openRemotePorts } : {}),
+    ...(typeof d.remoteReady === "boolean" ? { remoteReady: d.remoteReady } : {}),
+    ...(typeof d.lockScreenActive === "boolean" || d.lockScreenActive === null
+      ? { lockScreenActive: d.lockScreenActive }
+      : {}),
+    ...(disp && typeof disp.width === "number" && typeof disp.height === "number"
+      ? {
+          activeDisplay: {
+            width: disp.width,
+            height: disp.height,
+            aspectRatio: typeof disp.aspectRatio === "string" ? disp.aspectRatio : "16:9",
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Probes authenticated `GET /remote/health` first (falling back to `/health` ONLY on HTTP 404
+ * for legacy relays) with strict JSON object + `ok === true` validation and hard race timeout.
+ */
+export async function probeAuthenticatedRelayHealth(opts: {
+  origin: string;
+  token?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+}): Promise<PeerHealth & { transportError?: boolean }> {
+  const fetchFn = opts.fetchImpl ?? fetch;
+  const nowFn = opts.now ?? (() => Date.now());
+  const timeoutMs = Math.max(50, opts.timeoutMs ?? 600);
+  const startedAt = nowFn();
+
+  const callJson = async (path: string, remainingMs: number): Promise<PeerRelayActionResult> => {
+    const t0 = nowFn();
+    const ctrl = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const headers: Record<string, string> = {};
+    if (opts.token?.trim()) headers["X-Relay-Token"] = opts.token.trim();
+    try {
+      const fetchP = fetchFn(`${opts.origin}${path}`, {
+        method: "GET",
+        headers,
+        redirect: "error",
+        signal: ctrl.signal,
+      });
+      const timeoutP = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          ctrl.abort();
+          resolve(null);
+        }, Math.max(50, remainingMs));
+      });
+      const res = await Promise.race([fetchP, timeoutP]);
+      if (!res) {
+        void fetchP.catch(() => undefined);
+        return { ok: false, status: 0, durationMs: Math.max(0, nowFn() - t0), error: "health_timeout" };
+      }
+      const raw: unknown = await res.json().catch(() => null);
+      const parsed =
+        raw !== null && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : null;
+      const ok = res.ok && parsed !== null && parsed.ok === true;
+      return {
+        ok,
+        status: res.status,
+        durationMs: Math.max(0, nowFn() - t0),
+        data: parsed ?? undefined,
+        error: ok
+          ? undefined
+          : typeof parsed?.error === "string"
+            ? parsed.error
+            : parsed === null && res.ok
+              ? "invalid_json_response"
+              : `relay_http_${res.status}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        durationMs: Math.max(0, nowFn() - t0),
+        error: err instanceof Error ? err.message : "unreachable",
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  const primaryRes = await callJson("/remote/health", timeoutMs);
+  if (primaryRes.ok && primaryRes.data) {
+    return {
+      configured: true,
+      reachable: true,
+      authVerified: true,
+      url: opts.origin,
+      latencyMs: Math.max(0, nowFn() - startedAt),
+      ...parseRelayHealthFields(primaryRes.data),
+    };
+  }
+  if (primaryRes.status === 404) {
+    const elapsed = Math.max(0, nowFn() - startedAt);
+    const legacyRes = await callJson("/health", Math.max(150, timeoutMs - elapsed));
+    if (legacyRes.ok && legacyRes.data) {
+      return {
+        configured: true,
+        reachable: true,
+        authVerified: false,
+        url: opts.origin,
+        latencyMs: Math.max(0, nowFn() - startedAt),
+        ...parseRelayHealthFields(legacyRes.data),
+      };
+    }
+    return {
+      configured: true,
+      reachable: false,
+      authVerified: false,
+      transportError: legacyRes.status === 0,
+      url: opts.origin,
+      latencyMs: Math.max(0, nowFn() - startedAt),
+      error: legacyRes.error ?? "unreachable",
+    };
+  }
+  return {
+    configured: true,
+    reachable: false,
+    authVerified: false,
+    transportError: primaryRes.status === 0,
+    url: opts.origin,
+    latencyMs: Math.max(0, nowFn() - startedAt),
+    error: primaryRes.error ?? "unreachable",
+  };
+}
+
 export async function checkPeerHealth(
   relay: PeerRelayConfig,
   fetchImpl: typeof fetch = fetch
@@ -786,13 +960,13 @@ export async function checkPeerHealth(
     timeoutMs: 1500,
     fetchImpl,
   });
-  if (!res.ok) {
+  if (!res.ok || res.data?.ok !== true) {
     return {
       configured: true,
       reachable: false,
       url: origin,
       latencyMs: res.durationMs,
-      error: res.error ?? "unreachable",
+      error: res.error ?? (res.ok ? "invalid_health_payload" : "unreachable"),
     };
   }
   const caps = Array.isArray(res.data?.capabilities)

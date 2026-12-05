@@ -50,8 +50,9 @@ export function MobileNavBar() {
         <MobileNavBtn
           active={isConsoleActive}
           onClick={() => {
-            setActiveView("console");
-            setTab("deck");
+            void setActiveView("console").then((moved) => {
+              if (moved) setTab("deck");
+            });
           }}
           icon={<Monitor className="h-[19px] w-[19px]" />}
           label={t("nav.tabConsole")}
@@ -75,8 +76,9 @@ export function MobileNavBar() {
         <MobileNavBtn
           active={isPictureActive}
           onClick={() => {
-            setActiveView("console");
-            setTab("picture");
+            void setActiveView("console").then((moved) => {
+              if (moved) setTab("picture");
+            });
           }}
           icon={<SlidersHorizontal className="h-[19px] w-[19px]" />}
           label={t("nav.tabPicture")}

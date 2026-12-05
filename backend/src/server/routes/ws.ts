@@ -38,6 +38,10 @@ export function parseWsServiceParam(raw: string | null): number | null {
   return n;
 }
 
+function canonicalServiceIndex(serviceIndex: number | null): number | null {
+  return serviceIndex === 0 ? null : serviceIndex;
+}
+
 function countActiveSocketsForSid(ctx: AppContext, sid: string): number {
   let count = 0;
   for (const meta of ctx.realtimeHub.wsClients.values()) {
@@ -106,7 +110,7 @@ function guardWsUpgrade(
   }
 
   upgradeMeta.set(request, {
-    serviceIndex: parseWsServiceParam(reqUrl.searchParams.get("service")),
+    serviceIndex: canonicalServiceIndex(parseWsServiceParam(reqUrl.searchParams.get("service"))),
     sid,
     viaBearer,
   });
@@ -115,7 +119,7 @@ function guardWsUpgrade(
 
 function isCookieSessionStillActive(ctx: AppContext, connMeta: WsConnRuntimeMeta | undefined): boolean {
   if (!ctx.auth.enabled || !connMeta || connMeta.viaBearer || !connMeta.sid) return true;
-  return ctx.auth.listSessions(connMeta.sid).some((s) => s.current);
+  return ctx.auth.isSessionActive(connMeta.sid);
 }
 
 async function handleWsMessage(
@@ -148,7 +152,7 @@ async function handleWsMessage(
     return;
   }
   if (msg.type === "subscribe") {
-    const svc = typeof msg.serviceIndex === "number" ? msg.serviceIndex : null;
+    const svc = canonicalServiceIndex(typeof msg.serviceIndex === "number" ? msg.serviceIndex : null);
     realtimeHub.setWsServiceIndex(raw, svc);
     const snapshot = await handleStateQuery(ctx, svc !== null ? { service: String(svc) } : {});
     if (realtimeHub.wsClients.has(raw)) {
@@ -157,7 +161,7 @@ async function handleWsMessage(
     return;
   }
   if (msg.type === "request_state") {
-    const svc = typeof msg.serviceIndex === "number" ? msg.serviceIndex : null;
+    const svc = canonicalServiceIndex(typeof msg.serviceIndex === "number" ? msg.serviceIndex : null);
     const query: Record<string, string | undefined> = {
       ...(msg.full ? { full: "1" } : {}),
       ...(svc !== null ? { service: String(svc) } : {}),
@@ -205,9 +209,10 @@ export function createWsRoutes(ctx: AppContext, stateBroadcaster: StateBroadcast
         ws.close(WS_CLOSE_SESSION_REVOKED, "missing_upgrade_meta");
         return;
       }
-      const serviceIndex =
+      const serviceIndex = canonicalServiceIndex(
         meta?.serviceIndex ??
-        (req ? parseWsServiceParam(new URL(req.url).searchParams.get("service")) : null);
+          (req ? parseWsServiceParam(new URL(req.url).searchParams.get("service")) : null)
+      );
 
       if (
         !realtimeHub.addWsClient(raw, {

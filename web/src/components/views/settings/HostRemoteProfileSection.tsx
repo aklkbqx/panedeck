@@ -3,11 +3,12 @@ import { AnimatePresence, motion } from "motion/react";
 import { useI18n } from "../../../i18n";
 import type { HostRemoteConfig, RemoteProvider } from "../../../lib/api";
 import { COLLAPSE_TRANSITION } from "../../../lib/motion";
+import { AlertBanner } from "../../ui/AlertBanner";
 import { FieldInput } from "../../ui/FieldPrimitives";
 import { SelectField, type SelectOption } from "../../ui/SelectField";
 import { StatusChip } from "../../ui/StatusChip";
 import { SettingToggleRow } from "../../ui/ToggleSwitch";
-import { defaultRemotePortForProvider, type HostDraft } from "./settingsPayload";
+import { defaultRemotePortForProvider, isValidRemotePort, type HostDraft } from "./settingsPayload";
 import type { SettingsFormHandle } from "./useSettingsForm";
 
 const FPS_OPTIONS: SelectOption[] = [
@@ -45,7 +46,11 @@ export function HostRemoteProfileSection({
     { value: "40000", label: "40 Mbps" },
   ];
   const patchRemote = (patch: Partial<HostDraft["remote"]>) =>
-    form.updateHostDraft(host.id, (p) => ({ ...p, remote: { ...p.remote, ...patch } }));
+    form.updateHostDraft(host.id, (p) => ({
+      ...p,
+      remoteCustomized: true,
+      remote: { ...p.remote, ...patch },
+    }));
 
   return (
     <div className="flex flex-col gap-2.5 rounded-[10px] bg-well/65 p-3">
@@ -97,6 +102,9 @@ export function HostRemoteProfileSection({
                   placeholder="47984"
                 />
               </div>
+              {!isValidRemotePort(host.remote.port, host.remote.enabled) && (
+                <AlertBanner tone="fault" title={t("hosts.invalidRemotePort")} />
+              )}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <SelectField
                   label={t("hosts.preferredCodec")}

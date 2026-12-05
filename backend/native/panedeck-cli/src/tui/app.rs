@@ -45,10 +45,12 @@ pub struct AppState {
     pub state_gen: u64,
     pub spinner_tick: usize,
     pub last_error: Option<String>,
+    pub sse_error: Option<String>,
     pub show_help: bool,
     pub confirm: Option<ConfirmAction>,
     pub status_toast: Option<(String, bool, Instant)>,
     pub pending_slider: Option<PendingSlider>,
+    pub last_slider_gen: [u64; 3],
     pub pending_display_refresh: Option<Instant>,
     pub compact_layout: bool,
     pub dirty: bool,
@@ -100,10 +102,12 @@ impl AppState {
             state_gen: 0,
             spinner_tick: 0,
             last_error: None,
+            sse_error: None,
             show_help: false,
             confirm: None,
             status_toast: None,
             pending_slider: None,
+            last_slider_gen: [0; 3],
             pending_display_refresh: None,
             compact_layout: false,
             dirty: true,
@@ -131,6 +135,14 @@ impl AppState {
     pub fn next_gen(&mut self) -> u64 {
         self.state_gen = self.state_gen.wrapping_add(1);
         self.state_gen
+    }
+
+    pub fn slider_gen(&self, slider: PictureSlider) -> u64 {
+        self.last_slider_gen[slider_slot(slider)]
+    }
+
+    pub fn set_slider_gen(&mut self, slider: PictureSlider, gen: u64) {
+        self.last_slider_gen[slider_slot(slider)] = gen;
     }
 
     pub fn is_daemon(&self) -> bool {
@@ -239,6 +251,14 @@ impl AppState {
     pub fn spinner_glyph(&self) -> &'static str {
         const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         FRAMES[self.spinner_tick % FRAMES.len()]
+    }
+}
+
+fn slider_slot(slider: PictureSlider) -> usize {
+    match slider {
+        PictureSlider::Brightness => 0,
+        PictureSlider::Contrast => 1,
+        PictureSlider::Speaker => 2,
     }
 }
 
@@ -484,5 +504,159 @@ mod tests {
         assert_eq!(app.handle_key(key(KeyCode::Char('X'))), None);
         assert_eq!(app.confirm, Some(ConfirmAction::KillAllSessions));
         assert_eq!(app.handle_key(key(KeyCode::Char('y'))), Some(TuiAction::KillAllSessions));
+    }
+
+    #[test]
+    fn wake_key_blocks_empty_hosts_and_displays_target_host_id() {
+        let mut snap = StateSnapshot::default();
+        snap.ok = true;
+        let mut app = AppState::new(
+            TransportMode::Daemon {
+                base_url: "http://127.0.0.1:3190".into(),
+            },
+            snap,
+            TuiTheme::truecolor(),
+            "http://127.0.0.1:3190".into(),
+            None,
+        );
+
+        // Console: `w` with empty hosts[] must block & show guidance toast (no confirm modal).
+        assert_eq!(app.handle_key(key(KeyCode::Char('w'))), None);
+        assert_eq!(app.confirm, None);
+        let (toast, is_err, _) = app.status_toast.as_ref().expect("guidance toast");
+        assert!(*is_err);
+        assert!(toast.contains("No hosts configured"));
+
+        // Hosts tab: `w` with empty hosts[] must also block & show guidance toast.
+        app.active_view = TuiView::Hosts;
+        app.hosts_pane = HostsSubPane::Hosts;
+        app.status_toast = None;
+        assert_eq!(app.handle_key(key(KeyCode::Char('w'))), None);
+        assert_eq!(app.confirm, None);
+        assert!(app.status_toast.as_ref().unwrap().1);
+
+        // When a host exists, `w` opens confirm showing the target host ID and confirms WakeSelectedHost(id).
+        app.snapshot.hosts_status.insert(
+            "win-rig".into(),
+            HostRuntimeStatus {
+                host_id: "win-rig".into(),
+                power_state: "offline".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.handle_key(key(KeyCode::Char('w'))), None);
+        assert_eq!(
+            app.confirm,
+            Some(ConfirmAction::WakeSelectedHost("win-rig".into()))
+        );
+        assert!(app
+            .confirm
+            .as_ref()
+            .unwrap()
+            .summary()
+            .contains("win-rig"));
+        assert_eq!(
+            app.handle_key(key(KeyCode::Char('y'))),
+            Some(TuiAction::WakeSelectedHost("win-rig".into()))
+        );
+    }
+
+    #[test]
+    fn failed_slider_mutation_rolls_back_optimistic_ddc_and_gamma_values() {
+        use crate::transport::{PaneDeckClient, VcpReading};
+        use crate::tui::dispatch::{
+            drain_worker_events, flush_pending_slider_now, queue_slider_delta,
+        };
+        use crate::tui::worker::{run_mutation_cmd, TuiWorker};
+        use std::sync::mpsc;
+
+        // 1. DDC brightness (0x10) multi-step burst (70 -> 75 -> 80) rolls back to original 70 on failure.
+        let mut snap = StateSnapshot::default();
+        snap.ok = true;
+        snap.ddc.ok = true;
+        snap.ddc.values.insert(
+            "0x10".into(),
+            VcpReading {
+                current: 70,
+                max: 100,
+                vcp_type: 0,
+            },
+        );
+        snap.displays.push(DisplayInfo {
+            id: "d0".into(),
+            service_index: Some(0),
+            ddc_supported: true,
+            ..Default::default()
+        });
+        let mut app = AppState::new(
+            TransportMode::Daemon {
+                base_url: "http://127.0.0.1:1".into(),
+            },
+            snap,
+            TuiTheme::truecolor(),
+            "http://127.0.0.1:1".into(),
+            None,
+        );
+        let dead_client = PaneDeckClient::connect_with_options(
+            "http://127.0.0.1:1".into(),
+            true,
+            None,
+            false,
+            false,
+        );
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let worker = TuiWorker {
+            tx: cmd_tx,
+            rx: evt_rx,
+        };
+
+        queue_slider_delta(&mut app, PictureSlider::Brightness, 5);
+        queue_slider_delta(&mut app, PictureSlider::Brightness, 5);
+        assert_eq!(app.snapshot.ddc.values["0x10"].current, 80);
+        flush_pending_slider_now(&worker, &mut app);
+        let cmd = cmd_rx.recv().unwrap();
+        let ev = run_mutation_cmd(&dead_client, cmd);
+        evt_tx.send(ev).unwrap();
+        drain_worker_events(&worker, &mut app);
+        assert_eq!(app.snapshot.ddc.values["0x10"].current, 70);
+        assert!(app.status_toast.as_ref().unwrap().1);
+
+        // 2. Previously absent VCP register (0x12) is removed on failed write rollback.
+        queue_slider_delta(&mut app, PictureSlider::Contrast, 5);
+        assert_eq!(app.snapshot.ddc.values["0x12"].current, 55);
+        flush_pending_slider_now(&worker, &mut app);
+        let cmd_con = cmd_rx.recv().unwrap();
+        evt_tx.send(run_mutation_cmd(&dead_client, cmd_con)).unwrap();
+        drain_worker_events(&worker, &mut app);
+        assert!(!app.snapshot.ddc.values.contains_key("0x12"));
+
+        // 3. Software-gamma brightness rolls back from 65 -> 60 on failed write.
+        let mut sw_snap = StateSnapshot::default();
+        sw_snap.ok = true;
+        sw_snap.displays.push(DisplayInfo {
+            id: "sw-0".into(),
+            service_index: Some(0),
+            ddc_supported: false,
+            transport: "software-gamma".into(),
+            ..Default::default()
+        });
+        let mut sw_app = AppState::new(
+            TransportMode::Daemon {
+                base_url: "http://127.0.0.1:1".into(),
+            },
+            sw_snap,
+            TuiTheme::truecolor(),
+            "http://127.0.0.1:1".into(),
+            None,
+        );
+        sw_app.gamma_brightness = Some(60);
+        queue_slider_delta(&mut sw_app, PictureSlider::Brightness, 5);
+        assert_eq!(sw_app.gamma_brightness, Some(65));
+        flush_pending_slider_now(&worker, &mut sw_app);
+        let cmd_sw = cmd_rx.recv().unwrap();
+        evt_tx.send(run_mutation_cmd(&dead_client, cmd_sw)).unwrap();
+        drain_worker_events(&worker, &mut sw_app);
+        assert_eq!(sw_app.gamma_brightness, Some(60));
     }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+LAN_AUDIO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SECRET_DIR="${HOME}/.config/panedeck/audio"
 SECRET_FILE="${SECRET_DIR}/secret"
 BIN_DIR="${HOME}/.local/bin"
@@ -12,6 +13,7 @@ LA_DIR="${HOME}/Library/LaunchAgents"
 SERVER_PORT="${AUDIO_SERVER_PORT:-10999}"
 LOCAL_UDP_PORT="${AUDIO_MAC_UDP_PORT:-10997}"
 OUTPUT_DEVICE="${AUDIO_MAC_OUTPUT_DEVICE:-}"
+LOOPBACK_DEVICE="${AUDIO_MAC_LOOPBACK_DEVICE:-BlackHole 2ch}"
 JITTER_BUF_SEC="${AUDIO_JITTER_BUF_SEC:-0.024}"
 USER_NAME="${AUDIO_USER_NAME:-$(hostname -s 2>/dev/null || echo primary-host)}"
 
@@ -23,13 +25,23 @@ if [[ ! -s "$SECRET_FILE" ]]; then
   chmod 600 "$SECRET_FILE"
 fi
 
+xml_escape() {
+  python3 -c 'import html, sys; print(html.escape(sys.argv[1], quote=True), end="")' "$1"
+}
+
+ESC_JITTER_BUF="$(xml_escape "$JITTER_BUF_SEC")"
+ESC_LOCAL_UDP_PORT="$(xml_escape "$LOCAL_UDP_PORT")"
+ESC_USER_NAME="$(xml_escape "$USER_NAME")"
+ESC_OUTPUT_DEVICE="$(xml_escape "$OUTPUT_DEVICE")"
+ESC_LOOPBACK_DEVICE="$(xml_escape "$LOOPBACK_DEVICE")"
+
 FILTER_STATE_XML=$(cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <SonoBusAoO>
   <PARAM id="ingain" value="1.0"/>
   <PARAM id="dry" value="0.0"/>
   <PARAM id="wet" value="1.0"/>
-  <PARAM id="defnetbuf" value="${JITTER_BUF_SEC}"/>
+  <PARAM id="defnetbuf" value="${ESC_JITTER_BUF}"/>
   <PARAM id="defnetauto" value="1"/>
   <PARAM id="defsendqual" value="10"/>
   <PARAM id="sendchannels" value="2"/>
@@ -41,12 +53,12 @@ FILTER_STATE_XML=$(cat <<EOF
   <PARAM id="dynamicresampling" value="1.0"/>
   <PARAM id="reconnectlast" value="0.0"/>
   <PARAM id="defPeerLevel" value="1.0"/>
-  <ExtraState UseUdpPort="${LOCAL_UDP_PORT}" ChangeQualForAll="1" ChangeRecvQualForAll="1" reconnServLoss="1" lastUsername="${USER_NAME}"/>
+  <ExtraState UseUdpPort="${ESC_LOCAL_UDP_PORT}" ChangeQualForAll="1" ChangeRecvQualForAll="1" reconnServLoss="1" lastUsername="${ESC_USER_NAME}"/>
 </SonoBusAoO>
 EOF
 )
 
-ESCAPED_FILTER=$(python3 -c 'import html, sys; print(html.escape(sys.stdin.read(), quote=True))' <<< "$FILTER_STATE_XML")
+ESCAPED_FILTER=$(python3 -c 'import html, sys; print(html.escape(sys.stdin.read(), quote=True), end="")' <<< "$FILTER_STATE_XML")
 
 SETUP_XML=$(cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -57,7 +69,7 @@ SETUP_XML=$(cat <<EOF
   <VALUE name="filterStateXML" val="${ESCAPED_FILTER}"/>
   <VALUE name="audioSetup">
     <DEVICESETUP deviceType="CoreAudio"
-                 audioOutputDeviceName="${OUTPUT_DEVICE}"
+                 audioOutputDeviceName="${ESC_OUTPUT_DEVICE}"
                  audioInputDeviceName=""
                  audioDeviceRate="48000"
                  audioDeviceBufferSize="128"
@@ -68,14 +80,60 @@ SETUP_XML=$(cat <<EOF
 EOF
 )
 
+SENDER_FILTER_XML=$(cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<SonoBusAoO>
+  <PARAM id="ingain" value="1.0"/>
+  <PARAM id="dry" value="0.0"/>
+  <PARAM id="wet" value="0.0"/>
+  <PARAM id="defnetbuf" value="0.016"/>
+  <PARAM id="defnetauto" value="1"/>
+  <PARAM id="defsendqual" value="10"/>
+  <PARAM id="sendchannels" value="2"/>
+  <PARAM id="mastsendmute" value="0.0"/>
+  <PARAM id="mastinmute" value="0.0"/>
+  <PARAM id="mastrecvmute" value="1.0"/>
+  <PARAM id="mastmonsolo" value="0.0"/>
+  <PARAM id="metenabled" value="0.0"/>
+  <PARAM id="dynamicresampling" value="1.0"/>
+  <PARAM id="reconnectlast" value="0.0"/>
+  <PARAM id="defPeerLevel" value="0.0"/>
+  <ExtraState UseUdpPort="${ESC_LOCAL_UDP_PORT}" ChangeQualForAll="1" ChangeRecvQualForAll="1" reconnServLoss="1" lastUsername="${ESC_USER_NAME}"/>
+</SonoBusAoO>
+EOF
+)
+
+ESCAPED_SENDER_FILTER=$(python3 -c 'import html, sys; print(html.escape(sys.stdin.read(), quote=True), end="")' <<< "$SENDER_FILTER_XML")
+
+SENDER_SETUP_XML=$(cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+
+<PROPERTIES>
+  <VALUE name="shouldOverrideSampleRate" val="1"/>
+  <VALUE name="shouldCheckForNewVersion" val="0"/>
+  <VALUE name="filterStateXML" val="${ESCAPED_SENDER_FILTER}"/>
+  <VALUE name="audioSetup">
+    <DEVICESETUP deviceType="CoreAudio"
+                 audioOutputDeviceName=""
+                 audioInputDeviceName="${ESC_LOOPBACK_DEVICE}"
+                 audioDeviceRate="48000"
+                 audioDeviceBufferSize="256"
+                 audioDeviceInChans="11"
+                 audioDeviceOutChans="0"/>
+  </VALUE>
+</PROPERTIES>
+EOF
+)
+
 printf '%s\n' "$SETUP_XML" > "${SB_DIR}/panedeck-audio-receiver.sonobus"
+printf '%s\n' "$SENDER_SETUP_XML" > "${SB_DIR}/panedeck-audio-sender.sonobus"
 printf '%s\n' "$SETUP_XML" > "${SB_DIR}/SonoBus.settings"
 
-if [[ -f "${REPO_ROOT}/extras/lan-audio/aoo-lan-server" ]]; then
-  cp -f "${REPO_ROOT}/extras/lan-audio/aoo-lan-server" "${BIN_DIR}/aoo-lan-server"
+if [[ -f "${LAN_AUDIO_DIR}/aoo-lan-server" ]]; then
+  cp -f "${LAN_AUDIO_DIR}/aoo-lan-server" "${BIN_DIR}/aoo-lan-server"
   chmod +x "${BIN_DIR}/aoo-lan-server"
 fi
-cp -f "${REPO_ROOT}/extras/lan-audio/macos/run-mac-sonobus-receiver.sh" "${BIN_DIR}/run-mac-sonobus-receiver.sh"
+cp -f "${SCRIPT_DIR}/run-mac-sonobus-receiver.sh" "${BIN_DIR}/run-mac-sonobus-receiver.sh"
 chmod +x "${BIN_DIR}/run-mac-sonobus-receiver.sh"
 
 cat > "${LA_DIR}/dev.panedeck.aooserver.plist" <<EOF

@@ -97,6 +97,7 @@ export class HostPowerManager {
   private readonly detectMacBuckets = new Map<string, number[]>();
   private readonly powerActionBuckets = new Map<string, number[]>();
   private gatewayHealthCache: { ok: boolean; at: number } | null = null;
+  private inflightGatewayHealth: { key: string; promise: Promise<boolean> } | null = null;
 
   constructor(deps: HostPowerManagerDeps) {
     this.getConfig = deps.getConfig;
@@ -146,6 +147,10 @@ export class HostPowerManager {
       },
       setGatewayHealthCache: (next) => {
         self.gatewayHealthCache = next;
+      },
+      getInflightGatewayHealth: () => self.inflightGatewayHealth,
+      setInflightGatewayHealth: (next) => {
+        self.inflightGatewayHealth = next;
       },
     };
   }
@@ -430,14 +435,27 @@ export class HostPowerManager {
   }
 
   private applyPowerActionSuccess(cfg: MonitorConfig, host: HostNode, action: HostPowerAction, delaySec: number, startedAt: number): PowerHostResult {
+    const prevStatus = this.statusCache.get(host.id)?.value;
     this.cancelWake(host.id, { silent: true });
-    if (action === "sleep") this.recentSleepUntil.set(host.id, this.now() + RECENT_SLEEP_TTL_MS);
+    if (action === "sleep") {
+      this.recentSleepUntil.set(
+        host.id,
+        this.now() + RECENT_SLEEP_TTL_MS + Math.max(0, delaySec) * 1000
+      );
+    }
+    const provider = effectiveRemoteProvider(cfg, host);
+    const unlockCapableOnLock =
+      provider !== "none" &&
+      !(host.os === "macos" && (provider === "apollo-webrtc" || provider === "sunshine-webrtc"));
     const nextStatus = buildHostBaseStatus(this.now(), cfg, host, {
       powerState: action === "lock" ? "online" : action === "sleep" ? "sleeping" : "offline",
       wakeStage: "idle",
       networkReachable: action === "lock",
       agentReachable: action === "lock",
-      remoteReady: false,
+      remoteReady: action === "lock" && unlockCapableOnLock ? Boolean(prevStatus?.remoteReady) : false,
+      ...(action === "lock" && prevStatus?.touchpadReady ? { touchpadReady: true } : {}),
+      ...(action === "lock" && prevStatus?.openRemotePorts ? { openRemotePorts: prevStatus.openRemotePorts } : {}),
+      ...(action === "lock" && prevStatus?.detectedDisplay ? { detectedDisplay: prevStatus.detectedDisplay } : {}),
       ...(action === "lock" ? { lockScreenActive: true } : {}),
     });
     const durationMs = Math.max(0, this.now() - startedAt);

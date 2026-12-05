@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use crate::http::{SseMessage, SseSubscription};
 use crate::transport::{LogEntry, RemoteSessionItem, StateSnapshot, VcpReading};
 use crate::tui::app::{AppState, PendingSlider, PictureSlider, TuiAction, TuiView};
+use crate::tui::types::SliderRollback;
 use crate::tui::worker::{TuiWorker, WorkerCmd, WorkerEvent};
 use crate::ui::theme::format_input_value;
 
@@ -147,9 +148,13 @@ pub(super) fn drain_worker_events(worker: &TuiWorker, state: &mut AppState) {
                 ok_msg,
                 err_msg,
                 trigger_refresh,
+                rollback,
             } => {
                 state.end_work();
                 if let Some(err) = err_msg {
+                    if let Some(rb) = rollback {
+                        apply_slider_rollback(state, &rb);
+                    }
                     state.set_toast(err, true);
                 } else if let Some(msg) = ok_msg {
                     state.set_toast(msg, false);
@@ -170,8 +175,17 @@ pub(super) fn drain_sse_events(sse_sub: Option<&SseSubscription>, state: &mut Ap
     while let Ok(msg) = sub.try_recv() {
         state.dirty = true;
         match msg {
-            SseMessage::Connected => state.sse_connected = true,
+            SseMessage::Connected => {
+                state.sse_connected = true;
+                state.sse_error = None;
+            }
             SseMessage::Disconnected => state.sse_connected = false,
+            SseMessage::FatalError(err) => {
+                state.sse_connected = false;
+                let banner = format!("SSE stream error ({err}) — check auth/URL or press [D] Doctor");
+                state.sse_error = Some(banner.clone());
+                state.set_toast(banner, true);
+            }
             SseMessage::Event { event, data } => {
                 if handle_sse_event(&event, &data, state) {
                     dirty = true;
@@ -241,11 +255,42 @@ pub(super) fn handle_sse_event(event: &str, data: &str, state: &mut AppState) ->
     )
 }
 
-fn flush_pending_slider_now(worker: &TuiWorker, state: &mut AppState) {
-    let Some(p) = state.pending_slider.take() else {
+pub(super) fn apply_slider_rollback(state: &mut AppState, rb: &SliderRollback) {
+    let same_pending = state.pending_slider.as_ref().is_some_and(|p| {
+        p.slider == rb.slider
+            && p.service_idx == rb.service_idx
+            && p.display_id == rb.display_id
+    });
+    if same_pending
+        || rb.gen < state.slider_gen(rb.slider)
+        || state.selected_service_index() != rb.service_idx
+        || state.selected_display_id() != rb.display_id
+    {
+        return;
+    }
+    if rb.was_gamma {
+        state.gamma_brightness = rb.prev_gamma;
+    } else {
+        let key = rb.slider.vcp_key();
+        match &rb.prev_vcp {
+            Some(prev) => {
+                state.snapshot.ddc.values.insert(key.to_string(), prev.clone());
+            }
+            None => {
+                state.snapshot.ddc.values.remove(key);
+            }
+        }
+    }
+    state.dirty = true;
+}
+
+pub(super) fn flush_pending_slider_now(worker: &TuiWorker, state: &mut AppState) {
+    let Some(mut p) = state.pending_slider.take() else {
         return;
     };
-    state.next_gen();
+    let gen = state.next_gen();
+    state.set_slider_gen(p.slider, gen);
+    p.rollback.gen = gen;
     state.begin_work(format!("Setting {}…", p.slider.label()));
     if p.slider == PictureSlider::Brightness {
         let _ = worker.tx.send(WorkerCmd::SetBrightness {
@@ -253,6 +298,7 @@ fn flush_pending_slider_now(worker: &TuiWorker, state: &mut AppState) {
             service_idx: p.service_idx,
             display_id: p.display_id,
             ddc_supported: p.ddc_supported,
+            rollback: Some(p.rollback),
         });
     } else {
         let _ = worker.tx.send(WorkerCmd::SetVcp {
@@ -260,6 +306,7 @@ fn flush_pending_slider_now(worker: &TuiWorker, state: &mut AppState) {
             value: p.value,
             service_idx: p.service_idx,
             label: p.slider.label(),
+            rollback: Some(p.rollback),
         });
     }
 }
@@ -302,7 +349,10 @@ pub(super) fn dispatch_tui_action(worker: &TuiWorker, state: &mut AppState, acti
         }
         TuiAction::AdjustSlider { slider, delta } => {
             if let Some(prev) = state.pending_slider.as_ref() {
-                if prev.slider != slider || prev.service_idx != state.selected_service_index() {
+                if prev.slider != slider
+                    || prev.service_idx != state.selected_service_index()
+                    || prev.display_id != state.selected_display_id()
+                {
                     flush_pending_slider_now(worker, state);
                 }
             }
@@ -357,13 +407,11 @@ pub(super) fn dispatch_tui_action(worker: &TuiWorker, state: &mut AppState, acti
             state.begin_work("Repairing mirror…");
             let _ = worker.tx.send(WorkerCmd::MirrorRepair);
         }
-        TuiAction::WakeSelectedHost => {
-            let host_id = state
-                .sorted_hosts()
-                .get(state.selected_host)
-                .map(|(id, _)| (*id).clone());
-            state.begin_work("Sending WoL…");
-            let _ = worker.tx.send(WorkerCmd::WakeHost { host_id });
+        TuiAction::WakeSelectedHost(host_id) => {
+            state.begin_work(format!("Sending WoL -> {host_id}…"));
+            let _ = worker.tx.send(WorkerCmd::WakeHost {
+                host_id: Some(host_id),
+            });
         }
         TuiAction::PowerHost { host_id, action } => {
             state.begin_work(format!("Sending {action}…"));
@@ -417,6 +465,26 @@ pub(super) fn queue_slider_delta(state: &mut AppState, slider: PictureSlider, de
     };
     let next = (cur as i32 + step).clamp(0, max_val as i32) as u16;
     let use_ddc_map = ddc_supported || state.snapshot.ddc.values.contains_key(slider.vcp_key());
+    let service_idx = state.selected_service_index();
+    let display_id = state.selected_display_id();
+    let mut rollback = match state.pending_slider.as_ref() {
+        Some(existing)
+            if existing.slider == slider
+                && existing.service_idx == service_idx
+                && existing.display_id == display_id =>
+        {
+            existing.rollback.clone()
+        }
+        _ => SliderRollback {
+            gen: state.state_gen,
+            slider,
+            service_idx,
+            display_id: display_id.clone(),
+            was_gamma: slider == PictureSlider::Brightness && !use_ddc_map,
+            prev_gamma: state.gamma_brightness,
+            prev_vcp: state.snapshot.ddc.values.get(slider.vcp_key()).cloned(),
+        },
+    };
     if slider == PictureSlider::Brightness && !use_ddc_map {
         state.gamma_brightness = Some(next.min(100));
     } else {
@@ -432,14 +500,17 @@ pub(super) fn queue_slider_delta(state: &mut AppState, slider: PictureSlider, de
                 vcp_type: 0,
             });
     }
-    state.next_gen();
+    let gen = state.next_gen();
+    state.set_slider_gen(slider, gen);
+    rollback.gen = gen;
     state.pending_slider = Some(PendingSlider {
         slider,
         value: next,
-        service_idx: state.selected_service_index(),
-        display_id: state.selected_display_id(),
+        service_idx,
+        display_id,
         ddc_supported,
         updated_at: Instant::now(),
+        rollback,
     });
     let pct = ((next as f64 / max_val as f64) * 100.0).round() as u16;
     state.set_toast(format!("{} -> {pct}%", slider.label()), false);
@@ -470,5 +541,6 @@ fn dispatch_cycle_input(worker: &TuiWorker, state: &mut AppState) {
         value: next_code,
         service_idx: state.selected_service_index(),
         label: "Input (0x60)",
+        rollback: None,
     });
 }

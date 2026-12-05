@@ -154,10 +154,7 @@ impl AppState {
             KeyCode::Char('u') => self.prompt_daemon_confirm(ConfirmAction::ToggleUsb, "USB hub routing"),
             KeyCode::Char('K') => self.handle_kvm_toggle_key(),
             KeyCode::Char('a') => self.handle_audio_toggle_key(),
-            KeyCode::Char('w') => {
-                self.confirm = Some(ConfirmAction::WakeSelectedHost);
-                None
-            }
+            KeyCode::Char('w') => self.prompt_wake_selected_host(),
             KeyCode::Char('m') => {
                 self.confirm = Some(ConfirmAction::MirrorRepair);
                 None
@@ -172,7 +169,7 @@ impl AppState {
             ConfirmAction::SwitchMode(mode) => Some(TuiAction::SwitchMode(mode)),
             ConfirmAction::CycleInput => Some(TuiAction::CycleInput),
             ConfirmAction::ToggleUsb => Some(TuiAction::ToggleUsb),
-            ConfirmAction::WakeSelectedHost => Some(TuiAction::WakeSelectedHost),
+            ConfirmAction::WakeSelectedHost(host_id) => Some(TuiAction::WakeSelectedHost(host_id)),
             ConfirmAction::LockHost(host_id) => Some(TuiAction::PowerHost { host_id, action: "lock" }),
             ConfirmAction::SleepHost(host_id) => Some(TuiAction::PowerHost { host_id, action: "sleep" }),
             ConfirmAction::KillSession(session_id) => Some(TuiAction::KillSession { session_id }),
@@ -212,6 +209,20 @@ impl AppState {
                 }
             }
         }
+    }
+
+    fn prompt_wake_selected_host(&mut self) -> Option<TuiAction> {
+        if let Some((id, _)) = self.sorted_hosts().get(self.selected_host) {
+            self.confirm = Some(ConfirmAction::WakeSelectedHost((*id).clone()));
+        } else {
+            let msg = if self.is_daemon() {
+                "No hosts configured — add a host in Settings or run `panedeck wake --mac <MAC>`"
+            } else {
+                "Wake requires configured hosts (start daemon or run `panedeck wake --mac <MAC>`)"
+            };
+            self.set_toast(msg, true);
+        }
+        None
     }
 
     fn prompt_daemon_confirm(&mut self, confirm: ConfirmAction, label: &str) -> Option<TuiAction> {
@@ -281,8 +292,7 @@ impl AppState {
                     self.set_toast("Press [Space] to focus Hosts pane before Wake", false);
                     return None;
                 }
-                self.confirm = Some(ConfirmAction::WakeSelectedHost);
-                None
+                self.prompt_wake_selected_host()
             }
             KeyCode::Char('d') => Some(TuiAction::DiscoverPeers),
             KeyCode::Char('L') => {

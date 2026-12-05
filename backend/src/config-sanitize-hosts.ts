@@ -320,7 +320,7 @@ export function defaultOsForCurrentProcess(): HostOs {
   return "unknown";
 }
 
-function sanitizeSingleHost(item: unknown): HostNode | null {
+function sanitizeSingleHost(item: unknown, existing?: HostNode): HostNode | null {
   if (!item || typeof item !== "object") return null;
   const h = item as Partial<HostNode>;
   const id = typeof h.id === "string" && h.id.trim() ? h.id.trim().slice(0, 48) : "";
@@ -344,11 +344,31 @@ function sanitizeSingleHost(item: unknown): HostNode | null {
     usbCodeNum !== null && !DANGEROUS_VCP_CODES.has(usbCodeNum)
       ? parseIntStrict(h.usbValue, 0, 65535)
       : null;
-  const peerUrl =
-    typeof h.peerUrl === "string" && h.peerUrl.trim()
-      ? normalizeAllowedHostRelayUrl(h.peerUrl.trim()) ?? undefined
+  const existingValidPeerUrl = existing?.peerUrl
+    ? normalizeAllowedHostRelayUrl(existing.peerUrl) ?? undefined
+    : undefined;
+  let peerUrl: string | undefined;
+  if (typeof h.peerUrl === "string") {
+    const trimmedPeerUrl = h.peerUrl.trim();
+    peerUrl = trimmedPeerUrl
+      ? normalizeAllowedHostRelayUrl(trimmedPeerUrl) ?? existingValidPeerUrl
       : undefined;
-  const ip = h.ip ? sanitizeHostIp(h.ip) || undefined : undefined;
+  } else if (h.peerUrl === undefined || h.peerUrl === null) {
+    peerUrl = undefined;
+  } else {
+    peerUrl = existingValidPeerUrl;
+  }
+
+  const existingValidIp = existing?.ip ? sanitizeHostIp(existing.ip) || undefined : undefined;
+  let ip: string | undefined;
+  if (typeof h.ip === "string") {
+    const trimmedIp = h.ip.trim();
+    ip = trimmedIp ? sanitizeHostIp(trimmedIp) || existingValidIp : undefined;
+  } else if (h.ip === undefined || h.ip === null) {
+    ip = undefined;
+  } else {
+    ip = existingValidIp;
+  }
   const wolMac = h.wolMac ? sanitizeMacAddress(h.wolMac) || undefined : undefined;
   const broadcastIp = h.broadcastIp ? sanitizeBroadcastIp(h.broadcastIp) || undefined : undefined;
   const wolPortRaw = parseIntStrict(h.wolPort, 7, 9);
@@ -391,7 +411,12 @@ export function sanitizeHosts(input: unknown, fallback: HostNode[]): HostNode[] 
   if (!Array.isArray(input)) return fallback;
   const out: HostNode[] = [];
   for (const item of input.slice(0, 8)) {
-    const clean = sanitizeSingleHost(item);
+    const rawId =
+      item && typeof item === "object" && typeof (item as Partial<HostNode>).id === "string"
+        ? (item as Partial<HostNode>).id!.trim().slice(0, 48)
+        : "";
+    const existing = rawId ? fallback.find((f) => f.id === rawId) : undefined;
+    const clean = sanitizeSingleHost(item, existing);
     if (clean) out.push(clean);
   }
   return out.length > 0 ? out : fallback;

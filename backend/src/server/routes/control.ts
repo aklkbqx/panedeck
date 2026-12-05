@@ -8,7 +8,8 @@ import {
 } from "../../config";
 import { sanitizeHosts } from "../../config-sanitize";
 import { statusServiceIdxFrom, type AppContext } from "../context";
-import { monitorKeyFor, withPhase1Lock } from "../mode/concurrency";
+import { monitorKeyFor, cancelPhase2, withPhase1Lock } from "../mode/concurrency";
+import { clearStaleActiveSyncForMonitor } from "../mode/phase2-sync";
 import { executeModeSwitch } from "../mode-orchestrator";
 import { invalidateStateProbeCaches, readConnectedDisplays } from "../state-probe-cache";
 import { handlePostUsbRoute } from "./control-usb-route";
@@ -78,10 +79,15 @@ async function syncBrightnessToOtherDisplays(
     if (disp.asleep || disp.mirrored) continue;
     if (disp.serviceIndex === targetSvcIdx) continue;
     if (primaryExternalId && disp.id === primaryExternalId) continue;
-    const r =
-      disp.ddcSupported && disp.serviceIndex !== null
-        ? await ctx.ddc.run(["set", "0x10", String(value), "--service", String(disp.serviceIndex)])
-        : await ctx.ddc.run(["gamma-set", String(value), "--display", disp.id]);
+    let r: Record<string, unknown>;
+    if (disp.serviceIndex !== null && disp.ddcSupported !== false) {
+      r = await ctx.ddc.run(["set", "0x10", String(value), "--service", String(disp.serviceIndex)]);
+      if (r.ok === false && disp.ddcSupported === null) {
+        r = await ctx.ddc.run(["gamma-set", String(value), "--display", disp.id]);
+      }
+    } else {
+      r = await ctx.ddc.run(["gamma-set", String(value), "--display", disp.id]);
+    }
     if (r.ok !== false) count++;
   }
   return count;
@@ -109,46 +115,82 @@ async function handlePostVcp(
       message: `Factory-reset VCP ${toHexByte(code)} is unconditionally blocked.`,
     };
   }
-  const startedAt = Date.now();
-  ctx.invalidateDdcCache();
-  const written = await ctx.writeBestVcp(ctx.store.read(), toHexByte(code), value, {
-    serviceIndex: body.serviceIndex,
-  });
-  const res: Record<string, unknown> = written.ok
-    ? written.via === "local" && written.raw
-      ? written.raw
-      : { ok: true, code: toHexByte(code), written: value, via: written.via }
-    : (written.raw ?? { ok: false, error: written.error ?? "ddc_failed" });
-
-  let syncedCount = res.ok ? 1 : 0;
-  if (code === 0x10 && body.syncAllDisplays === true) {
-    syncedCount += await syncBrightnessToOtherDisplays(ctx, value, body.serviceIndex, written.raw);
-  }
-
-  ctx.invalidateDdcCache();
-  const durationMs = Date.now() - startedAt;
-  const isSlider = code === 0x10 || code === 0x12 || code === 0x62;
-  if (!res.ok || !isSlider) {
-    ctx.logger.record({
-      level: res.ok ? "info" : "error",
-      category: "ddc",
-      action: "vcp.set",
-      ok: Boolean(res.ok),
-      durationMs,
-      message: res.ok
-        ? `Set VCP ${toHexByte(code)} = ${value}`
-        : `Failed VCP ${toHexByte(code)} = ${value}: ${String(res.error ?? "ddc_failed")}`,
-      meta: { code: toHexByte(code), value, error: res.error },
+  const monitorKey = monitorKeyFor(body.serviceIndex);
+  return withPhase1Lock(ctx.runtime, monitorKey, async () => {
+    const startedAt = Date.now();
+    if (code === 0x60) {
+      cancelPhase2(ctx.runtime, monitorKey);
+      clearStaleActiveSyncForMonitor(ctx, monitorKey, ctx.runtime.transitionGen);
+    }
+    ctx.invalidateDdcCache();
+    invalidateStateProbeCaches(ctx.runtime);
+    const written = await ctx.writeBestVcp(ctx.store.read(), toHexByte(code), value, {
+      serviceIndex: body.serviceIndex,
+      respectQuietWindow: true,
     });
-  }
-  if (!res.ok && syncedCount === 0) set.status = 502;
-  else ctx.emitEvent("vcp_confirmed", { code: toHexByte(code), value });
-  return {
-    ...res,
-    ok: Boolean(res.ok || syncedCount > 0),
-    ...(body.syncAllDisplays ? { syncedCount } : {}),
-    durationMs,
-  };
+    const res: Record<string, unknown> = written.ok
+      ? written.via === "local" && written.raw
+        ? { ...written.raw, ...(written.peerError ? { peerError: written.peerError } : {}) }
+        : {
+            ok: true,
+            code: toHexByte(code),
+            written: value,
+            via: written.via,
+            ...(written.peerError ? { peerError: written.peerError } : {}),
+          }
+      : {
+          ...(written.raw ?? {}),
+          ok: false,
+          error:
+            written.error ??
+            (typeof written.raw?.error === "string" ? written.raw.error : "ddc_failed"),
+          ...(written.peerError ? { peerError: written.peerError } : {}),
+        };
+
+    let syncedCount = res.ok ? 1 : 0;
+    if (code === 0x10 && body.syncAllDisplays === true) {
+      syncedCount += await syncBrightnessToOtherDisplays(ctx, value, body.serviceIndex, written.raw);
+    }
+
+    ctx.invalidateDdcCache();
+    invalidateStateProbeCaches(ctx.runtime);
+    const durationMs = Date.now() - startedAt;
+    const isSlider = code === 0x10 || code === 0x12 || code === 0x62;
+    if (!res.ok || !isSlider) {
+      ctx.logger.record({
+        level: res.ok ? "info" : "error",
+        category: "ddc",
+        action: "vcp.set",
+        ok: Boolean(res.ok),
+        durationMs,
+        message: res.ok
+          ? `Set VCP ${toHexByte(code)} = ${value}`
+          : `Failed VCP ${toHexByte(code)} = ${value}: ${String(res.error ?? "ddc_failed")}`,
+        meta: {
+          code: toHexByte(code),
+          value,
+          error: res.error,
+          ...(written.peerError ? { peerError: written.peerError } : {}),
+        },
+      });
+    }
+    const resolvedSvcIdx =
+      typeof body.serviceIndex === "number" ? body.serviceIndex : statusServiceIdxFrom(written.raw);
+    if (!res.ok && syncedCount === 0) set.status = 502;
+    else {
+      ctx.emitEvent("vcp_confirmed", {
+        code: toHexByte(code),
+        value,
+        ...(resolvedSvcIdx !== null ? { serviceIndex: resolvedSvcIdx } : {}),
+      });
+    }
+    return {
+      ...res,
+      ok: Boolean(res.ok || syncedCount > 0),
+      ...(body.syncAllDisplays ? { syncedCount } : {}),
+      durationMs,
+    };
+  });
 }
 
 async function handlePostMacro(
@@ -188,9 +230,14 @@ async function handlePostMacro(
       results.push(
         wr.ok
           ? wr.via === "local" && wr.raw
-            ? wr.raw
-            : { ok: true, code: act.hex, written: act.value, via: wr.via }
-          : (wr.raw ?? { ok: false, error: wr.error ?? "ddc_failed" })
+            ? { ...wr.raw, ...(wr.peerError ? { peerError: wr.peerError } : {}) }
+            : { ok: true, code: act.hex, written: act.value, via: wr.via, ...(wr.peerError ? { peerError: wr.peerError } : {}) }
+          : {
+              ...(wr.raw ?? {}),
+              ok: false,
+              error: wr.error ?? (typeof wr.raw?.error === "string" ? wr.raw.error : "ddc_failed"),
+              ...(wr.peerError ? { peerError: wr.peerError } : {}),
+            }
       );
       if (act.delayMs > 0) await ctx.waitMs(act.delayMs);
     }
@@ -309,8 +356,8 @@ async function handlePutConfig(
     await ctx.kvm.writeConfigs(next.split, next.modules.kvmProvider);
     const status =
       next.modules.kvmProvider !== "deskflow"
-        ? await ctx.kvm.getStatus(next.split, next.modules.kvmProvider)
-        : await ctx.kvm.getStatus(next.split);
+        ? await ctx.kvm.getStatus(next.split, next.modules.kvmProvider, next.peerRelay)
+        : await ctx.kvm.getStatus(next.split, undefined, next.peerRelay);
     if (status.serverRunning) {
       await ctx.kvm.restart(next.split, {
         windowsSshAlias: next.audio.windowsSshAlias,

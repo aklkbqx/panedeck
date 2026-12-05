@@ -470,7 +470,7 @@ describe("KVM Split PBP, Peer Relay Recovery & Hub Parity Regressions", () => {
     await watcher.tick();
     expect(mockKvm.events).toEqual([]);
 
-    // Actual Mac display Standby + USB hub detached to Windows MUST stop zombie Deskflow and resync audio
+    // Actual Mac display Standby + USB hub detached to Windows MUST stop zombie Deskflow and stop (never start) audio while asleep
     display = makeDisplay({
       name: "Display Standby",
       asleep: true,
@@ -481,7 +481,8 @@ describe("KVM Split PBP, Peer Relay Recovery & Hub Parity Regressions", () => {
     });
     await watcher.tick();
     expect(mockKvm.events).toContain("stop");
-    expect(mockAudio.events).toContain("audio:start");
+    expect(mockAudio.events).toContain("audio:stop");
+    expect(mockAudio.events).not.toContain("audio:start");
   });
 
   it("forwards watcherState event and clears manualOverride on manual:false in remote-primary & agent", async () => {
@@ -592,8 +593,8 @@ describe("KVM Split PBP, Peer Relay Recovery & Hub Parity Regressions", () => {
     expect(writeJsonMatch![0]).toMatch(/try\s*\{[\s\S]*OutputStream\.Write[\s\S]*\}\s*catch\s*\{/);
     expect(writeJsonMatch![0]).toContain(".Abort()");
 
-    // GetContext() must be guarded inside try/catch inside the listener loop
-    expect(relayScript).toMatch(/while\s*\(\$listener\.IsListening\)\s*\{[\s\S]{0,160}try\s*\{[\s\S]{0,120}\$listener\.GetContext\(\)/);
+    // GetContext() / GetContextAsync() must be guarded inside try/catch inside the listener loop
+    expect(relayScript).toMatch(/while\s*\(\$listener\.IsListening\)\s*\{[\s\S]{0,200}try\s*\{[\s\S]{0,160}\$listener\.GetContext(?:Async)?\(\)/);
 
     // setup-peer-relay.ps1 hidden VBS must wait synchronously (0, True) and propagate exit code so Task Scheduler RestartCount works
     expect(setupScript).toContain(", 0, True");
@@ -854,7 +855,7 @@ describe("KVM Split PBP, Peer Relay Recovery & Hub Parity Regressions", () => {
     // Fast in-memory socket table check instead of 3 serial blocking TcpClient timeouts
     expect(relayScript).toContain("GetActiveTcpListeners()");
     // MAC inventory cache avoids re-enumerating NICs on every /remote/health poll
-    expect(relayScript).toMatch(/cachedMacInventory/);
+    expect(relayScript).toMatch(/cachedMacInventory/i);
     // Both scripts strip accidental inner single quotes around SonoBus -p "'secret'" password
     expect(relayScript).toContain("Normalize-SonoBusCmdPassword");
     expect(setupScript).toContain("(-p\\s+\")''([^''\"\\r\\n]+)''(\")");

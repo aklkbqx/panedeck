@@ -27,8 +27,10 @@ import {
   DEFAULT_IDLE_TIMEOUT_SEC,
   IDLE_WARN_THRESHOLD_SEC,
   readStoredInputMode,
+  readStoredNaturalScroll,
   writeLastRemoteHostId,
   writeStoredInputMode,
+  writeStoredNaturalScroll,
   type ActiveRemoteSessionSummary,
   type ConsoleRemoteContextValue,
   type RemoteInputMode,
@@ -70,6 +72,7 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
   const [inputMode, setInputModeRaw] = useState<RemoteInputMode>("trackpad");
   const [qualityProfile, setQualityProfileRaw] = useState<RemoteQualityProfile>("auto");
   const [touchpadSensitivity, setTouchpadSensitivity] = useState(1.15);
+  const [naturalScroll, setNaturalScrollRaw] = useState(readStoredNaturalScroll);
   const [virtualDisplayEnabled, setVirtualDisplayEnabled] = useState(true);
   const [wssCanvasActive, setWssCanvasActive] = useState(false);
   const [canvasMountKey, setCanvasMountKey] = useState(0);
@@ -80,14 +83,18 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
   const idleLimitSecRef = useRef(DEFAULT_IDLE_TIMEOUT_SEC);
   const sessionIdRef = useRef<string | null>(null);
   const activeHostIdRef = useRef<string | null>(null);
+  const statusRef = useRef<RemoteLifecycleStatus>("idle");
   const connectSeqRef = useRef(0);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
     activeHostIdRef.current = activeHostId;
-  }, [activeHostId, sessionId]);
+    statusRef.current = status;
+  }, [activeHostId, sessionId, status]);
 
   const hosts = state?.config.hosts ?? [];
+  const hostsRef = useRef(hosts);
+  hostsRef.current = hosts;
   const activeHost = useMemo(() => hosts.find((h) => h.id === activeHostId) ?? null, [activeHostId, hosts]);
   const audio = useRemoteAudioControl(clientRef);
   const ioBindings = useRemoteInputBindings(clientRef, demoEngineRef, lastActivityTsRef);
@@ -106,6 +113,11 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
     writeStoredInputMode(activeHostIdRef.current, mode);
   }, []);
 
+  const setNaturalScroll = useCallback((next: boolean) => {
+    setNaturalScrollRaw(next);
+    writeStoredNaturalScroll(next);
+  }, []);
+
   const setQualityProfile = useCallback((profile: RemoteQualityProfile) => {
     setQualityProfileRaw(profile);
     clientRef.current?.sendQualityHint(profile);
@@ -121,18 +133,52 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
     ioBindings.sendActivityKeepalive();
   }, [ioBindings, resetIdleTimer]);
 
+  const setStatusAndRef = useCallback(
+    (next: RemoteLifecycleStatus | ((cur: RemoteLifecycleStatus) => RemoteLifecycleStatus)) => {
+      if (typeof next === "function") {
+        setStatus((cur) => {
+          const resolved = next(cur);
+          statusRef.current = resolved;
+          return resolved;
+        });
+      } else {
+        statusRef.current = next;
+        setStatus(next);
+      }
+    },
+    []
+  );
+
+  const setActiveHostIdAndRef = useCallback((hostId: string | null) => {
+    activeHostIdRef.current = hostId;
+    setActiveHostId(hostId);
+  }, []);
+
+  const setSessionIdAndRef = useCallback((sid: string | null) => {
+    sessionIdRef.current = sid;
+    setSessionId(sid);
+  }, []);
+
+  const resetLocalSessionState = useCallback(
+    (nextStatus: RemoteLifecycleStatus = "idle") => {
+      const prevSid = sessionIdRef.current;
+      const prevHostId = activeHostIdRef.current;
+      setSessionIdAndRef(null);
+      setStatusAndRef(nextStatus);
+      teardownClient();
+      setMinimized(false);
+      setIdleWarningSecLeft(null);
+      setLockScreenDismissed(false);
+      return { prevSid, prevHostId };
+    },
+    [setSessionIdAndRef, setStatusAndRef, teardownClient]
+  );
+
   const disconnect = useCallback(
     async (opts?: { lockHost?: boolean; sleepHost?: boolean }) => {
       connectSeqRef.current += 1;
-      const curSid = sessionIdRef.current;
-      const curHost = activeHostIdRef.current;
-      teardownClient();
-      setStatus("idle");
-      setMinimized(false);
-      setSessionId(null);
-      setIdleWarningSecLeft(null);
+      const { prevSid: curSid, prevHostId: curHost } = resetLocalSessionState("idle");
       setErrorMessage(null);
-      setLockScreenDismissed(false);
       if (curSid) void deleteRemoteSession(curSid).catch(() => undefined);
       if (curHost && (opts?.lockHost || opts?.sleepHost)) {
         const action = opts.lockHost ? "lock" : "sleep";
@@ -145,12 +191,16 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
       }
       scheduleQuietRefresh(300);
     },
-    [scheduleQuietRefresh, t, teardownClient]
+    [resetLocalSessionState, scheduleQuietRefresh, t]
   );
 
   const connectHost = useCallback(
     async (hostId: string, opts?: { touchpadOnly?: boolean; takeover?: boolean }): Promise<boolean> => {
       const reqSeq = ++connectSeqRef.current;
+      const prevSid = sessionIdRef.current;
+      const prevHostId = activeHostIdRef.current;
+      setSessionIdAndRef(null);
+
       audio.unlockAudio();
       writeLastRemoteHostId(hostId);
       const targetHost = hosts.find((h) => h.id === hostId);
@@ -161,18 +211,27 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
           : state?.config.modules?.remoteProvider ?? "apollo-webrtc";
 
       teardownClient();
-      setActiveHostId(hostId);
-      setActiveProvider(chosenProvider);
+      setActiveHostIdAndRef(hostId);
       setInputModeRaw(readStoredInputMode(hostId));
       setVirtualDisplayEnabled(chosenProvider === "apollo-webrtc" ? targetHost?.remote?.virtualDisplay !== false : false);
       setMinimized(false);
       setErrorMessage(null);
       setLockScreenDismissed(false);
-      setStatus("connecting");
+      setStatusAndRef("connecting");
+      setActiveProvider(chosenProvider);
       resetIdleTimer();
 
+      if (prevSid) {
+        await deleteRemoteSession(prevSid).catch(() => undefined);
+        if (reqSeq !== connectSeqRef.current) return false;
+      }
+
+      const takeover = opts?.takeover ?? (Boolean(prevSid) && prevHostId === hostId);
       const res = await postCreateRemoteSession({
-        hostId, provider: chosenProvider, touchpadOnly: opts?.touchpadOnly, takeover: opts?.takeover,
+        hostId,
+        provider: chosenProvider,
+        touchpadOnly: opts?.touchpadOnly,
+        ...(takeover ? { takeover: true } : {}),
       });
 
       if (reqSeq !== connectSeqRef.current) {
@@ -184,14 +243,14 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
 
       if (!res.ok) {
         const errCode = res.error ?? "session_create_failed";
-        setStatus("error");
+        setStatusAndRef("error");
         setErrorMessage(errCode);
         toast.error(t(resolveRemoteErrorKey(errCode)));
         return false;
       }
 
       if (isBrowserDemoMode()) {
-        setSessionId(res.sessionId ?? `demo-remote-${Date.now()}`);
+        setSessionIdAndRef(res.sessionId ?? `demo-remote-${Date.now()}`);
         if (chosenProvider === "touchpad-only") {
           updateRemoteTelemetry({
             rttMs: 4, fps: 0, codec: "HID (Demo)", transport: "demo",
@@ -207,22 +266,27 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
           demoEngineRef.current = engine;
           setDisplayInfo(engine.getDisplayInfo());
         }
-        setStatus("connected");
+        setStatusAndRef("connected");
         return true;
       }
 
       if (!res.sessionId || !res.ticket) {
         const errCode = res.error ?? "session_create_failed";
-        setStatus("error");
+        setStatusAndRef("error");
         setErrorMessage(errCode);
         toast.error(t("remote.errGeneric"));
         return false;
       }
 
-      setSessionId(res.sessionId);
+      setSessionIdAndRef(res.sessionId);
       idleLimitSecRef.current = res.idleTimeoutSec ?? DEFAULT_IDLE_TIMEOUT_SEC;
       clientRef.current = createLiveRemoteClient(res, chosenProvider, {
-        setStatus, setErrorMessage, setDisplayInfo, setSessionId, setMinimized, setWssCanvasActive,
+        setStatus: setStatusAndRef,
+        setErrorMessage,
+        setDisplayInfo,
+        setSessionId: setSessionIdAndRef,
+        setMinimized,
+        setWssCanvasActive,
         bumpCanvasKey: () => setCanvasMountKey((k) => k + 1),
         onIdleWarning: (sec) => {
           const clamped = Math.max(1, Math.round(sec));
@@ -234,11 +298,44 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
       clientRef.current.connect();
       return true;
     },
-    [audio, hosts, resetIdleTimer, state?.config.modules?.remoteProvider, t, teardownClient]
+    [
+      audio,
+      hosts,
+      resetIdleTimer,
+      setActiveHostIdAndRef,
+      setSessionIdAndRef,
+      setStatusAndRef,
+      state?.config.modules?.remoteProvider,
+      t,
+      teardownClient,
+    ]
   );
 
+  const prepareForAutoConnectWake = useCallback(async (): Promise<number> => {
+    const wakeSeq = ++connectSeqRef.current;
+    const { prevSid } = resetLocalSessionState("idle");
+    if (prevSid) {
+      await deleteRemoteSession(prevSid).catch(() => undefined);
+    }
+    return wakeSeq;
+  }, [resetLocalSessionState]);
+
   const wake = useRemoteWakeOrchestrator({
-    setActiveHostId, setStatus, setErrorMessage, unlockAudio: audio.unlockAudio, connectHost,
+    setActiveHostId: setActiveHostIdAndRef,
+    setStatus: setStatusAndRef,
+    setErrorMessage,
+    unlockAudio: audio.unlockAudio,
+    connectHost,
+    getHostWakeTimeoutMs: useCallback((id: string) => hostsRef.current.find((h) => h.id === id)?.wakeTimeoutMs, []),
+    getConnectSeq: useCallback(() => connectSeqRef.current, []),
+    isSessionActive: useCallback(
+      () =>
+        statusRef.current === "connecting" ||
+        statusRef.current === "connected" ||
+        statusRef.current === "reconnecting",
+      []
+    ),
+    onBeforeAutoConnect: prepareForAutoConnectWake,
   });
 
   const startRemoteSession = useCallback(
@@ -253,10 +350,7 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
 
   const killAllSessions = useCallback(async (): Promise<boolean> => {
     connectSeqRef.current += 1;
-    teardownClient();
-    setStatus("idle");
-    setMinimized(false);
-    setSessionId(null);
+    resetLocalSessionState("idle");
     const res = await postKillAllRemoteSessions();
     if (res.ok) {
       toast.info(t("remote.killAll"));
@@ -265,19 +359,16 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
     }
     scheduleQuietRefresh(250);
     return Boolean(res.ok);
-  }, [scheduleQuietRefresh, t, teardownClient]);
+  }, [resetLocalSessionState, scheduleQuietRefresh, t]);
 
   const { clearAllWakes } = wake;
   useEffect(() => {
     if (authState === "locked") {
       connectSeqRef.current += 1;
-      teardownClient();
-      setStatus("idle");
-      setMinimized(false);
-      setSessionId(null);
+      resetLocalSessionState("idle");
       clearAllWakes();
     }
-  }, [authState, clearAllWakes, teardownClient]);
+  }, [authState, clearAllWakes, resetLocalSessionState]);
 
   useEffect(() => {
     if (status !== "connected") { setIdleWarningSecLeft(null); return; }
@@ -321,11 +412,11 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
   const dismissError = useCallback(() => {
     connectSeqRef.current += 1;
     teardownClient();
+    setSessionIdAndRef(null);
     setErrorMessage(null);
-    setSessionId(null);
     setMinimized(false);
-    setStatus((cur) => (cur === "error" ? "idle" : cur));
-  }, [teardownClient]);
+    setStatusAndRef((cur) => (cur === "error" ? "idle" : cur));
+  }, [setSessionIdAndRef, setStatusAndRef, teardownClient]);
 
   const value = useMemo<ConsoleRemoteContextValue>(
     () => ({
@@ -337,7 +428,8 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
       inputMode, setInputMode, audioMuted: audio.audioMuted, audioUnlocked: audio.audioUnlocked,
       toggleAudioMute: audio.toggleAudioMute, unlockAudio: audio.unlockAudio,
       unlockAudioGesture: audio.unlockAudio, qualityProfile, setQualityProfile,
-      touchpadSensitivity, setTouchpadSensitivity, virtualDisplayEnabled, setVirtualDisplayEnabled,
+      touchpadSensitivity, setTouchpadSensitivity, naturalScroll, setNaturalScroll,
+      virtualDisplayEnabled, setVirtualDisplayEnabled,
       displayInfo, isDemoEngine: isBrowserDemoMode(), wssCanvasActive, canvasMountKey,
       wakeHost: wake.wakeHost, startWakeOnly: wake.startWakeOnly, cancelWake: wake.cancelWake,
       connectHost, startRemoteSession, disconnect, disconnectSession: disconnect,
@@ -347,7 +439,7 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
       status, minimized, activeHostId, activeHost, activeProvider, sessionId, activeSession,
       isFullscreenActive, hasActiveSession, anyHostWaking, wake, errorMessage, idleWarningSecLeft,
       displayInfo, lockScreenDismissed, inputMode, setInputMode, audio, qualityProfile, setQualityProfile,
-      touchpadSensitivity, virtualDisplayEnabled, wssCanvasActive, canvasMountKey, connectHost,
+      touchpadSensitivity, naturalScroll, setNaturalScroll, virtualDisplayEnabled, wssCanvasActive, canvasMountKey, connectHost,
       startRemoteSession, disconnect, killAllSessions, retryReconnect, dismissError, resetIdleTimer,
       keepSessionAlive, ioBindings,
     ]

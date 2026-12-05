@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   getDeskflowPaths,
   normalizeAllowedPeerUrl,
+  parseIntStrict,
   type PeerRelayConfig,
   type SplitModeConfig,
 } from "./config";
@@ -11,18 +12,31 @@ export const DESKFLOW_SWITCH_DELAY_MS = 80;
 export const DESKFLOW_SWITCH_CORNER_PX = 24;
 export const DESKFLOW_HEARTBEAT_MS = 5000;
 
+/** Validates single-line Deskflow/InputLeap screen names so config writes cannot inject INI/SGC lines. */
+export function sanitizeScreenName(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!/^[A-Za-z0-9._-]{1,48}$/.test(trimmed)) return fallback;
+  return trimmed;
+}
+
+function sanitizeSingleLinePath(raw: string): string {
+  return raw.replace(/[\r\n\0]/g, "");
+}
+
 export function renderDeskflowLayout(split: SplitModeConfig): string {
-  const mac = split.macScreenName || "primary-host";
-  const win = split.windowsScreenName || "peer-host";
-  const macEdge = split.layout === "mac-left" ? "right" : "left";
-  const winEdge = split.layout === "mac-left" ? "left" : "right";
+  const mac = sanitizeScreenName(split.macScreenName, "primary-host");
+  const win = sanitizeScreenName(split.windowsScreenName, "peer-host");
+  const layout = split.layout === "mac-right" ? "mac-right" : "mac-left";
+  const macEdge = layout === "mac-left" ? "right" : "left";
+  const winEdge = layout === "mac-left" ? "left" : "right";
   const diagram =
-    split.layout === "mac-left"
+    layout === "mac-left"
       ? `# | ${mac.padEnd(8)} | ${win.padEnd(8)} |`
       : `# | ${win.padEnd(8)} | ${mac.padEnd(8)} |`;
 
   return [
-    `# Managed by PaneDeck (layout: ${split.layout})`,
+    `# Managed by PaneDeck (layout: ${layout})`,
     `# +----------+----------+`,
     diagram,
     `# +----------+----------+`,
@@ -57,15 +71,17 @@ export function renderDeskflowSettings(
   split: SplitModeConfig,
   paths = getDeskflowPaths()
 ): string {
-  const mac = split.macScreenName || "primary-host";
-  const win = split.windowsScreenName || "peer-host";
-  const logFile = join(paths.dir, "deskflow-server.log");
+  const mac = sanitizeScreenName(split.macScreenName, "primary-host");
+  const win = sanitizeScreenName(split.windowsScreenName, "peer-host");
+  const safePort = parseIntStrict(split.deskflowPort, 1024, 65535) ?? 24800;
+  const logFile = sanitizeSingleLinePath(join(paths.dir, "deskflow-server.log"));
+  const layoutFile = sanitizeSingleLinePath(paths.layoutFile);
   const corners = renderCornerGuardLines();
   const lines = [
     `[core]`,
     `computerName=${mac}`,
     `coreMode=2`,
-    `port=${split.deskflowPort}`,
+    `port=${safePort}`,
     `preventSleep=false`,
     ``,
     `[log]`,
@@ -82,7 +98,7 @@ export function renderDeskflowSettings(
     `enableClipboard=true`,
     `clipboardSize=3`,
     `externalConfig=true`,
-    `externalConfigFile=${paths.layoutFile}`,
+    `externalConfigFile=${layoutFile}`,
     `disableLockToComputer=false`,
     `enableSwitchDelay=true`,
     `switchDelay=${DESKFLOW_SWITCH_DELAY_MS}`,
@@ -111,13 +127,14 @@ export function renderDeskflowSettings(
 
 /** Renders Synergy / Input Leap `.sgc` screen link configuration for non-Deskflow KVM setups. */
 export function renderInputLeapLayout(split: SplitModeConfig): string {
-  const mac = split.macScreenName || "primary-host";
-  const win = split.windowsScreenName || "peer-host";
-  const macEdge = split.layout === "mac-left" ? "right" : "left";
-  const winEdge = split.layout === "mac-left" ? "left" : "right";
+  const mac = sanitizeScreenName(split.macScreenName, "primary-host");
+  const win = sanitizeScreenName(split.windowsScreenName, "peer-host");
+  const layout = split.layout === "mac-right" ? "mac-right" : "mac-left";
+  const macEdge = layout === "mac-left" ? "right" : "left";
+  const winEdge = layout === "mac-left" ? "left" : "right";
 
   return [
-    `# Managed by PaneDeck (Input Leap layout: ${split.layout})`,
+    `# Managed by PaneDeck (Input Leap layout: ${layout})`,
     `section: screens`,
     `\t${mac}:`,
     `\t\thalfDuplexCapsLock = false`,

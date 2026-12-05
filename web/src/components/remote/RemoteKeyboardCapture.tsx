@@ -3,13 +3,18 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { useI18n } from "../../i18n";
 import {
   domCodeToHid,
+  extractComposedText,
   HID_KEY,
+  INPUT_SENTINEL,
   MOD_BIT,
   modMaskFromEvent,
+  resolveSoftCharHid,
 } from "../../lib/remote/remote-input-encoder";
 import type { StickyModsMap } from "./RemoteModifierRail";
 
-const SENTINEL = "\u200B";
+export { extractComposedText, resolveSoftCharHid };
+
+const SENTINEL = INPUT_SENTINEL;
 export const INITIAL_STICKY_MODS: StickyModsMap = { ctrl: 0, alt: 0, meta: 0, shift: 0 };
 
 export function stickyModsToMask(m: StickyModsMap): number {
@@ -139,6 +144,7 @@ export function RemoteKeyboardCapture({
   const { t } = useI18n();
   const [captureValue, setCaptureValue] = useState(SENTINEL);
   const composingRef = useRef(false);
+  const lastComposedRef = useRef<{ text: string; ts: number } | null>(null);
 
   const handleChange = (raw: string) => {
     if (composingRef.current) {
@@ -146,6 +152,7 @@ export function RemoteKeyboardCapture({
       return;
     }
     if (!raw.startsWith(SENTINEL)) {
+      lastComposedRef.current = null;
       onKey(HID_KEY.BACKSPACE, true, false, stickyModsToMask(stickyMods));
       onKey(HID_KEY.BACKSPACE, false, false, 0);
       onConsumeOneShot();
@@ -154,14 +161,20 @@ export function RemoteKeyboardCapture({
     }
     const inserted = raw.slice(SENTINEL.length);
     if (inserted.length > 0) {
+      const recent = lastComposedRef.current;
+      if (recent && inserted === recent.text && performance.now() - recent.ts < 150) {
+        lastComposedRef.current = null;
+        setCaptureValue(SENTINEL);
+        return;
+      }
+      lastComposedRef.current = null;
+
       const mods = stickyModsToMask(stickyMods);
-      if (mods !== 0 && inserted.length === 1 && /^[a-zA-Z0-9]$/.test(inserted)) {
-        const hid = domCodeToHid(
-          /^\d$/.test(inserted) ? `Digit${inserted}` : `Key${inserted.toUpperCase()}`
-        );
-        if (hid !== null) {
-          onKey(hid, true, false, mods);
-          onKey(hid, false, false, 0);
+      if (mods !== 0 && inserted.length === 1) {
+        const mapped = resolveSoftCharHid(inserted);
+        if (mapped) {
+          onKey(mapped.hid, true, false, mods | mapped.extraMods);
+          onKey(mapped.hid, false, false, 0);
           onConsumeOneShot();
           setCaptureValue(SENTINEL);
           return;
@@ -188,15 +201,22 @@ export function RemoteKeyboardCapture({
       onChange={(e) => handleChange(e.target.value)}
       onCompositionStart={() => {
         composingRef.current = true;
+        lastComposedRef.current = null;
       }}
       onCompositionEnd={(e) => {
         composingRef.current = false;
-        const composed = e.data || e.currentTarget.value.replace(SENTINEL, "");
-        if (composed) onTextUtf8(composed);
+        const composed = extractComposedText(e.data, e.currentTarget.value);
+        if (composed) {
+          lastComposedRef.current = { text: composed, ts: performance.now() };
+          onTextUtf8(composed);
+          onConsumeOneShot();
+        }
+        e.currentTarget.value = SENTINEL;
         setCaptureValue(SENTINEL);
       }}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        lastComposedRef.current = null;
         if (e.key === "Enter") {
           e.preventDefault();
           e.stopPropagation();

@@ -118,7 +118,7 @@ pub fn run_tui(client: &PaneDeckClient, no_color: bool) -> Result<(), String> {
     let res = run_event_loop(&mut terminal, &worker, &mut state, sse_sub.as_ref());
     let _ = worker.tx.send(WorkerCmd::Shutdown);
     if let Some(ref mut sub) = sse_sub {
-        sub.stop();
+        sub.stop_bounded(Duration::from_millis(120));
     }
     res
 }

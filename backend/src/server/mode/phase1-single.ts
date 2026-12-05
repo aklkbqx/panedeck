@@ -131,25 +131,36 @@ async function sendOptionalUsbVcp(input: SinglePhase1Input, preferPeer: boolean)
   return { usbCodeNum, usbVcpConfigured, usbVcpSent };
 }
 
-async function runUsbBounceIfConfigured(input: SinglePhase1Input, preferPeer: boolean): Promise<boolean> {
+async function runUsbBounceIfConfigured(
+  input: SinglePhase1Input,
+  preferPeer: boolean
+): Promise<{ usbBounced: boolean; bounceUsedRelay: boolean }> {
   const { ctx, config, modeId, targetInput, startedAt, dispatcher } = input;
   const bounceVcp = config.modes[modeId].usbBounceInputVcp;
-  if (typeof bounceVcp !== "number" || bounceVcp === targetInput) return false;
+  if (typeof bounceVcp !== "number" || bounceVcp === targetInput) {
+    return { usbBounced: false, bounceUsedRelay: false };
+  }
 
   if (modeId === "mac") {
     const usbBefore = await ctx.checkUsb();
-    if (input.isStale() || usbBefore.hubAttachedToMac) return false;
+    if (input.isStale() || usbBefore.hubAttachedToMac) {
+      return { usbBounced: false, bounceUsedRelay: false };
+    }
     ctx.emitProgress("mode:mac", "usb_bounce", startedAt);
     const bounceStep = await dispatcher.runStep("0x60", bounceVcp, preferPeer);
-    if (!bounceStep.ok || input.isStale()) return false;
+    if (!bounceStep.ok || input.isStale()) {
+      return { usbBounced: false, bounceUsedRelay: bounceStep.via === "windows-relay" };
+    }
     await dispatcher.waitUntil(700, 320, 14, async () => (await ctx.checkUsb()).hubAttachedToMac);
-    return true;
+    return { usbBounced: true, bounceUsedRelay: bounceStep.via === "windows-relay" };
   }
   ctx.emitProgress("mode:windows", "usb_bounce", startedAt);
-  const bounceStep = await dispatcher.runStep("0x60", bounceVcp, false);
-  if (!bounceStep.ok || input.isStale()) return false;
+  const bounceStep = await dispatcher.runStep("0x60", bounceVcp, preferPeer);
+  if (!bounceStep.ok || input.isStale()) {
+    return { usbBounced: false, bounceUsedRelay: bounceStep.via === "windows-relay" };
+  }
   await dispatcher.waitFor(600);
-  return true;
+  return { usbBounced: true, bounceUsedRelay: bounceStep.via === "windows-relay" };
 }
 
 export function collectModePictureSteps(config: MonitorConfig, modeId: SingleModeId): Array<[string, number]> {
@@ -271,20 +282,33 @@ async function tryRevivePeerAndRetryMacSwitch(
 
 async function switchSingleInputWithWake(
   input: SinglePhase1Input,
-  opts: { preferPeer: boolean; usbBounced: boolean; needsPrimaryWake: boolean }
+  opts: { preferPeer: boolean; usbBounced: boolean; bounceUsedRelay: boolean; needsPrimaryWake: boolean }
 ) {
-  const { ctx, modeId, targetInput, startedAt, wake, dispatcher, timings } = input;
+  const { ctx, config, modeId, targetInput, startedAt, wake, dispatcher, timings } = input;
   if (modeId === "mac") {
     // Shield Apple Silicon DP AUX I2C bus from DDC polling while monitor switches mux & serves EDID
     ctx.armLocalDdcQuietWindow(5500);
   }
   ctx.emitProgress(`mode:${modeId}`, "switching_input", startedAt);
   const tSwitch = Date.now();
-  const inputStep = await dispatcher.runStep("0x60", targetInput, opts.usbBounced ? false : opts.preferPeer);
+  const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
+  const usePeerForTarget =
+    opts.preferPeer && (!opts.usbBounced || opts.needsPrimaryWake || opts.bounceUsedRelay);
+  let inputStep = await dispatcher.runStep("0x60", targetInput, usePeerForTarget);
+  if (!inputStep.ok && !input.isStale() && opts.usbBounced) {
+    // Best-effort rollback out of bounceVcp so a failed bounce does not leave the monitor stranded.
+    if (!usePeerForTarget && !isSecondary && ctx.isPeerRelayFastAvailable(config)) {
+      inputStep = await dispatcher.runStep("0x60", targetInput, true);
+    } else if (usePeerForTarget) {
+      if (await dispatcher.waitFor(250)) {
+        inputStep = await dispatcher.runStep("0x60", targetInput, false);
+      }
+    }
+  }
   timings.inputSwitchMs = Date.now() - tSwitch;
   if (input.isStale()) return { aborted: true as const, inputStep };
 
-  if (inputStep.ok && opts.needsPrimaryWake && opts.preferPeer) {
+  if (inputStep.ok && opts.needsPrimaryWake && usePeerForTarget) {
     // Give monitor USB-C mux & HPD line time to switch before waking macOS DCP
     if (!(await dispatcher.waitFor(450))) return { aborted: true as const, inputStep };
     wake.acquire(16);
@@ -296,6 +320,7 @@ async function switchSingleInputWithWake(
 /** Executes Single-Host (`mac` or `windows`) Phase 1: wake, PBP exit, USB routing/bounce, input switch, picture presets. */
 export async function runSinglePhase1(input: SinglePhase1Input): Promise<SinglePhase1Outcome> {
   const { ctx, config, modeId, targetInput, startedAt, myGen, isStale, wake, dispatcher, timings, steps, set } = input;
+  const isPrimaryMonitor = !(typeof input.serviceIndex === "number" && input.serviceIndex > 0);
   const aborted = () => ({
     status: "aborted" as const,
     response: staleAbortPayload(modeId, myGen, startedAt, timings, steps),
@@ -311,7 +336,7 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
 
   let notified = false;
   const notifyTransition = () => {
-    if (notified) return;
+    if (!isPrimaryMonitor || notified) return;
     notified = true;
     ctx.deps.onModeTransition?.(modeId);
   };
@@ -344,11 +369,16 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
   if (isStale()) return aborted();
 
   const tUsbBounce = Date.now();
-  const usbBounced = await runUsbBounceIfConfigured(input, preferPeer);
+  const { usbBounced, bounceUsedRelay } = await runUsbBounceIfConfigured(input, preferPeer);
   timings.usbBounceMs = Date.now() - tUsbBounce;
   if (isStale()) return aborted();
 
-  const switched = await switchSingleInputWithWake(input, { preferPeer, usbBounced, needsPrimaryWake });
+  const switched = await switchSingleInputWithWake(input, {
+    preferPeer,
+    usbBounced,
+    bounceUsedRelay,
+    needsPrimaryWake,
+  });
   if (switched.aborted || isStale()) return aborted();
   const { inputStep } = switched;
 
@@ -367,10 +397,12 @@ export async function runSinglePhase1(input: SinglePhase1Input): Promise<SingleP
 
   let deferredPicturePresets = false;
   if (switchVerifiedOk) {
-    ctx.kvm.clearManualOverride();
-    ctx.audio.clearManualOverride();
-    ctx.runtime.lastConfirmedMode = modeId;
-    notifyTransition();
+    if (isPrimaryMonitor) {
+      ctx.kvm.clearManualOverride();
+      ctx.audio.clearManualOverride();
+      ctx.runtime.lastConfirmedMode = modeId;
+      notifyTransition();
+    }
     deferredPicturePresets = await applyPicturePresets(input, usbBounced);
     if (isStale()) return aborted();
   }

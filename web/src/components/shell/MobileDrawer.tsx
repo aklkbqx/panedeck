@@ -67,8 +67,8 @@ export function MobileDrawer({
   );
 
   const handleSelectView = (view: ConsoleView) => {
-    setActiveView(view);
     onOpenChange(false);
+    void setActiveView(view);
   };
 
   return (

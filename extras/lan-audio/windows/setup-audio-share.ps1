@@ -197,6 +197,10 @@ New-Item -ItemType Directory -Path $sbDir -Force | Out-Null
 # JUCE WASAPI friendly output name (receive is muted & output channels disabled so zero feedback loop)
 $fallbackOutName = if ($phlOut) { "$($phlOut.Desc) ($($phlOut.Name))" } else { "" }
 $captureName = "$($cableOut.Desc) ($($cableOut.Name))"
+$safeUdpPort = [System.Security.SecurityElement]::Escape("$LocalUdpPort")
+$safeUserName = [System.Security.SecurityElement]::Escape($UserName)
+$safeOutName = [System.Security.SecurityElement]::Escape($fallbackOutName)
+$safeCaptureName = [System.Security.SecurityElement]::Escape($captureName)
 
 $filterStateXml = @"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -216,7 +220,7 @@ $filterStateXml = @"
   <PARAM id="dynamicresampling" value="1.0"/>
   <PARAM id="reconnectlast" value="0.0"/>
   <PARAM id="defPeerLevel" value="0.0"/>
-  <ExtraState UseUdpPort="$LocalUdpPort" ChangeQualForAll="1" ChangeRecvQualForAll="1" reconnServLoss="1" lastUsername="$UserName"/>
+  <ExtraState UseUdpPort="$safeUdpPort" ChangeQualForAll="1" ChangeRecvQualForAll="1" reconnServLoss="1" lastUsername="$safeUserName"/>
 </SonoBusAoO>
 "@
 
@@ -231,8 +235,8 @@ $setupXml = @"
   <VALUE name="filterStateXML" val="$escapedFilter"/>
   <VALUE name="audioSetup">
     <DEVICESETUP deviceType="Windows Audio"
-                 audioOutputDeviceName="$fallbackOutName"
-                 audioInputDeviceName="$captureName"
+                 audioOutputDeviceName="$safeOutName"
+                 audioInputDeviceName="$safeCaptureName"
                  audioDeviceRate="48000"
                  audioDeviceBufferSize="480"
                  audioDeviceInChans="11"
@@ -295,9 +299,20 @@ $cmdPath = Join-Path $toolsDir "run-sonobus-sender.cmd"
 $vbsPath = Join-Path $toolsDir "run-sonobus-sender.vbs"
 $logPath = Join-Path $sbDir "sonobus-sender.log"
 
+$serverAddr = "${ServerHost}:${ServerPort}"
+$hostB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($serverAddr))
+$grpB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($GroupName))
+$pwB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($GroupPassword))
+$usrB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($UserName))
+$psSetup = $setupPath.Replace("'", "''").Replace("%", "%%")
+$cmdLog = $logPath.Replace("%", "%%")
+$psSonoExe = $sonoExe.Replace("'", "''").Replace("%", "%%")
+$psLine = "`$q=[char]34; `$d={param(`$b)[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(`$b))}; `$f={param(`$a)`$q+([Regex]::Replace(`$a,'(\\*)'+`$q,'`$1`$1\'+`$q)-replace '(\\*)$','`$1`$1') + `$q}; `$psi=New-Object System.Diagnostics.ProcessStartInfo; `$psi.FileName='$psSonoExe'; `$psi.UseShellExecute=`$false; `$psi.Arguments=('--headless -c '+(& `$f (& `$d '$hostB64'))+' -g '+(& `$f (& `$d '$grpB64'))+' -p '+(& `$f (& `$d '$pwB64'))+' -n '+(& `$f (& `$d '$usrB64'))+' -l '+(& `$f '$psSetup')); `$p=[System.Diagnostics.Process]::Start(`$psi); `$p.WaitForExit(); exit `$p.ExitCode"
+
 $cmdBody = @"
 @echo off
-"$sonoExe" --headless -c "${ServerHost}:${ServerPort}" -g "$GroupName" -p "$GroupPassword" -n "$UserName" -l "$setupPath" > "$logPath" 2>&1
+setlocal DisableDelayedExpansion
+powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "$psLine" > "$cmdLog" 2>&1
 "@
 [System.IO.File]::WriteAllText($cmdPath, $cmdBody, $utf8NoBom)
 
@@ -308,8 +323,10 @@ sh.Run """$cmdPath""", 0, False
 [System.IO.File]::WriteAllText($vbsPath, $vbsBody, $utf8NoBom)
 Write-Host "  Wrote $cmdPath and $vbsPath" -ForegroundColor Green
 
-Write-Host "[5/5] Registering On-Demand Interactive Session-1 Scheduled Task 'SonoBus-Audio-Sender' ..." -ForegroundColor Cyan
-$taskName = "SonoBus-Audio-Sender"
+Write-Host "[5/5] Registering On-Demand Interactive Session-1 Scheduled Task 'PaneDeck-Audio-Sender' ..." -ForegroundColor Cyan
+$taskName = "PaneDeck-Audio-Sender"
+Stop-ScheduledTask -TaskName "SonoBus-Audio-Sender" -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName "SonoBus-Audio-Sender" -Confirm:$false -ErrorAction SilentlyContinue
 $taskUser = "$env:COMPUTERNAME\$env:USERNAME"
 $action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$vbsPath`""
 $principal = New-ScheduledTaskPrincipal -UserId $taskUser -LogonType Interactive -RunLevel Limited

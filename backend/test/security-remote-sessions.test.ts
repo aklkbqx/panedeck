@@ -1152,7 +1152,7 @@ describe("Remote Session Zero-Trust Security: Step-Up, Tickets, Signaling, Concu
       await ctrl.attachSignalSocket(vdSess.sessionId, sock1, cfg);
       expect(powerEvents).toEqual([{ action: "dim", hostId: "peer", virtualDisplay: true }]);
       expect(currentLuminance).toBe(0);
-      expect(powerSave.savedMonitorBrightness.get("primary")).toBe(75);
+      expect(powerSave.savedMonitorBrightness.get("peer")).toBe(75);
       // Verify DPMS 0xD6 was NEVER touched
       expect(ddcLog.some((args) => args.some((a) => a.toLowerCase() === "0xd6"))).toBe(false);
 
@@ -1174,7 +1174,7 @@ describe("Remote Session Zero-Trust Security: Step-Up, Tickets, Signaling, Concu
       expect(ctrl.consumeTicket(resumed.ticket, "sid-dim-vd").ok).toBe(true);
       await ctrl.attachSignalSocket(vdSess.sessionId, mkSock(), cfg);
       expect(powerEvents.length).toBe(1);
-      expect(powerSave.savedMonitorBrightness.get("primary")).toBe(75);
+      expect(powerSave.savedMonitorBrightness.get("peer")).toBe(75);
 
       // 5. Closing the last virtual-display session restores DDC 0x10 back to 75
       await ctrl.killSession(vdSess.sessionId, "user_disconnect");

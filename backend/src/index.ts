@@ -9,6 +9,7 @@ import { createNativeDdcRunner, inspectDisplaySummary, inspectUsbHub } from "./d
 import { createDemoDeps, createDemoPowerManager } from "./demo";
 import { createKvmController, createPbpWatcher } from "./kvm";
 import { SystemLogger } from "./logger";
+import { loadCommunityProfiles } from "./profiles";
 import { createRemotePrimaryDeps, resolveEffectivePrimaryRelay } from "./remote-primary";
 
 function readArgValue(flag: string): string | null {
@@ -127,6 +128,12 @@ if (isAgent) {
         getSplitConfig: () => store.read().split,
         getAudioConfig: () => store.read().audio,
         getPeerRelayConfig: () => store.read().peerRelay,
+        getModulesConfig: () => store.read().modules,
+        getMonitorName: () => store.read().monitorName,
+        getProfile: () => {
+          const id = store.read().profileId;
+          return loadCommunityProfiles().find((p) => p.id === id);
+        },
         inspectDisplay: () => (remotePrimary ? remotePrimary.displayInspector() : inspectDisplaySummary(ddc)),
         inspectUsb: () =>
           remotePrimary ? remotePrimary.usbInspector() : inspectUsbHub(store.read().usbHubBinding),

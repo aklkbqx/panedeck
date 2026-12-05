@@ -71,6 +71,9 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
   const ticketStore = createRemoteTicketStore(nowMs);
   const idrRequested = new Set<string>();
   const dimmedHosts = new Set<string>();
+  const dimmedSessionIds = new Set<string>();
+  const sessionAttachChain = new Map<string, Promise<void>>();
+  const latestAttachSocket = new Map<string, RemoteSignalSocketLike>();
   let bearerTokenGen = 1;
   let createSessionTail: Promise<void> = Promise.resolve();
 
@@ -86,6 +89,29 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
       return await fn();
     } finally {
       release();
+    }
+  }
+
+  async function withSessionAttachLock<T>(
+    remoteSessionId: string,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    const prev = sessionAttachChain.get(remoteSessionId);
+    let release!: () => void;
+    const next = new Promise<void>((res) => {
+      release = res;
+    });
+    const chained = prev ? prev.then(() => next) : next;
+    sessionAttachChain.set(remoteSessionId, chained);
+    if (prev) await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (sessionAttachChain.get(remoteSessionId) === chained) {
+        sessionAttachChain.delete(remoteSessionId);
+        latestAttachSocket.delete(remoteSessionId);
+      }
     }
   }
 
@@ -114,6 +140,11 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
     REMOTE_RATE_LIMITS.clipboardSession.windowMs,
     nowMs
   );
+  const iceRestartLimiter = createSlidingRateLimiter(
+    REMOTE_RATE_LIMITS.iceRestartSession.limit,
+    REMOTE_RATE_LIMITS.iceRestartSession.windowMs,
+    nowMs
+  );
 
   const mintIceServers = (sid: string, remoteSessionId: string): IceServerConfig[] =>
     mintCoturnIceServers({
@@ -131,7 +162,9 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
     providerList,
     idrRequested,
     dimmedHosts,
+    dimmedSessionIds,
     clipboardLimiter,
+    iceRestartLimiter,
     nowMs,
     deps,
     bumpBearerTokenGen: () => {
@@ -259,8 +292,16 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
       if (!rec || rec.state === "closed") {
         return { ok: false, status: 404, error: "remote_session_not_found" };
       }
-      if (rec.viaBearer || !safeStringEqual(rec.sid, opts.sid)) {
+      const ownerMatch = rec.viaBearer
+        ? rec.sid === "bearer" &&
+          safeStringEqual(rec.sid, opts.sid) &&
+          (opts.viaBearer === undefined || opts.viaBearer === true)
+        : !opts.viaBearer && safeStringEqual(rec.sid, opts.sid);
+      if (!ownerMatch) {
         return { ok: false, status: 403, error: "session_owner_mismatch" };
+      }
+      if (rec.viaBearer && rec.bearerTokenGen !== bearerTokenGen) {
+        return { ok: false, status: 403, error: "bearer_token_rotated" };
       }
       const now = nowMs();
       const eligibilityErr = checkSessionResumeEligibility(rec, now);
@@ -343,93 +384,129 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
       if (isSocketClosed?.()) {
         return { ok: false as const, error: "socket_closed" };
       }
-      const rec = sessions.get(remoteSessionId);
-      if (!rec || rec.state === "closed") {
-        return { ok: false as const, error: "remote_session_not_found" };
-      }
-      if (rec.viaBearer && rec.bearerTokenGen !== bearerTokenGen) {
-        return { ok: false as const, error: "bearer_token_rotated" };
-      }
-      if (rec.signalSocket && rec.signalSocket !== socket) {
-        safeCloseSignalSocket(rec.signalSocket, WS_CLOSE_REMOTE_TAKEN_OVER, "signal_replaced");
-      }
-      rec.signalSocket = socket;
-      rec.graceUntilMs = null;
-      rec.pausedAtMs = null;
-      rec.lastActivityAtMs = nowMs();
-      rec.idleWarningSent = false;
+      latestAttachSocket.set(remoteSessionId, socket);
+      return withSessionAttachLock(remoteSessionId, async () => {
+        if (isSocketClosed?.()) {
+          return { ok: false as const, error: "socket_closed" };
+        }
+        if (latestAttachSocket.get(remoteSessionId) !== socket) {
+          return { ok: false as const, error: "signal_replaced" };
+        }
+        const rec = sessions.get(remoteSessionId);
+        if (!rec || rec.state === "closed") {
+          return { ok: false as const, error: "remote_session_not_found" };
+        }
+        if (rec.viaBearer && rec.bearerTokenGen !== bearerTokenGen) {
+          return { ok: false as const, error: "bearer_token_rotated" };
+        }
+        if (rec.signalSocket && rec.signalSocket !== socket) {
+          safeCloseSignalSocket(rec.signalSocket, WS_CLOSE_REMOTE_TAKEN_OVER, "signal_replaced");
+        }
+        rec.signalSocket = socket;
+        rec.graceUntilMs = null;
+        rec.pausedAtMs = null;
+        rec.lastActivityAtMs = nowMs();
+        rec.idleWarningSent = false;
 
-      const attached = await attachProviderToSession({
-        rec,
-        socket,
-        config,
-        adapter: providerMap.get(rec.provider),
-        iceServers: mintIceServers(rec.sid, rec.remoteSessionId),
-        idrRequested,
-        onSessionsChanged: deps.onSessionsChanged,
-        onProviderClosed: (reason) => {
-          void revocation.killSession(
-            rec.remoteSessionId,
-            `provider_closed:${reason}`,
-            WS_CLOSE_REMOTE_EXPIRED
-          );
-        },
-      });
-      if (!attached.ok) {
-        if (!isRecordClosed(rec)) {
-          await revocation.terminateSession(
-            rec,
-            `provider_open_failed:${attached.error}`,
-            WS_CLOSE_REMOTE_EXPIRED
-          );
-          deps.onSessionsChanged?.("provider_open_failed");
+        const attached = await attachProviderToSession({
+          rec,
+          socket,
+          config,
+          adapter: providerMap.get(rec.provider),
+          iceServers: mintIceServers(rec.sid, rec.remoteSessionId),
+          idrRequested,
+          isSocketClosed: () => Boolean(isSocketClosed?.()),
+          isSuperseded: () => latestAttachSocket.get(remoteSessionId) !== socket,
+          onSessionsChanged: deps.onSessionsChanged,
+          onProviderClosed: (reason) => {
+            void revocation.killSession(
+              rec.remoteSessionId,
+              `provider_closed:${reason}`,
+              WS_CLOSE_REMOTE_EXPIRED
+            );
+          },
+        });
+        if (!attached.ok) {
+          if (attached.error === "signal_replaced") {
+            if (rec.signalSocket === socket) rec.signalSocket = null;
+            safeCloseSignalSocket(socket, WS_CLOSE_REMOTE_TAKEN_OVER, "signal_replaced");
+            return { ok: false as const, error: "signal_replaced" };
+          }
+          if (!isRecordClosed(rec)) {
+            await revocation.terminateSession(
+              rec,
+              attached.error === "socket_closed_during_attach"
+                ? "socket_closed_during_attach"
+                : `provider_open_failed:${attached.error}`,
+              WS_CLOSE_REMOTE_EXPIRED
+            );
+            deps.onSessionsChanged?.(
+              attached.error === "socket_closed_during_attach" ? "disconnected" : "provider_open_failed"
+            );
+          }
+          return { ok: false as const, error: attached.error };
         }
-        return { ok: false as const, error: attached.error };
-      }
-      if (isRecordClosed(rec) || !sessions.has(remoteSessionId)) {
-        discardPendingProviderFrames(remoteSessionId);
-        return { ok: false as const, error: "session_closed" };
-      }
-      if (isSocketClosed?.()) {
-        discardPendingProviderFrames(remoteSessionId);
-        if (rec.signalSocket === socket) {
-          await revocation.terminateSession(rec, "socket_closed_during_attach", WS_CLOSE_REMOTE_EXPIRED);
-          deps.onSessionsChanged?.("disconnected");
+        if (isRecordClosed(rec) || !sessions.has(remoteSessionId)) {
+          discardPendingProviderFrames(remoteSessionId, socket);
+          return { ok: false as const, error: "session_closed" };
         }
-        return { ok: false as const, error: "socket_closed_during_attach" };
-      }
-      if (rec.signalSocket !== socket) {
-        discardPendingProviderFrames(remoteSessionId);
-        return { ok: false as const, error: "signal_replaced" };
-      }
-
-      rec.state = "active";
-      if (
-        (!providerMap.has(rec.provider) || rec.providerHandle !== null) &&
-        shouldDimPhysicalMonitor(rec) &&
-        !dimmedHosts.has(rec.hostId)
-      ) {
-        dimmedHosts.add(rec.hostId);
-        try {
-          const dimmed = await deps.onMonitorPowerSave?.({
-            action: "dim",
-            hostId: rec.hostId,
-            remoteSessionId: rec.remoteSessionId,
-            virtualDisplay: true,
-          });
-          if (dimmed === false) dimmedHosts.delete(rec.hostId);
-        } catch {
-          dimmedHosts.delete(rec.hostId);
+        if (latestAttachSocket.get(remoteSessionId) !== socket || rec.signalSocket !== socket) {
+          safeCloseSignalSocket(socket, WS_CLOSE_REMOTE_TAKEN_OVER, "signal_replaced");
+          return { ok: false as const, error: "signal_replaced" };
         }
-        if (isSocketClosed?.() && rec.signalSocket === socket && !isRecordClosed(rec)) {
-          discardPendingProviderFrames(remoteSessionId);
-          await revocation.terminateSession(rec, "socket_closed_during_dim", WS_CLOSE_REMOTE_EXPIRED);
-          deps.onSessionsChanged?.("disconnected");
+        if (isSocketClosed?.()) {
+          discardPendingProviderFrames(remoteSessionId, socket);
+          if (rec.signalSocket === socket) {
+            await revocation.terminateSession(rec, "socket_closed_during_attach", WS_CLOSE_REMOTE_EXPIRED);
+            deps.onSessionsChanged?.("disconnected");
+          }
           return { ok: false as const, error: "socket_closed_during_attach" };
         }
-      }
-      deps.onSessionsChanged?.("connected");
-      return { ok: true as const, session: rec };
+
+        rec.state = "active";
+        if (
+          (!providerMap.has(rec.provider) || rec.providerHandle !== null) &&
+          shouldDimPhysicalMonitor(rec) &&
+          !dimmedSessionIds.has(rec.remoteSessionId)
+        ) {
+          dimmedHosts.add(rec.hostId);
+          try {
+            const dimmed = await deps.onMonitorPowerSave?.({
+              action: "dim",
+              hostId: rec.hostId,
+              remoteSessionId: rec.remoteSessionId,
+              virtualDisplay: true,
+            });
+            if (dimmed === false) {
+              const hasOtherDimmed = Array.from(sessions.values()).some(
+                (s) =>
+                  s.hostId === rec.hostId &&
+                  s.remoteSessionId !== rec.remoteSessionId &&
+                  dimmedSessionIds.has(s.remoteSessionId)
+              );
+              if (!hasOtherDimmed) dimmedHosts.delete(rec.hostId);
+            } else {
+              dimmedSessionIds.add(rec.remoteSessionId);
+            }
+          } catch {
+            const hasOtherDimmed = Array.from(sessions.values()).some(
+              (s) =>
+                s.hostId === rec.hostId &&
+                s.remoteSessionId !== rec.remoteSessionId &&
+                dimmedSessionIds.has(s.remoteSessionId)
+            );
+            if (!hasOtherDimmed) dimmedHosts.delete(rec.hostId);
+          }
+          if (isSocketClosed?.() && rec.signalSocket === socket && !isRecordClosed(rec)) {
+            discardPendingProviderFrames(remoteSessionId, socket);
+            await revocation.terminateSession(rec, "socket_closed_during_dim", WS_CLOSE_REMOTE_EXPIRED);
+            deps.onSessionsChanged?.("disconnected");
+            return { ok: false as const, error: "socket_closed_during_attach" };
+          }
+        }
+        deps.onSessionsChanged?.("connected");
+        return { ok: true as const, session: rec };
+      });
     },
 
     async handleSignalMessage(remoteSessionId: string, msg: Record<string, unknown>) {
@@ -440,6 +517,7 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
         msg,
         now: nowMs(),
         mintIceServers,
+        checkIceRestartRateLimit: (id) => iceRestartLimiter.consume(id),
         onSessionsChanged: deps.onSessionsChanged,
       });
     },

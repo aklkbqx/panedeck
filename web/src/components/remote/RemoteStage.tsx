@@ -115,6 +115,23 @@ export function RemoteStage() {
     else el.focus({ preventScroll: true });
   }, []);
 
+  const { clearStickyMods } = mods;
+  useEffect(() => {
+    if (!remote.isFullscreenActive || typeof window === "undefined") return;
+    const handleClear = () => {
+      clearStickyMods();
+    };
+    const handleVis = () => {
+      if (document.visibilityState === "hidden") handleClear();
+    };
+    window.addEventListener("blur", handleClear);
+    document.addEventListener("visibilitychange", handleVis);
+    return () => {
+      window.removeEventListener("blur", handleClear);
+      document.removeEventListener("visibilitychange", handleVis);
+    };
+  }, [clearStickyMods, remote.isFullscreenActive]);
+
   usePhysicalKeyboardForward({
     active: remote.isFullscreenActive && !clipboardOpen && !quickDeckOpen && !stepUpOpen,
     hiddenInputRef,

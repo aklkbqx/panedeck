@@ -7,6 +7,65 @@
  *     0x13 combo (2 + 2*N B) | 0x14 release_all (1B)
  */
 export { domCodeToHid, HID_KEY, MOD_BIT, modMaskFromEvent } from "./remote-hid-codes";
+import { domCodeToHid, HID_KEY, MOD_BIT } from "./remote-hid-codes";
+
+export const INPUT_SENTINEL = "\u200B";
+
+const SOFT_CHAR_HID_MAP: Record<string, { hid: number; shift?: boolean }> = {
+  " ": { hid: HID_KEY.SPACE },
+  "-": { hid: HID_KEY.MINUS },
+  "=": { hid: HID_KEY.EQUAL },
+  "[": { hid: HID_KEY.BRACKET_LEFT },
+  "]": { hid: HID_KEY.BRACKET_RIGHT },
+  "\\": { hid: HID_KEY.BACKSLASH },
+  ";": { hid: HID_KEY.SEMICOLON },
+  "'": { hid: HID_KEY.QUOTE },
+  "`": { hid: HID_KEY.BACKQUOTE },
+  ",": { hid: HID_KEY.COMMA },
+  ".": { hid: HID_KEY.PERIOD },
+  "/": { hid: HID_KEY.SLASH },
+  "!": { hid: HID_KEY.DIGIT1, shift: true },
+  "@": { hid: HID_KEY.DIGIT2, shift: true },
+  "#": { hid: HID_KEY.DIGIT3, shift: true },
+  "$": { hid: HID_KEY.DIGIT4, shift: true },
+  "%": { hid: HID_KEY.DIGIT5, shift: true },
+  "^": { hid: HID_KEY.DIGIT6, shift: true },
+  "&": { hid: HID_KEY.DIGIT7, shift: true },
+  "*": { hid: HID_KEY.DIGIT8, shift: true },
+  "(": { hid: HID_KEY.DIGIT9, shift: true },
+  ")": { hid: HID_KEY.DIGIT0, shift: true },
+  "_": { hid: HID_KEY.MINUS, shift: true },
+  "+": { hid: HID_KEY.EQUAL, shift: true },
+  "{": { hid: HID_KEY.BRACKET_LEFT, shift: true },
+  "}": { hid: HID_KEY.BRACKET_RIGHT, shift: true },
+  "|": { hid: HID_KEY.BACKSLASH, shift: true },
+  ":": { hid: HID_KEY.SEMICOLON, shift: true },
+  '"': { hid: HID_KEY.QUOTE, shift: true },
+  "~": { hid: HID_KEY.BACKQUOTE, shift: true },
+  "<": { hid: HID_KEY.COMMA, shift: true },
+  ">": { hid: HID_KEY.PERIOD, shift: true },
+  "?": { hid: HID_KEY.SLASH, shift: true },
+};
+
+export function resolveSoftCharHid(ch: string): { hid: number; extraMods: number } | null {
+  if (ch.length !== 1) return null;
+  if (/^[a-zA-Z]$/.test(ch)) {
+    const hid = domCodeToHid(`Key${ch.toUpperCase()}`);
+    return hid !== null ? { hid, extraMods: 0 } : null;
+  }
+  if (/^[0-9]$/.test(ch)) {
+    const hid = domCodeToHid(`Digit${ch}`);
+    return hid !== null ? { hid, extraMods: 0 } : null;
+  }
+  const punct = SOFT_CHAR_HID_MAP[ch];
+  if (!punct) return null;
+  return { hid: punct.hid, extraMods: punct.shift ? MOD_BIT.SHIFT : 0 };
+}
+
+export function extractComposedText(data: string | null | undefined, inputValue: string): string {
+  const raw = data || inputValue;
+  return raw.replaceAll(INPUT_SENTINEL, "");
+}
 
 export const REMOTE_OPCODE = {
   MOUSE_REL: 0x01,
@@ -24,6 +83,7 @@ export const REMOTE_OPCODE = {
   TELEMETRY_PING: 0x30,
   TELEMETRY_PONG: 0x31,
   VIDEO_CHUNK: 0x50,
+  AUDIO_CHUNK: 0x51,
 } as const;
 
 export const MAX_CLIPBOARD_BYTES = 65_536;

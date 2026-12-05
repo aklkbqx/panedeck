@@ -294,7 +294,7 @@ export function parseMccsCapabilities(raw: string): ParsedCapabilities {
  *   Tier 4: Universal Software Fallback (DDC unavailable)
  */
 const PLACEHOLDER_DISPLAY_NAME_RE =
-  /^(display standby|primary host offline|external display(\s+\d+)?|generic pnp monitor|unknown|spdisplays_.*)$/i;
+  /^(display standby|primary host offline|external display(?:\s+\d+)?|connected display|display\s+\d+|edid missing(?:\s*\(.*\))?|generic pnp monitor|unknown|spdisplays_.*)$/i;
 
 /** Returns true when a reported display name is an offline/standby placeholder rather than a hardware model. */
 export function isPlaceholderDisplayName(name?: string): boolean {
@@ -326,7 +326,8 @@ export function matchMonitorProfile(params: {
     ? ""
     : (params.displayName ?? "").toLowerCase();
   const pnpUpper = (params.edidPnp ?? "").toUpperCase();
-  const prodUpper = (params.edidProductCode ?? "").trim().toUpperCase();
+  const rawProdUpper = (params.edidProductCode ?? "").trim().toUpperCase();
+  const prodUpper = rawProdUpper && !/^(?:0X)?0+$/.test(rawProdUpper) ? rawProdUpper : "";
 
   for (const profile of profiles) {
     if (profile.id === "generic-mccs") continue;
@@ -363,7 +364,11 @@ export function matchMonitorProfile(params: {
   }
 
   const configuredId = (params.configuredProfileId ?? "").trim();
-  if (configuredId && configuredId !== "generic-mccs" && !pnpUpper && !prodUpper) {
+  if (
+    configuredId &&
+    configuredId !== "generic-mccs" &&
+    (!prodUpper || isPlaceholderDisplayName(params.displayName))
+  ) {
     const configuredProfile = profiles.find((p) => p.id === configuredId);
     if (configuredProfile) {
       return {

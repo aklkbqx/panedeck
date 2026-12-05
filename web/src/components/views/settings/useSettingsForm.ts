@@ -25,6 +25,10 @@ import {
   defaultRemotePortForProvider,
   hostNodeToDraft,
   isValidDirectedBroadcastIpv4,
+  isValidHostIpOrMdns,
+  isValidRelayUrl,
+  isValidRemotePort,
+  isValidWakeProbePortsRaw,
   normalizeMacOrNull,
   type HostDraft,
 } from "./settingsPayload";
@@ -121,6 +125,7 @@ export function useSettingsForm({
   const [discoveringPeers, setDiscoveringPeers] = useState(false);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
   const dirtyRef = useRef(false);
   const hostsDirtyRef = useRef(false);
   const wasActiveRef = useRef(false);
@@ -136,7 +141,7 @@ export function useSettingsForm({
       setPeerEnabled, setPeerUrl, setPeerToken,
       setPrimaryRelayEnabled, setPrimaryRelayUrl, setPrimaryRelayToken,
       setModPbp, setModKvm, setKvmProvider, setModAudio, setAudioProvider,
-      setModWol, setModRemote, setRemoteProvider, setHosts, setMacLabel, setWinLabel, setSelectedVidPid,
+      setModWol, setModRemote, setRemoteProvider, setHosts, setMacLabel, setWinLabel,
     }),
     []
   );
@@ -144,6 +149,7 @@ export function useSettingsForm({
   const tracked = useMemo(
     () =>
       wrapDirtySetters(rawSetters, () => {
+        if (!dirtyRef.current) setIsDirty(true);
         dirtyRef.current = true;
       }),
     [rawSetters]
@@ -160,6 +166,7 @@ export function useSettingsForm({
     if (!justActivated && !forceHydrateRef.current && dirtyRef.current) return;
 
     dirtyRef.current = false;
+    setIsDirty(false);
     hostsDirtyRef.current = false;
     forceHydrateRef.current = false;
     setMacInput(String(config.modes.mac.inputVcp));
@@ -293,6 +300,7 @@ export function useSettingsForm({
     setResetting(false);
     if (res.ok && res.config) {
       dirtyRef.current = false;
+      setIsDirty(false);
       hostsDirtyRef.current = false;
       forceHydrateRef.current = true;
       onSaved(res.config);
@@ -325,6 +333,7 @@ export function useSettingsForm({
         wolRelayHostId: "",
         wakeProbePortsRaw: "3850, 47984",
         powerCapabilities: ["wol", "lock", "sleep", "remote"],
+        remoteCustomized: false,
         remote: {
           enabled: true,
           provider: prov,
@@ -371,13 +380,37 @@ export function useSettingsForm({
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!config || saving) return;
+    if (!isValidRelayUrl(primaryRelayUrl)) {
+      toast.error(t("settingsDlg.invalidPrimaryRelayUrl"));
+      return;
+    }
+    if (!isValidRelayUrl(peerUrl)) {
+      toast.error(t("settingsDlg.invalidPeerRelayUrl"));
+      return;
+    }
     for (const h of hosts) {
+      if (!isValidHostIpOrMdns(h.ip)) {
+        toast.error(t("hosts.invalidIp"));
+        return;
+      }
+      if (!isValidRelayUrl(h.peerUrl)) {
+        toast.error(t("hosts.invalidPeerUrl"));
+        return;
+      }
       if (h.wolMac.trim() && normalizeMacOrNull(h.wolMac) === null) {
         toast.error(t("hosts.invalidMac"));
         return;
       }
       if (!isValidDirectedBroadcastIpv4(h.broadcastIp)) {
         toast.error(t("hosts.invalidBroadcast"));
+        return;
+      }
+      if (!isValidWakeProbePortsRaw(h.wakeProbePortsRaw)) {
+        toast.error(t("hosts.invalidProbePorts"));
+        return;
+      }
+      if (!isValidRemotePort(h.remote.port, Boolean(h.remoteCustomized && h.remote.enabled))) {
+        toast.error(t("hosts.invalidRemotePort"));
         return;
       }
     }
@@ -408,6 +441,7 @@ export function useSettingsForm({
     setSaving(false);
     if (res.ok && res.config) {
       dirtyRef.current = false;
+      setIsDirty(false);
       hostsDirtyRef.current = false;
       forceHydrateRef.current = true;
       onSaved(res.config);
@@ -448,8 +482,8 @@ export function useSettingsForm({
     modWol, setModWol: tracked.setModWol, modRemote, setModRemote: tracked.setModRemote,
     remoteProvider, setRemoteProvider: tracked.setRemoteProvider,
     hosts, updateHostDraft, addHostDraft, removeHostDraft, detectingMacHostId, handleDetectHostMac,
-    usbDevices, usbDevicesLoading, selectedVidPid, setSelectedVidPid: tracked.setSelectedVidPid, usbLearning,
-    discoveredPeers, discoveringPeers, saving, resetting,
+    usbDevices, usbDevicesLoading, selectedVidPid, setSelectedVidPid, usbLearning,
+    discoveredPeers, discoveringPeers, saving, resetting, isDirty,
     handleDetectUsb, handleBindUsbHub, handleDiscoverPeers, handleResetDisplayDefaults, handleSubmit,
   };
 }

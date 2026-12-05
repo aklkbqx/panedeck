@@ -1,10 +1,116 @@
 import {
   COLOR_TEMP_MODES,
   type ActiveMode,
+  type ConnectedDisplay,
   type InputEntry,
   type MonitorStatePayload,
   type SplitLayout,
 } from "../../lib/api";
+
+const EMPTY_CONNECTED_DISPLAYS: ConnectedDisplay[] = [];
+
+export interface ActiveDisplayTarget {
+  id?: string;
+  serviceIndex: number | null;
+  ddcSupported: boolean;
+  transport?: string;
+}
+
+export function deriveActiveDisplay(
+  state: MonitorStatePayload | null,
+  selectedServiceIndex: number | null
+): {
+  displays: ConnectedDisplay[];
+  activeDisplay: ConnectedDisplay | null;
+  activeServiceIndex: number | null;
+  activeDisplayTarget: ActiveDisplayTarget;
+} {
+  const displays = state?.displays ?? EMPTY_CONNECTED_DISPLAYS;
+  const activeDisplay =
+    displays.find((d) =>
+      selectedServiceIndex !== null
+        ? (d.serviceIndex ?? d.index) === selectedServiceIndex
+        : (d.serviceIndex ?? d.index) === state?.selectedServiceIndex
+    ) ??
+    displays.find((d) => d.isMain && !d.builtin) ??
+    displays[0] ??
+    null;
+
+  const activeServiceIndex =
+    selectedServiceIndex ?? activeDisplay?.serviceIndex ?? state?.selectedServiceIndex ?? null;
+  const targetServiceIndex = displays.length > 1 ? activeServiceIndex : null;
+  const ddcOnline = Boolean(state?.ddc?.ok && state?.ddc?.responsive !== false);
+  const relayDdcForPrimary =
+    ddcOnline &&
+    state?.ddc?.via === "windows-relay" &&
+    (selectedServiceIndex === null || selectedServiceIndex === 0);
+  const dispSvcIdx = activeDisplay ? (activeDisplay.serviceIndex ?? activeDisplay.index) : null;
+  const expectedStateSvcIdx = selectedServiceIndex ?? dispSvcIdx ?? 0;
+  const ddcMatchesDisplay =
+    activeDisplay !== null &&
+    (state?.selectedServiceIndex == null || state.selectedServiceIndex === expectedStateSvcIdx) &&
+    (selectedServiceIndex === null || dispSvcIdx === selectedServiceIndex);
+  const unprobedDdcOnline =
+    activeDisplay !== null && activeDisplay.ddcSupported == null && ddcOnline && ddcMatchesDisplay;
+  const ddcSupported = activeDisplay
+    ? activeDisplay.ddcSupported === true || unprobedDdcOnline || relayDdcForPrimary
+    : true;
+  const transport =
+    activeDisplay?.ddcSupported === true
+      ? activeDisplay.transport
+      : relayDdcForPrimary
+        ? "windows-relay"
+        : unprobedDdcOnline
+          ? (state?.ddc?.transport ?? activeDisplay?.transport)
+          : (activeDisplay?.transport ?? state?.ddc?.transport);
+
+  return {
+    displays,
+    activeDisplay,
+    activeServiceIndex,
+    activeDisplayTarget: {
+      id: activeDisplay?.id,
+      serviceIndex: targetServiceIndex,
+      ddcSupported,
+      transport,
+    },
+  };
+}
+
+export function buildSelectableAudioOutputs(state: MonitorStatePayload | null): {
+  selectedOutput: string;
+  options: Array<{ value: string; label: string }>;
+} {
+  const audio = state?.audio;
+  const loopbackName = (
+    audio?.macLoopbackDevice ||
+    state?.config.audio?.macLoopbackDevice ||
+    "BlackHole 2ch"
+  )
+    .trim()
+    .toLowerCase();
+  const isLoopback = (name: string | undefined | null) => {
+    const clean = name?.trim().toLowerCase();
+    return !clean || clean === loopbackName;
+  };
+  const available = Array.from(
+    new Set((audio?.availableOutputs ?? []).map((n) => n.trim()).filter((n) => !isLoopback(n)))
+  );
+  const candidate = [audio?.macDefaultOutput, audio?.outputDevice].find(
+    (x): x is string => Boolean(x && !isLoopback(x))
+  );
+  const selectedOutput = candidate ?? available[0] ?? "System Default";
+  const merged =
+    selectedOutput !== "System Default" &&
+    !isLoopback(selectedOutput) &&
+    !available.includes(selectedOutput)
+      ? [selectedOutput, ...available]
+      : available;
+  return {
+    selectedOutput,
+    options: merged.map((name) => ({ value: name, label: name })),
+  };
+}
 
 export interface StageAspectMeta {
   label: string;
@@ -206,7 +312,7 @@ function deriveBridgeTelemetry(state: MonitorStatePayload | null) {
 }
 
 const PLACEHOLDER_DISPLAY_RE =
-  /^(spdisplays_.*|display standby|primary host offline|external display(\s+\d+)?|generic pnp monitor|unknown)$/i;
+  /^(spdisplays_.*|display standby|primary host offline|external display(\s+\d+)?|generic pnp monitor|edid missing(\s*\(.*\))?|connected display|display\s+\d+|unknown)$/i;
 
 /** Returns true when a display name is an offline/standby/generic placeholder rather than a hardware model. */
 export function isPlaceholderDisplayName(rawName?: string): boolean {

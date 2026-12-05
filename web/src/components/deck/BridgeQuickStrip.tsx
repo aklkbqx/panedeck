@@ -7,6 +7,7 @@ import { useConsoleNav } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { SelectField } from "../ui/SelectField";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
+import { buildSelectableAudioOutputs } from "../views/KvmAudioBridgeCards";
 
 interface BridgeQuickStripProps {
   state: MonitorStatePayload | null;
@@ -110,19 +111,7 @@ function AudioQuickRow({
   const audio = state?.audio;
 
   if (isNativeAudioOnly && !audioActive) {
-    const outputs = Array.from(
-      new Set(
-        [
-          ...(audio?.availableOutputs ?? []),
-          audio?.macDefaultOutput,
-          audio?.outputDevice && audio.outputDevice !== "System Default"
-            ? audio.outputDevice
-            : undefined,
-        ].filter((x): x is string => Boolean(x && x.trim()))
-      )
-    ).map((name) => ({ value: name, label: name }));
-
-    const fallbackDevice = audio?.outputDevice || "System Default";
+    const { selectedOutput, options: outputs } = buildSelectableAudioOutputs(state);
     return (
       <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -138,9 +127,9 @@ function AudioQuickRow({
         </div>
         <SelectField
           variant="inline"
-          value={audio?.macDefaultOutput || fallbackDevice}
+          value={selectedOutput}
           onValueChange={onSelectAudioOutput}
-          options={outputs.length > 0 ? outputs : [{ value: fallbackDevice, label: fallbackDevice }]}
+          options={outputs.length > 0 ? outputs : [{ value: selectedOutput, label: selectedOutput }]}
           ariaLabel={t("bridges.nativeAudioTitle")}
         />
       </div>

@@ -76,9 +76,14 @@ function openSseFallback(
   }
   let closed = false;
   let lastAuthCheckMs = 0;
+  let hasOpenedOnce = false;
   onStatus?.("connecting", "sse");
   const es = new EventSource(buildSseUrl(origin, serviceIndex), { withCredentials: true });
-  es.onopen = () => onStatus?.("connected", "sse");
+  es.onopen = () => {
+    onStatus?.("connected", "sse");
+    onEvent("state_changed", { reason: hasOpenedOnce ? "sse_reconnect" : "sse_open" });
+    hasOpenedOnce = true;
+  };
   es.onerror = () => {
     onStatus?.("reconnecting", "sse");
     const now = Date.now();
@@ -280,6 +285,13 @@ class RealtimeWsSession implements RealtimeHandle {
     if (this.closed || document.visibilityState === "hidden") return;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.sendJson({ type: "request_state", serviceIndex: this.currentServiceIndex });
+    } else if (this.sseCleanup) {
+      this.opts.onEvent("state_changed", { reason: "sse_visibility_sync" });
+      if (!this.ws) {
+        this.clearTimers();
+        this.attempt = 0;
+        this.connect();
+      }
     } else if (!this.ws) {
       this.clearTimers();
       this.attempt = 0;

@@ -7,7 +7,7 @@ import {
   Sliders,
   Touchpad,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useIosEdgeSwipeShield } from "../../hooks/useIosEdgeSwipeShield";
 import { useRemoteGestures } from "../../hooks/useRemoteGestures";
 import { useI18n } from "../../i18n";
@@ -17,6 +17,7 @@ import { useRemoteTelemetry } from "../../state/remote-telemetry-store";
 import { PrecisionFader } from "../PrecisionFader";
 import { ActionButton } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
+import { SettingToggleRow } from "../ui/ToggleSwitch";
 import { stickyModsToMask } from "./RemoteKeyboardCapture";
 import type { StickyModsMap } from "./RemoteModifierRail";
 
@@ -49,20 +50,40 @@ export function RemoteTouchpadSurface({
   const { t } = useI18n();
   const remote = useConsoleRemote();
   const stats = useRemoteTelemetry();
-  const padRef = useRef<HTMLDivElement | null>(null);
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
   const [middleHeld, setMiddleHeld] = useState(false);
 
-  useIosEdgeSwipeShield(padRef, true);
+  useIosEdgeSwipeShield(surfaceRef, true);
   const modMask = stickyModsToMask(stickyMods);
+
+  useEffect(() => {
+    if (remote.status !== "connected") setMiddleHeld(false);
+  }, [remote.status]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const clearHeld = () => setMiddleHeld(false);
+    const onVis = () => {
+      if (document.visibilityState === "hidden") clearHeld();
+    };
+    window.addEventListener("blur", clearHeld);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("blur", clearHeld);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
 
   const gestures = useRemoteGestures({
     enabled: true,
     inputMode: "trackpad",
     sensitivity: remote.touchpadSensitivity,
     zoom: 1,
+    naturalScroll: remote.naturalScroll,
     onMouseRel: remote.sendMouseRel,
     onMouseAbs: remote.sendMouseAbs,
     onMouseBtn: (btn, down) => {
+      if (btn === 1 && !down) setMiddleHeld(false);
       remote.sendMouseBtn(btn, down, modMask);
       if (!down) onConsumeOneShot();
     },
@@ -83,7 +104,7 @@ export function RemoteTouchpadSurface({
   const isMacHost = remote.activeHost?.os === "macos";
 
   return (
-    <div className="flex h-full w-full flex-col bg-chassis text-ink select-none">
+    <div ref={surfaceRef} className="flex h-full w-full flex-col bg-chassis text-ink select-none">
       {/* Top Safe-Area Control Strip */}
       <header className="safe-top flex shrink-0 items-center justify-between gap-2 bg-well/85 px-3 py-2.5 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-2">
@@ -128,7 +149,7 @@ export function RemoteTouchpadSurface({
               offset={8}
               className="w-64 rounded-[14px] bg-bay p-3.5 text-ink shadow-(--popover-shadow)"
             >
-              <Popover.Dialog className="outline-none">
+              <Popover.Dialog className="flex flex-col gap-3 outline-none">
                 <PrecisionFader
                   label={t("remote.sensitivity")}
                   value={Math.max(0, Math.min(100, sensitivityPct))}
@@ -136,6 +157,14 @@ export function RemoteTouchpadSurface({
                   ariaLabel={t("remote.sensitivity")}
                   onChange={(pct) => remote.setTouchpadSensitivity(0.5 + (pct / 100) * 2.0)}
                 />
+                <div className="rounded-[10px] bg-chassis/70 px-3 py-1">
+                  <SettingToggleRow
+                    title={t("remote.naturalScroll")}
+                    checked={remote.naturalScroll}
+                    onCheckedChange={remote.setNaturalScroll}
+                    tone="signal"
+                  />
+                </div>
               </Popover.Dialog>
             </Popover.Content>
           </Popover>
@@ -229,7 +258,6 @@ export function RemoteTouchpadSurface({
 
       {/* Full Capacitive Trackpad Area (uses `.remote-dot-grid` — never `.remote-stage-surface`) */}
       <div
-        ref={padRef}
         {...gestures.handlers}
         className="remote-dot-grid relative mx-3 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden rounded-[20px] bg-well/90 touch-none"
       >
@@ -252,6 +280,7 @@ export function RemoteTouchpadSurface({
           size="lg"
           className="min-h-[52px]"
           onClick={() => {
+            setMiddleHeld(false);
             remote.sendMouseBtn(1, true, modMask);
             remote.sendMouseBtn(1, false, modMask);
             onConsumeOneShot();

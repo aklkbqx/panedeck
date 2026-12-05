@@ -1,12 +1,14 @@
 import { dirname, join } from "node:path";
 import {
   normalizeAllowedPeerUrl,
+  sanitizeWindowsToolsDir,
   type AudioShareConfig,
   type PeerRelayConfig,
   type getAudioPaths,
 } from "./config";
 import { callPeerRelayAction } from "./ddc";
 import { parseNetstatTcp, parseNetstatUdp, readNetstatSnapshot } from "./kvm-config";
+import { execPlatformQuiet, sanitizeTaskOrUnitName } from "./platform/types";
 
 export type AudioDirection = "win-to-mac" | "mac-to-win";
 export type ExecFn = (
@@ -20,33 +22,16 @@ export interface MacAudioDevices {
   inputs: string[];
 }
 
-export async function execQuiet(
-  cmd: string[],
-  timeoutMs = 8000
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  try {
-    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
-    const timer = setTimeout(() => {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // already exited
-      }
-    }, timeoutMs);
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-    clearTimeout(timer);
-    return { code, stdout: stdout.trim(), stderr: stderr.trim() };
-  } catch (err) {
-    return {
-      code: 127,
-      stdout: "",
-      stderr: err instanceof Error ? err.message : "spawn_failed",
-    };
+export const execQuiet = execPlatformQuiet;
+
+/** Strictly validates a launchd/systemd/task label before interpolation into plist paths or launchctl commands. */
+export function sanitizeAudioServiceLabel(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(trimmed) || trimmed.includes("..")) {
+    return fallback;
   }
+  return sanitizeTaskOrUnitName(trimmed, fallback);
 }
 
 export function xmlEscape(s: string): string {
@@ -104,6 +89,54 @@ export function buildMacSenderSonoBusXml(opts: {
   ].join("\n");
 }
 
+export function buildMacReceiverSonoBusXml(opts: {
+  outputDevice: string;
+  macUdpPort: number;
+  userName: string;
+}): string {
+  const filterState = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<SonoBusAoO>`,
+    `  <PARAM id="ingain" value="1.0"/>`,
+    `  <PARAM id="dry" value="0.0"/>`,
+    `  <PARAM id="wet" value="1.0"/>`,
+    `  <PARAM id="defnetbuf" value="0.024"/>`,
+    `  <PARAM id="defnetauto" value="1"/>`,
+    `  <PARAM id="defsendqual" value="10"/>`,
+    `  <PARAM id="sendchannels" value="2"/>`,
+    `  <PARAM id="mastsendmute" value="1.0"/>`,
+    `  <PARAM id="mastinmute" value="1.0"/>`,
+    `  <PARAM id="mastrecvmute" value="0.0"/>`,
+    `  <PARAM id="mastmonsolo" value="0.0"/>`,
+    `  <PARAM id="metenabled" value="0.0"/>`,
+    `  <PARAM id="dynamicresampling" value="1.0"/>`,
+    `  <PARAM id="reconnectlast" value="0.0"/>`,
+    `  <PARAM id="defPeerLevel" value="1.0"/>`,
+    `  <ExtraState UseUdpPort="${opts.macUdpPort}" ChangeQualForAll="1" ChangeRecvQualForAll="1" reconnServLoss="1" lastUsername="${xmlEscape(opts.userName)}"/>`,
+    `</SonoBusAoO>`,
+  ].join("\n");
+  const outName = opts.outputDevice && opts.outputDevice !== "System Default" ? opts.outputDevice : "";
+  return [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    ``,
+    `<PROPERTIES>`,
+    `  <VALUE name="shouldOverrideSampleRate" val="1"/>`,
+    `  <VALUE name="shouldCheckForNewVersion" val="0"/>`,
+    `  <VALUE name="filterStateXML" val="${xmlEscape(filterState)}"/>`,
+    `  <VALUE name="audioSetup">`,
+    `    <DEVICESETUP deviceType="CoreAudio"`,
+    `                 audioOutputDeviceName="${xmlEscape(outName)}"`,
+    `                 audioInputDeviceName=""`,
+    `                 audioDeviceRate="48000"`,
+    `                 audioDeviceBufferSize="128"`,
+    `                 audioDeviceInChans="0"`,
+    `                 audioDeviceOutChans="11"/>`,
+    `  </VALUE>`,
+    `</PROPERTIES>`,
+    ``,
+  ].join("\n");
+}
+
 export function matchesAudioDevice(list: string[], query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return false;
@@ -121,16 +154,10 @@ export function resolveAudioRuntimePaths(
   pathExists: (path: string) => boolean
 ) {
   const launchAgentsDir = dirname(paths.aooServerPlist);
-  const safeServerLabel = cfg.serverLabel?.trim() || "";
-  const safeReceiverLabel = cfg.receiverLabel?.trim() || "";
-  const labelServerPlist =
-    safeServerLabel && /^[a-zA-Z0-9._-]+$/.test(safeServerLabel)
-      ? join(launchAgentsDir, `${safeServerLabel}.plist`)
-      : "";
-  const labelReceiverPlist =
-    safeReceiverLabel && /^[a-zA-Z0-9._-]+$/.test(safeReceiverLabel)
-      ? join(launchAgentsDir, `${safeReceiverLabel}.plist`)
-      : "";
+  const safeServerLabel = sanitizeAudioServiceLabel(cfg.serverLabel, "");
+  const safeReceiverLabel = sanitizeAudioServiceLabel(cfg.receiverLabel, "");
+  const labelServerPlist = safeServerLabel ? join(launchAgentsDir, `${safeServerLabel}.plist`) : "";
+  const labelReceiverPlist = safeReceiverLabel ? join(launchAgentsDir, `${safeReceiverLabel}.plist`) : "";
 
   const aooServerPlist =
     labelServerPlist && pathExists(labelServerPlist) ? labelServerPlist : paths.aooServerPlist;
@@ -145,12 +172,9 @@ export function resolveAudioRuntimePaths(
       : paths.secretFile;
 
   const legacySenderSetup = join(dirname(paths.senderSetupFile), "display-audio-sender.sonobus");
-  const senderSetupFile =
-    !pathExists(paths.senderSetupFile) && pathExists(legacySenderSetup)
-      ? legacySenderSetup
-      : paths.senderSetupFile;
+  const senderSetupFile = paths.senderSetupFile;
 
-  return { aooServerPlist, receiverPlist, secretFile, senderSetupFile };
+  return { aooServerPlist, receiverPlist, secretFile, senderSetupFile, legacySenderSetup };
 }
 
 function matchesRemotePeer(line: string, host: string): boolean {
@@ -188,12 +212,21 @@ export async function isAudioUdpBound(
   exec: ExecFn,
   port: number,
   procHint: string,
-  opts?: { useCache?: boolean }
+  opts?: { useCache?: boolean; verifyProc?: boolean }
 ): Promise<boolean> {
   const snap = await readNetstatSnapshot(exec, "udp", opts);
-  if (snap !== null) return parseNetstatUdp(snap, port);
+  if (snap !== null) {
+    if (!parseNetstatUdp(snap, port)) return false;
+    if (opts?.verifyProc && procHint.trim()) {
+      const lsof = await exec(["lsof", "-nP", `-iUDP:${port}`], 2000);
+      if (lsof.code === 0 && lsof.stdout.trim().length > 0) {
+        return lsof.stdout.toLowerCase().includes(procHint.trim().toLowerCase());
+      }
+    }
+    return true;
+  }
   const res = await exec(["lsof", "-nP", `-iUDP:${port}`], 2000);
-  return res.code === 0 && res.stdout.toLowerCase().includes(procHint.toLowerCase());
+  return res.code === 0 && res.stdout.toLowerCase().includes(procHint.trim().toLowerCase());
 }
 
 export async function isMacAudioProcessRunning(exec: ExecFn): Promise<boolean> {
@@ -257,10 +290,18 @@ export async function runWindowsAudioControl(opts: {
 
   const rawAlias = cfg.windowsSshAlias?.trim() || "windows";
   const alias = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(rawAlias) ? rawAlias : "windows";
-  const keepFlag = action === "stop" && keepCable ? " -KeepCable" : "";
-  const dirFlag = action === "start" ? ` -Direction ${direction}` : "";
-  const toolsDir = cfg.windowsToolsDir || "C:\\Tools\\panedeck";
-  const remoteCmd = `powershell -NoProfile -ExecutionPolicy Bypass -File ${toolsDir}\\audio-control.ps1 -Action ${action}${dirFlag}${keepFlag}`;
+  const safeAction = action === "stop" ? "stop" : "start";
+  const safeDirection = direction === "mac-to-win" ? "mac-to-win" : "win-to-mac";
+  const keepFlag = safeAction === "stop" && keepCable ? " -KeepCable" : "";
+  const dirFlag = safeAction === "start" ? ` -Direction ${safeDirection}` : "";
+  const rawTarget =
+    cfg.outputDevice && cfg.outputDevice !== "System Default" ? cfg.outputDevice.trim() : "";
+  const safeTarget =
+    rawTarget && !rawTarget.startsWith("-") && /^[A-Za-z0-9 ._()\/-]{1,64}$/.test(rawTarget)
+      ? ` -TargetDevice '${rawTarget}'`
+      : "";
+  const toolsDir = sanitizeWindowsToolsDir(cfg.windowsToolsDir);
+  const remoteCmd = `powershell -NoProfile -ExecutionPolicy Bypass -File ${toolsDir}\\audio-control.ps1 -Action ${safeAction}${dirFlag}${safeTarget}${keepFlag}`;
   const res = await exec(
     [
       "ssh",

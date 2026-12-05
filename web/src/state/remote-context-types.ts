@@ -69,6 +69,8 @@ export interface ConsoleRemoteContextValue {
   setQualityProfile: (profile: RemoteQualityProfile) => void;
   touchpadSensitivity: number;
   setTouchpadSensitivity: (val: number) => void;
+  naturalScroll: boolean;
+  setNaturalScroll: (next: boolean) => void;
   virtualDisplayEnabled: boolean;
   setVirtualDisplayEnabled: (enabled: boolean) => void;
   displayInfo: RemoteDisplayInfo;
@@ -194,6 +196,24 @@ export function readStoredLoupeEnabled(): boolean {
 export function writeStoredLoupeEnabled(enabled: boolean): void {
   try {
     localStorage.setItem("panedeck-remote-loupe", enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readStoredNaturalScroll(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    return localStorage.getItem("panedeck-remote-natural-scroll") !== "0";
+  } catch {
+    // Ignore restricted storage errors and fall back to natural scroll default
+    return true;
+  }
+}
+
+export function writeStoredNaturalScroll(enabled: boolean): void {
+  try {
+    localStorage.setItem("panedeck-remote-natural-scroll", enabled ? "1" : "0");
   } catch {
     // ignore storage errors
   }

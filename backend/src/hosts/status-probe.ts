@@ -20,6 +20,13 @@ export interface KnownRelayHealth {
   reachable: boolean;
   latencyMs?: number;
   capabilities?: string[];
+  inputEnabled?: boolean;
+  openRemotePorts?: number[];
+  remoteReady?: boolean;
+  lockScreenActive?: boolean | null;
+  activeDisplay?: { width: number; height: number; aspectRatio: string };
+  powerCapabilities?: HostPowerCapability[];
+  authVerified?: boolean;
 }
 
 export interface HostStatusQueryOptions {
@@ -37,9 +44,13 @@ export interface StatusProbeContext {
   allowLocalPower?: boolean;
   readonly gatewayHealthCache: { ok: boolean; at: number } | null;
   setGatewayHealthCache: (next: { ok: boolean; at: number }) => void;
+  getInflightGatewayHealth?: () => { key: string; promise: Promise<boolean> } | null;
+  setInflightGatewayHealth?: (next: { key: string; promise: Promise<boolean> } | null) => void;
 }
 
 const GATEWAY_HEALTH_CACHE_TTL_MS = 5_000;
+const GATEWAY_OFFLINE_CACHE_TTL_MS = 15_000;
+const fallbackInflightGateway = new WeakMap<StatusProbeContext, { key: string; promise: Promise<boolean> }>();
 const POWER_CAP_SET = new Set<HostPowerCapability>(["lock", "sleep", "reboot", "shutdown"]);
 
 export async function checkGatewayHealth(pctx: StatusProbeContext): Promise<boolean> {
@@ -50,17 +61,44 @@ export async function checkGatewayHealth(pctx: StatusProbeContext): Promise<bool
   if (!endpoint) return false;
   const nowMs = pctx.now();
   const cached = pctx.gatewayHealthCache;
-  if (cached && nowMs - cached.at < GATEWAY_HEALTH_CACHE_TTL_MS) {
-    return cached.ok;
+  if (cached) {
+    const ttl = cached.ok ? GATEWAY_HEALTH_CACHE_TTL_MS : GATEWAY_OFFLINE_CACHE_TTL_MS;
+    if (nowMs - cached.at < ttl) return cached.ok;
   }
   const token = pctx.getGatewayToken ? pctx.getGatewayToken() : loadOrInitGatewayToken();
-  const res = await gatewayFetch(endpoint, token, "/health", {
+  const key = `${endpoint.kind === "unix" ? endpoint.unixSocketPath : endpoint.baseUrl}|${token}`;
+  const inflight = pctx.getInflightGatewayHealth?.() ?? fallbackInflightGateway.get(pctx);
+  if (inflight && inflight.key === key) {
+    return inflight.promise;
+  }
+  const promise = gatewayFetch(endpoint, token, "/health", {
     method: "GET",
     timeoutMs: 800,
     fetchImpl: pctx.fetchImpl,
-  });
-  pctx.setGatewayHealthCache({ ok: res.ok, at: nowMs });
-  return res.ok;
+  })
+    .then((res) => {
+      pctx.setGatewayHealthCache({ ok: res.ok, at: pctx.now() });
+      return res.ok;
+    })
+    .catch(() => {
+      pctx.setGatewayHealthCache({ ok: false, at: pctx.now() });
+      return false;
+    })
+    .finally(() => {
+      if (pctx.setInflightGatewayHealth) {
+        if (pctx.getInflightGatewayHealth?.()?.promise === promise) {
+          pctx.setInflightGatewayHealth(null);
+        }
+      } else if (fallbackInflightGateway.get(pctx)?.promise === promise) {
+        fallbackInflightGateway.delete(pctx);
+      }
+    });
+  if (pctx.setInflightGatewayHealth) {
+    pctx.setInflightGatewayHealth({ key, promise });
+  } else {
+    fallbackInflightGateway.set(pctx, { key, promise });
+  }
+  return promise;
 }
 
 export async function probeHostPorts(
@@ -210,23 +248,26 @@ export async function probeSingleHostStatus(opts: {
   }
 
   const knownRelay = relay.url ? knownRelays?.get(relay.url) : undefined;
-  // Never pin stale cached.remoteReady on explicit bypassCache; only trust fresh knownRelay shortcut
-  const canReuseKnownRelay = Boolean(knownRelay && !bypassCache);
+  // Never pin stale cached.remoteReady/lockScreenActive/openRemotePorts; reuse live authenticated knownRelay only
+  const canReuseKnownRelay = Boolean(
+    knownRelay && !bypassCache && (!knownRelay.reachable || knownRelay.authVerified !== false)
+  );
   const agentPromise: Promise<RemoteHealthInfo> = canReuseKnownRelay
     ? Promise.resolve({
         ok: knownRelay!.reachable,
         latencyMs: knownRelay!.latencyMs ?? 0,
         capabilities: knownRelay!.capabilities,
-        ...(knownRelay!.reachable && knownRelay!.capabilities && !knownRelay!.capabilities.includes("power")
-          ? { powerCapabilities: [] as HostPowerCapability[] }
-          : {}),
-        ...(knownRelay!.reachable && cached
-          ? {
-              lockScreenActive: cached.lockScreenActive,
-              activeDisplay: cached.detectedDisplay,
-              openRemotePorts: cached.openRemotePorts,
-            }
-          : {}),
+        powerCapabilities:
+          knownRelay!.powerCapabilities !== undefined
+            ? knownRelay!.powerCapabilities
+            : knownRelay!.reachable && knownRelay!.capabilities && !knownRelay!.capabilities.includes("power")
+              ? ([] as HostPowerCapability[])
+              : undefined,
+        ...(knownRelay!.inputEnabled !== undefined ? { inputEnabled: knownRelay!.inputEnabled } : {}),
+        ...(knownRelay!.openRemotePorts !== undefined ? { openRemotePorts: knownRelay!.openRemotePorts } : {}),
+        ...(knownRelay!.remoteReady !== undefined ? { remoteReady: knownRelay!.remoteReady } : {}),
+        ...(knownRelay!.lockScreenActive !== undefined ? { lockScreenActive: knownRelay!.lockScreenActive } : {}),
+        ...(knownRelay!.activeDisplay !== undefined ? { activeDisplay: knownRelay!.activeDisplay } : {}),
       })
     : probeAgentRemoteHealth(pctx.fetchImpl, pctx.now, relay.url, relay.token, 600);
 

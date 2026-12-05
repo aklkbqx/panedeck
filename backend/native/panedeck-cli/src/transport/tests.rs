@@ -482,3 +482,208 @@ fn surfaces_403_step_up_and_500_non_json_from_mock_daemon() {
     assert!(err500.contains("500"));
     let _ = handle.join();
 }
+
+#[test]
+fn auto_discovery_never_sends_token_to_public_host_and_falls_back_to_direct() {
+    use crate::config::AutoCandidate;
+    use crate::transport::probe::effective_probe_token;
+
+    // Non-private `publicHost` fallback must NEVER receive local bearer token; private LAN / explicit URLs keep it.
+    assert_eq!(
+        effective_probe_token("https://rig.example.com", true, Some("local-secret")),
+        None
+    );
+    assert_eq!(
+        effective_probe_token("http://hub.local:3190", true, Some("local-secret")),
+        Some("local-secret")
+    );
+    assert_eq!(
+        effective_probe_token("http://100.64.1.5:3190", true, Some("local-secret")),
+        Some("local-secret")
+    );
+    assert_eq!(
+        effective_probe_token("https://rig.example.com", false, Some("local-secret")),
+        Some("local-secret")
+    );
+
+    // Mock server simulating a public/tunnel node rejecting bearer auth with 403 `bearer_blocked_in_tunnel`.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = thread::spawn(move || {
+        for mut stream in listener.incoming().flatten().take(4) {
+            let mut buf = [0u8; 1024];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let (status, payload) = if req.starts_with("GET /healthz") {
+                ("200 OK", r#"{"ok":true,"service":"panedeck"}"#)
+            } else {
+                ("403 Forbidden", r#"{"ok":false,"error":"bearer_blocked_in_tunnel"}"#)
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    // When local daemon isn't running, `publicHost` 403/refused must fall back cleanly to Direct mode.
+    let mock_url = format!("http://127.0.0.1:{port}");
+    let fallback_client = PaneDeckClient::connect_with_candidates(
+        "http://127.0.0.1:1".to_string(),
+        false,
+        vec![
+            AutoCandidate {
+                url: "http://127.0.0.1:1".to_string(),
+                is_public_host_fallback: false,
+            },
+            AutoCandidate {
+                url: "http://8.8.8.8:3190".to_string(),
+                is_public_host_fallback: true,
+            },
+            AutoCandidate {
+                url: mock_url.clone(),
+                is_public_host_fallback: true,
+            },
+        ],
+        Some("local-secret".to_string()),
+        false,
+        false,
+    );
+    assert_eq!(fallback_client.mode(), &TransportMode::Direct);
+    assert!(fallback_client.auth_error().is_none());
+
+    // Explicit URL (`is_public_host_fallback: false`) returning 403 MUST still surface the error.
+    let explicit_client = PaneDeckClient::connect_with_candidates(
+        mock_url.clone(),
+        true,
+        vec![AutoCandidate {
+            url: mock_url,
+            is_public_host_fallback: false,
+        }],
+        Some("local-secret".to_string()),
+        false,
+        false,
+    );
+    assert!(matches!(explicit_client.mode(), TransportMode::Daemon { .. }));
+    assert!(explicit_client
+        .auth_error()
+        .unwrap()
+        .contains("bearer_blocked_in_tunnel"));
+    let _ = handle.join();
+}
+
+#[test]
+fn decodes_full_hub_state_hosts_and_remote_sessions_with_wire_parity() {
+    use crate::transport::models::{HostRuntimeStatus, RemoteSessionItem, StateSnapshot};
+
+    let hub_state = json!({
+        "ok": true,
+        "timestamp": "2026-12-04T04:00:00Z",
+        "host": "hub-macmini",
+        "runtimeMode": "hub",
+        "urls": {
+            "publicHost": "https://deck.example.com",
+            "lan": ["http://192.168.1.10:3190"],
+            "zerotier": ["http://10.147.20.10:3190"]
+        },
+        "activeMode": "split",
+        "syncState": {
+            "active": true,
+            "syncId": 7,
+            "mode": "split",
+            "phase": "phase2",
+            "startedAt": "2026-12-04T03:59:58Z",
+            "targets": { "usb": true, "kvm": true, "audio": false }
+        },
+        "primaryHealth": {
+            "configured": true,
+            "reachable": true,
+            "url": "http://192.168.1.10:3850",
+            "latencyMs": 4
+        },
+        "hostsStatus": {
+            "win-1": {
+                "hostId": "win-1",
+                "powerState": "online",
+                "wakeStage": "remote_ready",
+                "wakeAttempt": 2,
+                "wakeElapsedMs": 4300,
+                "networkReachable": true,
+                "agentReachable": true,
+                "remoteReady": false,
+                "touchpadReady": true,
+                "openRemotePorts": [47989, 47990],
+                "remoteProvider": "touchpad-only",
+                "capabilities": ["wol", "lock", "sleep"],
+                "checkedAt": "2026-12-04T04:00:00Z"
+            }
+        },
+        "timings": {
+            "totalMs": 88,
+            "ddcMs": 22,
+            "displayMs": 14,
+            "usbMs": 9,
+            "kvmMs": 11,
+            "audioMs": 12,
+            "peerMs": 10,
+            "hostsMs": 10
+        },
+        "config": { "monitorName": "PHL 499P9" }
+    });
+
+    let snap: StateSnapshot = serde_json::from_value(hub_state).unwrap();
+    assert_eq!(snap.transport_mode, "hub");
+    assert_eq!(
+        snap.urls.as_ref().and_then(|u| u.public_host.as_deref()),
+        Some("https://deck.example.com")
+    );
+    assert_eq!(snap.urls.as_ref().map(|u| u.lan.len()), Some(1));
+    assert_eq!(snap.sync_state.as_ref().map(|s| s.sync_id), Some(7));
+    assert!(snap.sync_state.as_ref().unwrap().targets.kvm);
+    assert_eq!(snap.primary_health.as_ref().map(|p| p.reachable), Some(true));
+    assert_eq!(snap.timings.display_ms, 14);
+    assert_eq!(snap.timings.usb_ms, 9);
+    assert_eq!(snap.timings.kvm_ms, 11);
+    assert_eq!(snap.timings.audio_ms, 12);
+    assert_eq!(snap.timings.peer_ms, 10);
+    assert_eq!(snap.timings.hosts_ms, 10);
+    assert_eq!(
+        snap.config.as_ref().and_then(|c| c.get("monitorName")).and_then(|v| v.as_str()),
+        Some("PHL 499P9")
+    );
+
+    let host_st: &HostRuntimeStatus = snap.hosts_status.get("win-1").unwrap();
+    assert_eq!(host_st.wake_attempt, Some(2));
+    assert_eq!(host_st.wake_elapsed_ms, Some(4300));
+    assert_eq!(host_st.touchpad_ready, Some(true));
+    assert_eq!(host_st.open_remote_ports.as_deref(), Some(&[47989, 47990][..]));
+
+    // Roundtrip serialization preserves Hub host & session fields for `--json`.
+    let rt_host = serde_json::to_value(host_st).unwrap();
+    assert_eq!(rt_host["touchpadReady"], true);
+    assert_eq!(rt_host["openRemotePorts"], json!([47989, 47990]));
+    assert_eq!(rt_host["wakeAttempt"], 2);
+    assert_eq!(rt_host["wakeElapsedMs"], 4300);
+
+    let session_json = json!({
+        "id": "rs-99",
+        "hostId": "win-1",
+        "hostLabel": "Workstation",
+        "provider": "apollo-webrtc",
+        "transport": "webrtc-direct",
+        "state": "active",
+        "startedAt": "2026-12-04T04:00:00Z",
+        "lastActivityAt": "2026-12-04T04:01:00Z",
+        "hardExpiresAt": "2026-12-04T08:00:00Z",
+        "current": true,
+        "resumes": 1,
+        "lockOnDisconnect": true
+    });
+    let sess: RemoteSessionItem = serde_json::from_value(session_json).unwrap();
+    assert!(sess.current);
+    assert!(sess.lock_on_disconnect);
+    let rt_sess = serde_json::to_value(&sess).unwrap();
+    assert_eq!(rt_sess["current"], true);
+    assert_eq!(rt_sess["lockOnDisconnect"], true);
+}

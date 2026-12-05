@@ -6,14 +6,28 @@ export type RemoteErrorMessageKey =
   | "remote.killAll"
   | "remote.errClipNotSupported"
   | "remote.errClipRateLimited"
+  | "remote.errRateLimited"
   | "remote.clipTooLarge"
   | "remote.clipFetchFailed"
   | "remote.errInputFailed"
+  | "remote.errInvalidInputFrame"
+  | "remote.errHidOutOfRange"
   | "remote.errGeneric"
   | "remote.errHostOffline"
   | "remote.errSessionConflict"
   | "remote.errStepUpCancelled"
   | "remote.gatewayNotConfiguredHint"
+  | "remote.errUnixSocketWsUnsupported"
+  | "remote.errTargetHostBlocked"
+  | "remote.errInvalidStreamPort"
+  | "remote.errIpkvmCertPinRequired"
+  | "remote.errMaxSessionsReached"
+  | "remote.errGatewayDisconnected"
+  | "remote.errAgentInputDisconnected"
+  | "remote.errAuthRequired"
+  | "remote.errResumeFailed"
+  | "remote.errNetworkError"
+  | "remote.errSessionCreateFailed"
   | "remote.errProviderUnavailable"
   | "remote.touchpadNotReadyHint"
   | "remote.errAuthTimeout"
@@ -31,7 +45,8 @@ export function resolveKillToastKey(reason: string): RemoteErrorMessageKey {
 
 export function resolveNonFatalToastKey(reason: string): RemoteErrorMessageKey {
   if (reason === "clipboard_not_supported") return "remote.errClipNotSupported";
-  if (reason === "clipboard_rate_limited" || reason === "rate_limited") return "remote.errClipRateLimited";
+  if (reason === "clipboard_rate_limited") return "remote.errClipRateLimited";
+  if (reason === "rate_limited") return "remote.errRateLimited";
   if (
     reason === "clipboard_too_large" ||
     reason === "clipboard_text_required" ||
@@ -41,12 +56,18 @@ export function resolveNonFatalToastKey(reason: string): RemoteErrorMessageKey {
     return "remote.clipTooLarge";
   }
   if (reason === "clipboard_failed") return "remote.clipFetchFailed";
+  if (reason === "agent_input_ws_not_open" || reason === "agent_input_ws_closed") {
+    return "remote.errAgentInputDisconnected";
+  }
+  if (reason === "invalid_input_frame") return "remote.errInvalidInputFrame";
+  if (reason === "hid_usage_out_of_range") return "remote.errHidOutOfRange";
   if (
     reason === "input_dispatch_failed" ||
     reason === "input_rate_limited" ||
     reason === "agent_input_send_failed" ||
     reason === "touch_frame_unsupported_by_touchpad_agent" ||
-    reason === "invalid_combo_codes"
+    reason === "invalid_combo_codes" ||
+    reason === "text_utf8_length_exceeded"
   ) {
     return "remote.errInputFailed";
   }
@@ -68,6 +89,38 @@ export function resolveRemoteErrorKey(code: string | null): RemoteErrorMessageKe
     case "rdp_ws_url_unavailable":
     case "ipkvm_ws_url_unavailable":
       return "remote.gatewayNotConfiguredHint";
+    case "unix_socket_ws_unsupported":
+      return "remote.errUnixSocketWsUnsupported";
+    case "invalid_target_host_ssrf_blocked":
+      return "remote.errTargetHostBlocked";
+    case "blocked_or_invalid_stream_port":
+      return "remote.errInvalidStreamPort";
+    case "ipkvm_cert_pin_required":
+      return "remote.errIpkvmCertPinRequired";
+    case "max_remote_sessions_reached":
+      return "remote.errMaxSessionsReached";
+    case "rate_limited":
+      return "remote.errRateLimited";
+    case "gateway_closed":
+    case "gateway_ws_not_open":
+      return "remote.errGatewayDisconnected";
+    case "agent_input_ws_closed":
+    case "agent_input_ws_not_open":
+      return "remote.errAgentInputDisconnected";
+    case "auth_error":
+    case "auth_in_progress":
+    case "auth_required":
+      return "remote.errAuthRequired";
+    case "resume_failed":
+      return "remote.errResumeFailed";
+    case "network_error":
+      return "remote.errNetworkError";
+    case "session_create_failed":
+      return "remote.errSessionCreateFailed";
+    case "invalid_input_frame":
+      return "remote.errInvalidInputFrame";
+    case "hid_usage_out_of_range":
+      return "remote.errHidOutOfRange";
     case "provider_unavailable":
     case "provider_closed":
     case "provider_not_registered":
@@ -118,4 +171,70 @@ export function resolveRemoteErrorKey(code: string | null): RemoteErrorMessageKe
     default:
       return "remote.errGeneric";
   }
+}
+
+export type RemoteWakeErrorMessageKey =
+  | "remote.errMacosShutdown"
+  | "remote.errWolMacMissing"
+  | "remote.errWolDisabled"
+  | "remote.errWolContainerRelay"
+  | "remote.errRateLimited"
+  | "remote.errWakeSendFailed"
+  | "remote.errWakeCancelled"
+  | "remote.errAgentTimeout"
+  | "remote.errRemoteOffline"
+  | "remote.errRelayUnreachable"
+  | "remote.errStepUpCancelled"
+  | "remote.errNetworkTimeout"
+  | "remote.errWolTimeout"
+  | "remote.errGeneric";
+
+export function resolveWakeErrorMessageKey(
+  error?: string,
+  hint?: string,
+  os?: string
+): RemoteWakeErrorMessageKey {
+  if (
+    hint === "macos_shutdown_not_wakeable" ||
+    (os === "macos" && (error === "wol_no_response" || error === "network_timeout"))
+  ) {
+    return "remote.errMacosShutdown";
+  }
+  if (error === "wol_mac_not_configured" || hint === "configure_wol_mac") {
+    return "remote.errWolMacMissing";
+  }
+  if (error === "wol_module_disabled") {
+    return "remote.errWolDisabled";
+  }
+  if (error === "wol_no_lan_relay_in_container" || hint === "configure_lan_wol_relay") {
+    return "remote.errWolContainerRelay";
+  }
+  if (error === "rate_limited") {
+    return "remote.errRateLimited";
+  }
+  if (error === "wol_send_failed") {
+    return "remote.errWakeSendFailed";
+  }
+  if (error === "cancelled") {
+    return "remote.errWakeCancelled";
+  }
+  if (error === "agent_timeout") {
+    return "remote.errAgentTimeout";
+  }
+  if (error === "agent_ready_remote_offline" || error === "remote_service_timeout") {
+    return "remote.errRemoteOffline";
+  }
+  if (error === "relay_unreachable" || error === "no_wol_relay") {
+    return "remote.errRelayUnreachable";
+  }
+  if (error === "step_up_required" || error === "step_up_cancelled") {
+    return "remote.errStepUpCancelled";
+  }
+  if (error === "network_timeout") {
+    return "remote.errNetworkTimeout";
+  }
+  if (error === "wol_no_response" || error === "timeout") {
+    return "remote.errWolTimeout";
+  }
+  return "remote.errGeneric";
 }

@@ -36,6 +36,8 @@ export interface BinaryInputValidationResult {
   error?: string;
   holdsModifierOrButton?: boolean;
   isReleaseAll?: boolean;
+  isRelease?: boolean;
+  heldKey?: string;
 }
 
 export function getRemoteSecretsDir(): string {
@@ -365,7 +367,13 @@ export function validateBinaryInputFrame(buf: Uint8Array): BinaryInputValidation
       const down = buf[2]!;
       if (btn < 1 || btn > 5) return { ok: false, opcode, error: "invalid_mouse_button" };
       if (down !== 0 && down !== 1) return { ok: false, opcode, error: "invalid_button_state" };
-      return { ok: true, opcode, holdsModifierOrButton: down === 1 };
+      return {
+        ok: true,
+        opcode,
+        holdsModifierOrButton: down === 1,
+        isRelease: down === 0,
+        heldKey: `btn:${btn}`,
+      };
     }
     case REMOTE_FRAME.KEY: {
       if (buf.byteLength !== 7) return { ok: false, opcode, error: "invalid_key_len" };
@@ -373,7 +381,13 @@ export function validateBinaryInputFrame(buf: Uint8Array): BinaryInputValidation
       const down = buf[3]!;
       if (hid < HID_USAGE_MIN || hid > HID_USAGE_MAX) return { ok: false, opcode, error: "hid_usage_out_of_range" };
       if (down !== 0 && down !== 1) return { ok: false, opcode, error: "invalid_key_state" };
-      return { ok: true, opcode, holdsModifierOrButton: down === 1 };
+      return {
+        ok: true,
+        opcode,
+        holdsModifierOrButton: down === 1,
+        isRelease: down === 0,
+        heldKey: `key:${hid}`,
+      };
     }
     case REMOTE_FRAME.TEXT_UTF8:
       return validateTextUtf8Frame(buf, view);
@@ -383,6 +397,10 @@ export function validateBinaryInputFrame(buf: Uint8Array): BinaryInputValidation
       return buf.byteLength === 1
         ? { ok: true, opcode, isReleaseAll: true }
         : { ok: false, opcode, error: "invalid_release_all_len" };
+    case REMOTE_FRAME.TELEMETRY_PING:
+      return buf.byteLength === 1
+        ? { ok: true, opcode }
+        : { ok: false, opcode, error: "invalid_telemetry_ping_len" };
     default:
       return { ok: false, opcode, error: "unsupported_input_opcode" };
   }

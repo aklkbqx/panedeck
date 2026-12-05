@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::client::HttpResponse;
-use super::sse::SseMessage;
+use super::sse::{SseMessage, SseParserState};
 use super::{parse_response_headers, MAX_HTTP_BODY_BYTES, MAX_HTTP_HEADER_BYTES, MAX_SSE_BUFFER_BYTES};
 
 /// RAII child reaper: ensures early `?` errors never leave zombie `curl` children.
@@ -63,12 +63,51 @@ pub fn escape_curl_config_value(raw: &str) -> String {
     out
 }
 
+pub fn resolve_ca_cert_path() -> Result<Option<String>, String> {
+    let Ok(raw) = std::env::var("PANEDECK_CA_CERT") else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
+        return Err("invalid_ca_cert_path".to_string());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn append_cacert_config(cfg: &mut String, ca_cert: Option<&str>) {
+    if let Some(ca) = ca_cert
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')))
+    {
+        cfg.push_str(&format!(
+            "cacert = \"{}\"\n",
+            escape_curl_config_value(ca)
+        ));
+    }
+}
+
+#[cfg(test)]
 pub fn build_curl_json_config(
     method: &str,
     url: &str,
     token: Option<&str>,
     body: Option<&str>,
     timeout: Duration,
+) -> String {
+    let ca = resolve_ca_cert_path().ok().flatten();
+    build_curl_json_config_with_ca(method, url, token, body, timeout, ca.as_deref())
+}
+
+pub fn build_curl_json_config_with_ca(
+    method: &str,
+    url: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    timeout: Duration,
+    ca_cert: Option<&str>,
 ) -> String {
     let secs = format!("{:.3}", (timeout.as_millis().max(100) as f64) / 1000.0);
     let mut cfg = String::with_capacity(512);
@@ -85,6 +124,7 @@ pub fn build_curl_json_config(
     cfg.push_str(&format!("connect-timeout = \"{secs}\"\n"));
     cfg.push_str(&format!("max-time = \"{secs}\"\n"));
     cfg.push_str("write-out = \"\\n%{http_code}\"\n");
+    append_cacert_config(&mut cfg, ca_cert);
     if let Some(tok) = token {
         cfg.push_str(&format!(
             "header = \"Authorization: Bearer {}\"\n",
@@ -103,7 +143,17 @@ pub fn build_curl_json_config(
     cfg
 }
 
+#[cfg(test)]
 pub fn build_curl_sse_config(url: &str, token: Option<&str>) -> String {
+    let ca = resolve_ca_cert_path().ok().flatten();
+    build_curl_sse_config_with_ca(url, token, ca.as_deref())
+}
+
+pub fn build_curl_sse_config_with_ca(
+    url: &str,
+    token: Option<&str>,
+    ca_cert: Option<&str>,
+) -> String {
     let mut cfg = String::with_capacity(384);
     cfg.push_str(&format!("url = \"{}\"\n", escape_curl_config_value(url)));
     cfg.push_str(&format!(
@@ -116,6 +166,7 @@ pub fn build_curl_sse_config(url: &str, token: Option<&str>) -> String {
     // Backend sends `: keepalive` every 25s; abort stalled TLS sockets after 65s of silence.
     cfg.push_str("speed-time = \"65\"\n");
     cfg.push_str("speed-limit = \"1\"\n");
+    append_cacert_config(&mut cfg, ca_cert);
     if let Some(tok) = token {
         cfg.push_str(&format!(
             "header = \"Authorization: Bearer {}\"\n",
@@ -193,7 +244,8 @@ pub fn request_json_https(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<HttpResponse, String> {
-    let cfg = build_curl_json_config(method, url, token, body, timeout);
+    let ca_cert = resolve_ca_cert_path()?;
+    let cfg = build_curl_json_config_with_ca(method, url, token, body, timeout, ca_cert.as_deref());
     let child = Command::new("curl")
         .args(CURL_JSON_ARGS)
         .stdin(Stdio::piped())
@@ -316,7 +368,7 @@ pub(crate) fn read_curl_sse_headers<R: Read>(
     }
 }
 
-fn read_sse_lines_from_curl<R: Read>(
+pub(crate) fn read_sse_lines_from_curl<R: Read>(
     stdout: R,
     stop_flag: &AtomicBool,
     tx: &mpsc::Sender<SseMessage>,
@@ -326,9 +378,7 @@ fn read_sse_lines_from_curl<R: Read>(
     let connected_at = Instant::now();
     let _ = tx.send(SseMessage::Connected);
 
-    let mut cur_event = String::from("message");
-    let mut cur_data: Vec<String> = Vec::new();
-    let mut cur_data_bytes = 0usize;
+    let mut parser = SseParserState::new();
     let mut line_buf = Vec::new();
 
     while !stop_flag.load(Ordering::Relaxed) {
@@ -340,31 +390,7 @@ fn read_sse_lines_from_curl<R: Read>(
         let line = String::from_utf8_lossy(&line_buf)
             .trim_end_matches(&['\r', '\n'][..])
             .to_string();
-        if line.is_empty() {
-            if !cur_data.is_empty() {
-                let _ = tx.send(SseMessage::Event {
-                    event: cur_event.clone(),
-                    data: cur_data.join("\n"),
-                });
-                cur_event = String::from("message");
-                cur_data.clear();
-                cur_data_bytes = 0;
-            }
-            continue;
-        }
-        if line.starts_with(':') {
-            continue;
-        }
-        if let Some(ev) = line.strip_prefix("event:") {
-            cur_event = ev.trim().to_string();
-        } else if let Some(dat) = line.strip_prefix("data:") {
-            let trimmed = dat.trim_start();
-            cur_data_bytes += trimmed.len() + 1;
-            if cur_data_bytes > MAX_SSE_BUFFER_BYTES {
-                return Err("sse_event_payload_too_large".to_string());
-            }
-            cur_data.push(trimmed.to_string());
-        }
+        parser.push_line(&line, tx)?;
     }
     Ok(connected_at)
 }
@@ -404,7 +430,8 @@ pub fn run_sse_https_once(
     child_slot: &Arc<Mutex<Option<Child>>>,
     tx: &mpsc::Sender<SseMessage>,
 ) -> Result<Instant, String> {
-    let cfg = build_curl_sse_config(url, token);
+    let ca_cert = resolve_ca_cert_path()?;
+    let cfg = build_curl_sse_config_with_ca(url, token, ca_cert.as_deref());
     let child = Command::new("curl")
         .args(CURL_SSE_ARGS)
         .stdin(Stdio::piped())

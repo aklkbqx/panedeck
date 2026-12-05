@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { resolveUserConfigDir } from "./config-types";
 
 export function atomicWriteJson0600(filePath: string, data: unknown): void {
   const dir = dirname(filePath);
@@ -148,9 +149,10 @@ export function summarizeDeviceLabel(userAgent: string | null): string {
 export function getDefaultAuthDirs() {
   const configOverride = process.env.PANEDECK_CONFIG_DIR?.trim();
   const stateOverride = process.env.PANEDECK_STATE_DIR?.trim() || configOverride;
+  const xdgState = process.env.XDG_STATE_HOME?.trim() || join(homedir(), ".local", "state");
   return {
-    configDir: configOverride || join(homedir(), ".config", "panedeck"),
-    stateDir: stateOverride || join(homedir(), ".local", "state", "panedeck"),
+    configDir: resolveUserConfigDir(),
+    stateDir: stateOverride || join(xdgState, "panedeck"),
   };
 }
 

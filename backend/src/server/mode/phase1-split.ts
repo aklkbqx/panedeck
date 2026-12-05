@@ -1,4 +1,4 @@
-import type { MonitorConfig } from "../../config";
+import { DANGEROUS_VCP_CODES, parseIntStrict, toHexByte, type MonitorConfig } from "../../config";
 import type { DisplaySummary } from "../../ddc";
 import type { AppContext } from "../context";
 import { buildSplitFailureResponse, staleAbortPayload } from "./responses";
@@ -35,7 +35,8 @@ export type SplitPhase1Outcome =
   | SplitPhase1Ok;
 
 async function ensureSplitUsbAndInput(
-  input: SplitPhase1Input
+  input: SplitPhase1Input,
+  primaryAsleepOrMissing: boolean
 ): Promise<{ usbBounced: boolean; inputOk: boolean }> {
   const { ctx, config, startedAt, wake, dispatcher } = input;
   const targetInput = config.modes.mac.inputVcp;
@@ -43,14 +44,44 @@ async function ensureSplitUsbAndInput(
   let usbBounced = false;
   let inputOk = true;
 
-  const usbBefore = await ctx.checkUsb();
+  let usbBefore = await ctx.checkUsb();
   if (input.isStale()) return { usbBounced, inputOk: false };
 
   const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
   const preferPeerHint =
     !isSecondary &&
     ctx.isPeerRelayFastAvailable(config) &&
-    (ctx.isLocalDdcSilentFast(config) || ctx.isLocalDdcQuiet());
+    (primaryAsleepOrMissing || ctx.isLocalDdcSilentFast(config) || ctx.isLocalDdcQuiet());
+
+  const macMode = config.modes.mac;
+  const usbCodeNum =
+    macMode.usbVcp && macMode.usbValue !== null && macMode.usbValue !== undefined
+      ? parseIntStrict(macMode.usbVcp, 0, 255)
+      : null;
+  const usbVcpConfigured =
+    usbCodeNum !== null &&
+    macMode.usbValue !== null &&
+    macMode.usbValue !== undefined &&
+    !DANGEROUS_VCP_CODES.has(usbCodeNum);
+
+  if (
+    !usbBefore.hubAttachedToMac &&
+    usbVcpConfigured &&
+    usbCodeNum !== null &&
+    macMode.usbValue !== null &&
+    macMode.usbValue !== undefined
+  ) {
+    ctx.emitProgress("mode:split", "routing_usb_vcp", startedAt);
+    const uRes = await dispatcher.runStep(toHexByte(usbCodeNum), macMode.usbValue, preferPeerHint);
+    if (input.isStale()) return { usbBounced, inputOk: false };
+    if (uRes.ok) {
+      await dispatcher.waitUntil(150, 250, 6, async () => {
+        usbBefore = await ctx.checkUsb();
+        return usbBefore.hubAttachedToMac;
+      });
+      if (input.isStale()) return { usbBounced, inputOk: false };
+    }
+  }
 
   if (!usbBefore.hubAttachedToMac && typeof bounceVcp === "number" && bounceVcp !== targetInput) {
     ctx.armLocalDdcQuietWindow(5500);
@@ -96,6 +127,7 @@ async function ensureSplitUsbAndInput(
       (!probe.ok ||
         probe.via === "windows-relay" ||
         curIn === config.modes.windows.inputVcp ||
+        primaryAsleepOrMissing ||
         ctx.isLocalDdcSilentFast(config) ||
         ctx.isLocalDdcQuiet()) &&
       ctx.isPeerRelayFastAvailable(config);
@@ -208,25 +240,30 @@ async function syncPhysicalSplitLayout(
   return activeSplit;
 }
 
-async function prepareSplitPrimaryDisplay(input: SplitPhase1Input): Promise<boolean> {
+async function prepareSplitPrimaryDisplay(
+  input: SplitPhase1Input
+): Promise<{ ok: boolean; primaryAsleepOrMissing: boolean }> {
   const { ctx, config, wake, dispatcher, isStale } = input;
   const initDisp = await ctx.checkDisplay();
-  if (isStale()) return false;
-  if (initDisp.asleep || initDisp.physicalCount === 0 || initDisp.edidMissing) {
+  if (isStale()) return { ok: false, primaryAsleepOrMissing: false };
+  const primaryAsleepOrMissing =
+    initDisp.asleep || initDisp.physicalCount === 0 || Boolean(initDisp.edidMissing);
+  if (primaryAsleepOrMissing) {
     ctx.armLocalDdcQuietWindow(5500);
     if (!ctx.isPeerRelayFastAvailable(config)) {
       wake.acquire(16);
       await ctx.ddc.run(["wake"]);
-      if (!(await dispatcher.waitFor(250))) return false;
+      if (!(await dispatcher.waitFor(250))) return { ok: false, primaryAsleepOrMissing };
     }
   }
-  return !isStale();
+  return { ok: !isStale(), primaryAsleepOrMissing };
 }
 
 /** Executes Split PBP Phase 1: wake, USB attachment/bounce, PBP VCP enable, mirror fix, and layout sync. */
 export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhase1Outcome> {
   const { ctx, config, startedAt, myGen, isStale, dispatcher, timings, steps, set } = input;
   const targetInput = config.modes.mac.inputVcp;
+  const isPrimaryMonitor = !(typeof input.serviceIndex === "number" && input.serviceIndex > 0);
   const aborted = () => ({
     status: "aborted" as const,
     response: staleAbortPayload("split", myGen, startedAt, timings, steps),
@@ -234,16 +271,17 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
 
   ctx.emitProgress("mode:split", "checking_usb", startedAt);
 
-  if (!(await prepareSplitPrimaryDisplay(input))) return aborted();
+  const prep = await prepareSplitPrimaryDisplay(input);
+  if (!prep.ok) return aborted();
 
   const tUsb = Date.now();
-  const { usbBounced, inputOk } = await ensureSplitUsbAndInput(input);
+  const { usbBounced, inputOk } = await ensureSplitUsbAndInput(input, prep.primaryAsleepOrMissing);
   timings.usbAndInputMs = Date.now() - tUsb;
   if (isStale()) return aborted();
 
   let notified = false;
   const notifyTransition = () => {
-    if (notified) return;
+    if (!isPrimaryMonitor || notified) return;
     notified = true;
     ctx.deps.onModeTransition?.("split");
   };
@@ -261,7 +299,9 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
 
   const displayAfterPhase1 = await ctx.checkDisplay();
   if (isStale()) return aborted();
-  const activeSplit = await syncPhysicalSplitLayout(ctx, config, displayAfterPhase1, input.serviceIndex);
+  const activeSplit = isPrimaryMonitor
+    ? await syncPhysicalSplitLayout(ctx, config, displayAfterPhase1, input.serviceIndex)
+    : config.split;
   if (isStale()) return aborted();
 
   const splitDisplayOk =
@@ -270,7 +310,7 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
   const phase1DisplayMs = Date.now() - startedAt;
   timings.phase1DisplayMs = phase1DisplayMs;
 
-  if (splitDisplayOk) {
+  if (splitDisplayOk && isPrimaryMonitor) {
     ctx.kvm.clearManualOverride();
     ctx.audio.clearManualOverride();
     ctx.runtime.lastConfirmedMode = "split";

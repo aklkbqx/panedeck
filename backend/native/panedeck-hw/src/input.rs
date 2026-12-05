@@ -11,69 +11,131 @@ pub const DEADMAN_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputCommand {
     MouseRel { dx: i16, dy: i16 },
-    MouseAbs { x: u16, y: u16 },
+    MouseAbs { x: u16, y: u16, display_id: u16 },
     Wheel { dx: i16, dy: i16 },
     MouseBtn { button: u8, down: bool },
+    MouseBtnMods { button: u8, mods: u8, down: bool },
     Key { hid: u16, mods: u8, down: bool },
     TextUtf8(String),
     ReleaseAll,
+}
+
+/// Maps HID modifier usage codes (`0xE0..=0xE7`) to the protocol `mods` bitmask.
+pub fn modifier_bit_for_hid(hid: u16) -> u8 {
+    if (0xE0..=0xE7).contains(&hid) {
+        1u8 << (hid - 0xE0)
+    } else {
+        0
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct DeadmanState {
     pub held_keys: Vec<u16>,
     pub held_buttons: Vec<u8>,
+    pub held_mods: u8,
     pub last_activity: Option<Instant>,
+    key_mods: Vec<(u16, u8)>,
+    button_mods: Vec<(u8, u8)>,
 }
 
 impl DeadmanState {
+    fn recompute_held_mods(&mut self) {
+        let mut mask = 0u8;
+        for &hid in &self.held_keys {
+            mask |= modifier_bit_for_hid(hid);
+        }
+        for &(_, m) in &self.key_mods {
+            mask |= m;
+        }
+        for &(_, m) in &self.button_mods {
+            mask |= m;
+        }
+        self.held_mods = mask;
+    }
+
+    fn upsert_key_mod(&mut self, hid: u16, mods: u8) {
+        if let Some(entry) = self.key_mods.iter_mut().find(|(k, _)| *k == hid) {
+            entry.1 = mods;
+        } else if self.key_mods.len() < 32 {
+            self.key_mods.push((hid, mods));
+        }
+    }
+
+    fn upsert_button_mod(&mut self, button: u8, mods: u8) {
+        if let Some(entry) = self.button_mods.iter_mut().find(|(b, _)| *b == button) {
+            entry.1 = mods;
+        } else if self.button_mods.len() < 8 {
+            self.button_mods.push((button, mods));
+        }
+    }
+
     pub fn record(&mut self, cmd: &InputCommand, now: Instant) {
         match cmd {
-            InputCommand::Key { hid, down, .. } => {
+            InputCommand::Key { hid, mods, down } => {
                 if *down {
                     if !self.held_keys.contains(hid) && self.held_keys.len() < 32 {
                         self.held_keys.push(*hid);
                     }
+                    let mod_bit = modifier_bit_for_hid(*hid);
+                    self.upsert_key_mod(*hid, *mods | mod_bit);
+                    self.recompute_held_mods();
                     self.last_activity = Some(now);
                 } else {
                     self.held_keys.retain(|k| k != hid);
-                    if self.held_keys.is_empty() && self.held_buttons.is_empty() {
-                        self.last_activity = None;
-                    } else {
+                    self.key_mods.retain(|(k, _)| k != hid);
+                    self.recompute_held_mods();
+                    if self.has_held() {
                         self.last_activity = Some(now);
+                    } else {
+                        self.last_activity = None;
                     }
                 }
             }
             InputCommand::MouseBtn { button, down } => {
-                if *down {
-                    if !self.held_buttons.contains(button) && self.held_buttons.len() < 8 {
-                        self.held_buttons.push(*button);
-                    }
-                    self.last_activity = Some(now);
-                } else {
-                    self.held_buttons.retain(|b| b != button);
-                    if self.held_keys.is_empty() && self.held_buttons.is_empty() {
-                        self.last_activity = None;
-                    } else {
-                        self.last_activity = Some(now);
-                    }
-                }
+                self.record_mouse_btn(*button, 0, *down, now);
+            }
+            InputCommand::MouseBtnMods { button, mods, down } => {
+                self.record_mouse_btn(*button, *mods, *down, now);
             }
             InputCommand::ReleaseAll => {
                 self.held_keys.clear();
                 self.held_buttons.clear();
+                self.key_mods.clear();
+                self.button_mods.clear();
+                self.held_mods = 0;
                 self.last_activity = None;
             }
             _ => {
-                if !self.held_keys.is_empty() || !self.held_buttons.is_empty() {
+                if self.has_held() {
                     self.last_activity = Some(now);
                 }
             }
         }
     }
 
+    fn record_mouse_btn(&mut self, button: u8, mods: u8, down: bool, now: Instant) {
+        if down {
+            if !self.held_buttons.contains(&button) && self.held_buttons.len() < 8 {
+                self.held_buttons.push(button);
+            }
+            self.upsert_button_mod(button, mods);
+            self.recompute_held_mods();
+            self.last_activity = Some(now);
+        } else {
+            self.held_buttons.retain(|b| *b != button);
+            self.button_mods.retain(|(b, _)| *b != button);
+            self.recompute_held_mods();
+            if self.has_held() {
+                self.last_activity = Some(now);
+            } else {
+                self.last_activity = None;
+            }
+        }
+    }
+
     pub fn has_held(&self) -> bool {
-        !self.held_keys.is_empty() || !self.held_buttons.is_empty()
+        !self.held_keys.is_empty() || !self.held_buttons.is_empty() || self.held_mods != 0
     }
 
     pub fn is_expired(&self, now: Instant) -> bool {
@@ -88,6 +150,9 @@ impl DeadmanState {
     pub fn take_release_all(&mut self) -> (Vec<u16>, Vec<u8>) {
         let keys = std::mem::take(&mut self.held_keys);
         let buttons = std::mem::take(&mut self.held_buttons);
+        self.key_mods.clear();
+        self.button_mods.clear();
+        self.held_mods = 0;
         self.last_activity = None;
         (keys, buttons)
     }
@@ -96,6 +161,25 @@ impl DeadmanState {
 pub fn global_deadman() -> &'static Mutex<DeadmanState> {
     static STATE: OnceLock<Mutex<DeadmanState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(DeadmanState::default()))
+}
+
+fn parse_mouse_abs_display_id(raw: Option<&str>) -> Result<u16, &'static str> {
+    let Some(s) = raw.map(|v| v.trim()).filter(|v| !v.is_empty()) else {
+        return Ok(0);
+    };
+    if let Ok(id) = s.parse::<u16>() {
+        return Ok(id);
+    }
+    if let Some(rest) = s.strip_prefix("win-").or_else(|| s.strip_prefix("drm-")) {
+        return rest.parse::<u16>().map_err(|_| "invalid_display_id");
+    }
+    if let Some(rest) = s.strip_prefix("cg-") {
+        if rest.parse::<u32>().is_ok_and(|id| id > 0) {
+            return Ok(0);
+        }
+        return Err("invalid_display_id");
+    }
+    Err("invalid_display_id")
 }
 
 /// Validates and parses `["input", subcmd, ...]` arguments with strict HID and UTF-8 bounds.
@@ -125,7 +209,8 @@ pub fn parse_input_args(args: &[String]) -> Result<InputCommand, &'static str> {
                 .get(3)
                 .and_then(|s| s.parse::<u16>().ok())
                 .ok_or("invalid_mouse_abs")?;
-            Ok(InputCommand::MouseAbs { x, y })
+            let display_id = parse_mouse_abs_display_id(args.get(4).map(|s| s.as_str()))?;
+            Ok(InputCommand::MouseAbs { x, y, display_id })
         }
         "wheel" => {
             let dx = args
@@ -152,7 +237,15 @@ pub fn parse_input_args(args: &[String]) -> Result<InputCommand, &'static str> {
                 Some("0") | Some("false") => false,
                 _ => return Err("invalid_button_state"),
             };
-            Ok(InputCommand::MouseBtn { button, down })
+            let mods = match args.get(4).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                Some(raw) => raw.parse::<u8>().map_err(|_| "invalid_mouse_mods")?,
+                None => 0,
+            };
+            if mods == 0 {
+                Ok(InputCommand::MouseBtn { button, down })
+            } else {
+                Ok(InputCommand::MouseBtnMods { button, mods, down })
+            }
         }
         "key" => {
             let hid = args
@@ -262,7 +355,128 @@ mod tests {
         let (keys, btns) = st.take_release_all();
         assert_eq!(keys, vec![0xE1]);
         assert_eq!(btns, vec![1]);
+        assert_eq!(st.held_mods, 0);
         assert!(!st.has_held());
         assert!(!st.is_expired(t0 + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn parses_mouse_abs_display_id_and_mouse_btn_mods() {
+        assert_eq!(
+            parse_input_args(&["input".into(), "mouse-abs".into(), "32000".into(), "16000".into()]),
+            Ok(InputCommand::MouseAbs { x: 32000, y: 16000, display_id: 0 })
+        );
+        assert_eq!(
+            parse_input_args(&[
+                "input".into(),
+                "mouse-abs".into(),
+                "100".into(),
+                "200".into(),
+                "2".into()
+            ]),
+            Ok(InputCommand::MouseAbs { x: 100, y: 200, display_id: 2 })
+        );
+        assert_eq!(
+            parse_input_args(&[
+                "input".into(),
+                "mouse-abs".into(),
+                "100".into(),
+                "200".into(),
+                "win-1".into()
+            ]),
+            Ok(InputCommand::MouseAbs { x: 100, y: 200, display_id: 1 })
+        );
+        assert_eq!(
+            parse_input_args(&[
+                "input".into(),
+                "mouse-abs".into(),
+                "100".into(),
+                "200".into(),
+                "cg-69734400".into()
+            ]),
+            Ok(InputCommand::MouseAbs { x: 100, y: 200, display_id: 0 })
+        );
+        assert_eq!(
+            parse_input_args(&[
+                "input".into(),
+                "mouse-abs".into(),
+                "100".into(),
+                "200".into(),
+                "bad-disp".into()
+            ]),
+            Err("invalid_display_id")
+        );
+
+        assert_eq!(
+            parse_input_args(&[
+                "input".into(),
+                "mouse-btn".into(),
+                "3".into(),
+                "1".into(),
+                "0".into()
+            ]),
+            Ok(InputCommand::MouseBtn { button: 3, down: true })
+        );
+        assert_eq!(
+            parse_input_args(&[
+                "input".into(),
+                "mouse-btn".into(),
+                "3".into(),
+                "1".into(),
+                "8".into()
+            ]),
+            Ok(InputCommand::MouseBtnMods { button: 3, mods: 8, down: true })
+        );
+        assert_eq!(
+            parse_input_args(&[
+                "input".into(),
+                "mouse-btn".into(),
+                "2".into(),
+                "0".into(),
+                "300".into()
+            ]),
+            Err("invalid_mouse_mods")
+        );
+    }
+
+    #[test]
+    fn deadman_tracks_held_mods_and_clears_on_release_or_expiry() {
+        let mut st = DeadmanState::default();
+        let t0 = Instant::now();
+
+        // Synthetic modifier on Key down is tracked even if Key up passes mods=0
+        st.record(&InputCommand::Key { hid: 0x06, mods: 0x01, down: true }, t0);
+        assert_eq!(st.held_mods, 0x01);
+        assert!(st.has_held());
+        st.record(&InputCommand::Key { hid: 0x06, mods: 0, down: false }, t0 + Duration::from_millis(20));
+        assert_eq!(st.held_mods, 0);
+        assert!(!st.has_held());
+
+        // Explicit modifier key stays tracked after modified key releases
+        st.record(&InputCommand::Key { hid: 0xE1, mods: 0, down: true }, t0);
+        st.record(&InputCommand::Key { hid: 0x06, mods: 0x02, down: true }, t0);
+        st.record(&InputCommand::Key { hid: 0x06, mods: 0x02, down: false }, t0);
+        assert_eq!(st.held_mods, 0x02);
+        assert!(st.has_held());
+        st.record(&InputCommand::Key { hid: 0xE1, mods: 0, down: false }, t0);
+        assert_eq!(st.held_mods, 0);
+        assert!(!st.has_held());
+
+        // MouseBtnMods sets and clears held_mods
+        st.record(&InputCommand::MouseBtnMods { button: 3, mods: 0x04, down: true }, t0);
+        assert_eq!(st.held_mods, 0x04);
+        assert!(st.has_held());
+        st.record(&InputCommand::MouseBtn { button: 3, down: false }, t0);
+        assert_eq!(st.held_mods, 0);
+        assert!(!st.has_held());
+
+        // Standalone held_mods triggers has_held(), deadman expiry, and ReleaseAll clear
+        st.held_mods = 0x08;
+        st.last_activity = Some(t0);
+        assert!(st.has_held());
+        assert!(st.is_expired(t0 + DEADMAN_TIMEOUT));
+        st.record(&InputCommand::ReleaseAll, t0 + Duration::from_secs(3));
+        assert_eq!(st.held_mods, 0);
+        assert!(!st.has_held());
     }
 }

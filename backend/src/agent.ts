@@ -18,8 +18,13 @@ import { atomicWriteText0600, isLoopbackIp, isPrivateLanIp, normalizeIp, safeStr
 import {
   APP_VERSION,
   DANGEROUS_VCP_CODES,
+  defaultAudioConfig,
+  defaultSplitConfig,
+  normalizeAllowedPeerUrl,
   parseIntStrict,
   resolveUserConfigDir,
+  sanitizeAudio,
+  sanitizeSplit,
   toHexByte,
   type AudioShareConfig,
   type HostPowerAction,
@@ -89,16 +94,76 @@ function buildDdcServiceArgs(base: string[], service?: string | number | null): 
   return base;
 }
 
+const MAX_AGENT_INPUT_PAYLOAD_BYTES = 65_536;
+const MAX_AGENT_INPUT_FRAMES_PER_SEC = 300;
+const SAFE_SSH_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+
+function sanitizeKvmProvider(raw: unknown): KvmProvider | undefined {
+  return raw === "deskflow" || raw === "input-leap" || raw === "hardware-usb" || raw === "none"
+    ? raw
+    : undefined;
+}
+
+function sanitizeAgentPeerRelay(raw: unknown): PeerRelayConfig | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const safeUrl =
+    typeof r.windowsUrl === "string" ? normalizeAllowedPeerUrl(r.windowsUrl.slice(0, 128)) : null;
+  if (!safeUrl) return undefined;
+  return {
+    enabled: Boolean(r.enabled),
+    windowsUrl: safeUrl,
+    token: typeof r.token === "string" ? r.token.trim().slice(0, 128) : "",
+  };
+}
+
+function sanitizeAgentSshAlias(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const t = raw.trim();
+  return SAFE_SSH_ALIAS_RE.test(t) ? t : undefined;
+}
+
+function isInputReleaseOrReleaseAll(msg: unknown): boolean {
+  if (msg instanceof Uint8Array || msg instanceof ArrayBuffer) {
+    const bytes = msg instanceof Uint8Array ? msg : new Uint8Array(msg);
+    const op = bytes[0];
+    if (op === 0x14 && bytes.byteLength === 1) return true;
+    if (op === 0x10 && bytes.byteLength === 5 && bytes[2] === 0) return true;
+    if (op === 0x11 && bytes.byteLength === 7 && bytes[3] === 0) return true;
+    return false;
+  }
+  if (msg && typeof msg === "object") {
+    const m = msg as Record<string, unknown>;
+    if (m.type === "release_all") return true;
+    if ((m.type === "mouse_btn" || m.type === "key") && (m.down === 0 || m.down === false)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function exceedsInputPayloadBytes(msg: unknown): boolean {
+  if (msg instanceof Uint8Array || msg instanceof ArrayBuffer) {
+    return msg.byteLength > MAX_AGENT_INPUT_PAYLOAD_BYTES;
+  }
+  if (typeof msg === "string") {
+    return Buffer.byteLength(msg, "utf8") > MAX_AGENT_INPUT_PAYLOAD_BYTES;
+  }
+  return false;
+}
+
 function createKvmRoutesPlugin(kvm: KvmController) {
   const splitBody = t.Object({
     split: t.Record(t.String(), t.Unknown()),
     provider: t.Optional(t.String()),
+    peerRelay: t.Optional(t.Record(t.String(), t.Unknown())),
     opts: t.Optional(t.Record(t.String(), t.Unknown())),
   });
   type KvmBody = {
-    split: SplitModeConfig;
-    provider?: KvmProvider;
-    opts?: { manual?: boolean; windowsSshAlias?: string; forceRestart?: boolean; peerRelay?: PeerRelayConfig; provider?: KvmProvider };
+    split: unknown;
+    provider?: unknown;
+    peerRelay?: unknown;
+    opts?: Record<string, unknown>;
   };
   const syncBody = t.Object({
     split: t.Record(t.String(), t.Unknown()),
@@ -115,17 +180,71 @@ function createKvmRoutesPlugin(kvm: KvmController) {
     ]),
     event: t.Optional(t.String({ maxLength: 256 })),
   });
+  const safeSplit = (raw: unknown) =>
+    sanitizeSplit(raw as Partial<SplitModeConfig> | undefined, defaultSplitConfig());
+  const safeOpts = (raw: Record<string, unknown> | undefined) => {
+    if (!raw || typeof raw !== "object") return undefined;
+    const peerRelay = sanitizeAgentPeerRelay(raw.peerRelay);
+    const provider = sanitizeKvmProvider(raw.provider);
+    const windowsSshAlias = sanitizeAgentSshAlias(raw.windowsSshAlias);
+    return {
+      ...(typeof raw.manual === "boolean" ? { manual: raw.manual } : {}),
+      ...(typeof raw.forceRestart === "boolean" ? { forceRestart: raw.forceRestart } : {}),
+      ...(windowsSshAlias ? { windowsSshAlias } : {}),
+      ...(peerRelay ? { peerRelay } : {}),
+      ...(provider ? { provider } : {}),
+    };
+  };
   return new Elysia()
-    .post("/kvm/status", ({ body }) => { const b = body as unknown as KvmBody; return kvm.getStatus(b.split, b.provider); }, { body: splitBody })
-    .post("/kvm/write-configs", ({ body }) => { const b = body as unknown as KvmBody; return kvm.writeConfigs(b.split, b.provider); }, { body: splitBody })
-    .post("/kvm/start", ({ body }) => { const b = body as unknown as KvmBody; return kvm.start(b.split, b.opts); }, { body: splitBody })
-    .post("/kvm/stop", ({ body }) => { const b = body as unknown as KvmBody; return kvm.stop(b.split, b.opts); }, { body: splitBody })
-    .post("/kvm/restart", ({ body }) => { const b = body as unknown as KvmBody; return kvm.restart(b.split, b.opts); }, { body: splitBody })
+    .post(
+      "/kvm/status",
+      ({ body }) => {
+        const b = body as KvmBody;
+        return kvm.getStatus(safeSplit(b.split), sanitizeKvmProvider(b.provider), sanitizeAgentPeerRelay(b.peerRelay));
+      },
+      { body: splitBody }
+    )
+    .post(
+      "/kvm/write-configs",
+      ({ body }) => {
+        const b = body as KvmBody;
+        return kvm.writeConfigs(safeSplit(b.split), sanitizeKvmProvider(b.provider));
+      },
+      { body: splitBody }
+    )
+    .post(
+      "/kvm/start",
+      ({ body }) => {
+        const b = body as KvmBody;
+        return kvm.start(safeSplit(b.split), safeOpts(b.opts));
+      },
+      { body: splitBody }
+    )
+    .post(
+      "/kvm/stop",
+      ({ body }) => {
+        const b = body as KvmBody;
+        return kvm.stop(safeSplit(b.split), safeOpts(b.opts));
+      },
+      { body: splitBody }
+    )
+    .post(
+      "/kvm/restart",
+      ({ body }) => {
+        const b = body as KvmBody;
+        return kvm.restart(safeSplit(b.split), safeOpts(b.opts));
+      },
+      { body: splitBody }
+    )
     .post(
       "/kvm/sync-windows",
       ({ body }) => {
-        const b = body as unknown as { split: SplitModeConfig; windowsSshAlias?: string; peerRelay?: PeerRelayConfig };
-        return kvm.syncWindowsOnly(b.split, b.windowsSshAlias, b.peerRelay);
+        const b = body as { split: unknown; windowsSshAlias?: unknown; peerRelay?: unknown };
+        return kvm.syncWindowsOnly(
+          safeSplit(b.split),
+          sanitizeAgentSshAlias(b.windowsSshAlias),
+          sanitizeAgentPeerRelay(b.peerRelay)
+        );
       },
       { body: syncBody }
     )
@@ -143,18 +262,45 @@ function createKvmRoutesPlugin(kvm: KvmController) {
 function createAudioRoutesPlugin(audio: AudioController) {
   const audioBody = t.Object({
     cfg: t.Record(t.String(), t.Unknown()),
+    peerRelay: t.Optional(t.Record(t.String(), t.Unknown())),
     opts: t.Optional(t.Record(t.String(), t.Unknown())),
   });
   type AudioReq = {
-    cfg: AudioShareConfig;
-    opts?: { manual?: boolean; direction?: "win-to-mac" | "mac-to-win" | "auto"; restoreMonitorAudio?: boolean; peerRelay?: PeerRelayConfig };
+    cfg: unknown;
+    peerRelay?: unknown;
+    opts?: Record<string, unknown>;
   };
   const syncBody = t.Object({
     cfg: t.Record(t.String(), t.Unknown()),
     peerRelay: t.Optional(t.Record(t.String(), t.Unknown())),
   });
+  const safeAudio = (raw: unknown) =>
+    sanitizeAudio(raw as Partial<AudioShareConfig> | undefined, defaultAudioConfig());
+  const safeAudioOpts = (raw: Record<string, unknown> | undefined) => {
+    if (!raw || typeof raw !== "object") return undefined;
+    const peerRelay = sanitizeAgentPeerRelay(raw.peerRelay);
+    const direction: "win-to-mac" | "mac-to-win" | "auto" | undefined =
+      raw.direction === "win-to-mac" || raw.direction === "mac-to-win" || raw.direction === "auto"
+        ? raw.direction
+        : undefined;
+    return {
+      ...(typeof raw.manual === "boolean" ? { manual: raw.manual } : {}),
+      ...(direction ? { direction } : {}),
+      ...(typeof raw.restoreMonitorAudio === "boolean"
+        ? { restoreMonitorAudio: raw.restoreMonitorAudio }
+        : {}),
+      ...(peerRelay ? { peerRelay } : {}),
+    };
+  };
   return new Elysia()
-    .post("/audio/status", ({ body }) => audio.getStatus((body as unknown as AudioReq).cfg), { body: audioBody })
+    .post(
+      "/audio/status",
+      ({ body }) => {
+        const b = body as AudioReq;
+        return audio.getStatus(safeAudio(b.cfg), sanitizeAgentPeerRelay(b.peerRelay));
+      },
+      { body: audioBody }
+    )
     .get("/audio/devices", async () => ({ ok: true as const, devices: (await audio.listNativeOutputs?.()) ?? null }))
     .post(
       "/audio/output",
@@ -163,16 +309,31 @@ function createAudioRoutesPlugin(audio: AudioController) {
     )
     .post(
       "/audio/ensure-output",
-      async ({ body }) => (await audio.ensureMacOutput?.((body as unknown as AudioReq).cfg)) ?? { ok: false, error: "unsupported" },
+      async ({ body }) =>
+        (await audio.ensureMacOutput?.(safeAudio((body as AudioReq).cfg))) ?? { ok: false, error: "unsupported" },
       { body: audioBody }
     )
-    .post("/audio/start", ({ body }) => { const b = body as unknown as AudioReq; return audio.start(b.cfg, b.opts); }, { body: audioBody })
-    .post("/audio/stop", ({ body }) => { const b = body as unknown as AudioReq; return audio.stop(b.cfg, b.opts); }, { body: audioBody })
+    .post(
+      "/audio/start",
+      ({ body }) => {
+        const b = body as AudioReq;
+        return audio.start(safeAudio(b.cfg), safeAudioOpts(b.opts));
+      },
+      { body: audioBody }
+    )
+    .post(
+      "/audio/stop",
+      ({ body }) => {
+        const b = body as AudioReq;
+        return audio.stop(safeAudio(b.cfg), safeAudioOpts(b.opts));
+      },
+      { body: audioBody }
+    )
     .post(
       "/audio/sync-windows",
       ({ body }) => {
-        const b = body as unknown as { cfg: AudioShareConfig; peerRelay?: PeerRelayConfig };
-        return audio.syncWindowsOnly(b.cfg, b.peerRelay);
+        const b = body as { cfg: unknown; peerRelay?: unknown };
+        return audio.syncWindowsOnly(safeAudio(b.cfg), sanitizeAgentPeerRelay(b.peerRelay));
       },
       { body: syncBody }
     )
@@ -199,14 +360,16 @@ function createBridgeRoutesPlugin(kvm: KvmController, audio: AudioController, pl
 function createVcpDisplayPlugin(opts: {
   ddc: DdcRunner;
   isQuietNow: () => boolean;
+  getQuietUntilMs: () => number;
+  getQuietMeta: () => { quietWindow?: true; ddcQuietUntilMs?: number; ddcQuietRemainingMs?: number };
   armQuietWindow: (ms: number) => void;
   clearWakeHold: () => void;
   acquireWakeHold: (seconds: number) => void;
 }) {
-  const { ddc, isQuietNow, armQuietWindow, clearWakeHold, acquireWakeHold } = opts;
+  const { ddc, isQuietNow, getQuietUntilMs, getQuietMeta, armQuietWindow, clearWakeHold, acquireWakeHold } = opts;
   return new Elysia()
     .get("/vcp", async ({ query, set }) => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
       const code = parseIntStrict(query.code, 0, 255);
       if (code === null) {
         set.status = 400;
@@ -215,7 +378,7 @@ function createVcpDisplayPlugin(opts: {
       return ddc.run(buildDdcServiceArgs(["get", toHexByte(code)], query.service));
     })
     .get("/vcp/batch", async ({ query, request }) => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true, values: {} };
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", values: {}, ...getQuietMeta() };
       const rawCodes = (query.codes ?? "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 32);
       const values: Record<string, Record<string, unknown>> = {};
       for (const raw of rawCodes) {
@@ -232,7 +395,7 @@ function createVcpDisplayPlugin(opts: {
       "/vcp",
       async ({ body, set }) => {
         if (isQuietNow() && body.bypassQuiet !== true) {
-          return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+          return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
         }
         const code = parseIntStrict(body.code, 0, 255);
         const value = parseIntStrict(body.value, 0, 65535);
@@ -256,27 +419,28 @@ function createVcpDisplayPlugin(opts: {
       }
     )
     .get("/status", ({ query }) => {
-      if (isQuietNow()) return { ok: false as const, responsive: false, error: "local_ddc_quiet_window", quietWindow: true };
+      if (isQuietNow()) return { ok: false as const, responsive: false, error: "local_ddc_quiet_window", ...getQuietMeta() };
       const base = query.full === "1" ? ["status"] : ["status", "--fast"];
       return ddc.run(buildDdcServiceArgs(base, query.service));
     })
     .get("/safe-snapshot", ({ query }) => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
       return ddc.run(buildDdcServiceArgs(["safe-snapshot"], query.service));
     })
     .get("/caps", ({ query }) => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
       return ddc.run(buildDdcServiceArgs(["caps"], query.service));
     })
     .post("/scan", () => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", quietWindow: true };
+      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
       return ddc.run(["scan"]);
     })
-    .get("/display", () => handleAgentDisplayInspect(ddc, armQuietWindow))
+    .get("/display", () => handleAgentDisplayInspect(ddc, armQuietWindow, getQuietUntilMs))
     .get("/displays", ({ query }) =>
       inspectConnectedDisplays(ddc, { skipDdcProbe: query.skipDdcProbe === "1" || isQuietNow() }).then((displays) => ({
         ok: true as const,
         displays,
+        ...getQuietMeta(),
       }))
     )
     .post("/wake", () => ddc.run(["wake"]))
@@ -287,7 +451,12 @@ function createVcpDisplayPlugin(opts: {
         const quietMs = typeof body?.quietMs === "number" ? body.quietMs : 0;
         if (quietMs > 0) armQuietWindow(quietMs);
         acquireWakeHold(seconds);
-        return { ok: true as const, seconds: Math.max(2, Math.min(30, Math.round(seconds))), quietMs };
+        return {
+          ok: true as const,
+          seconds: Math.max(2, Math.min(30, Math.round(seconds))),
+          quietMs,
+          ...getQuietMeta(),
+        };
       },
       {
         body: t.Optional(
@@ -298,10 +467,21 @@ function createVcpDisplayPlugin(opts: {
         ),
       }
     )
+    .post("/release-wake", () => {
+      clearWakeHold();
+      return { ok: true as const, released: true as const };
+    })
     .post(
       "/retrain-display",
       ({ body }) =>
-        handleAgentRetrainDisplay({ ddc, body: body ?? undefined, armQuietWindow, clearWakeHold, acquireWakeHold }),
+        handleAgentRetrainDisplay({
+          ddc,
+          body: body ?? undefined,
+          armQuietWindow,
+          clearWakeHold,
+          acquireWakeHold,
+          getQuietUntilMs,
+        }),
       {
         body: t.Optional(
           t.Object({
@@ -364,7 +544,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
 
   const baseCapabilities = [
     "vcp", "vcp-batch", "status", "safe-snapshot", "caps", "display", "displays", "usb",
-    "wake", "hold-wake", "retrain-display", "mirror", "gamma", "wol", "remote-health", "kvm", "audio", "peer-revive",
+    "wake", "hold-wake", "release-wake", "retrain-display", "mirror", "gamma", "wol", "remote-health", "kvm", "audio", "peer-revive",
     ...(allowPower ? ["power"] : []),
     ...(inputSupported ? ["input"] : []),
   ];
@@ -374,6 +554,31 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
     if (clamped > 0) ddcQuietUntil = Math.max(ddcQuietUntil, Date.now() + clamped);
   };
   const isQuietNow = () => Date.now() < ddcQuietUntil;
+  const getQuietUntilMs = () => ddcQuietUntil;
+  const getQuietMeta = (): {
+    quietWindow?: true;
+    ddcQuietUntilMs?: number;
+    ddcQuietRemainingMs?: number;
+  } => {
+    const remaining = Math.max(0, ddcQuietUntil - Date.now());
+    return remaining > 0
+      ? { quietWindow: true as const, ddcQuietUntilMs: ddcQuietUntil, ddcQuietRemainingMs: remaining }
+      : {};
+  };
+  const inputRateMap = new WeakMap<object, { windowStartMs: number; count: number }>();
+  const allowInputFrame = (wsKey: object, msg: unknown): boolean => {
+    if (exceedsInputPayloadBytes(msg)) return false;
+    if (isInputReleaseOrReleaseAll(msg)) return true;
+    const now = Date.now();
+    let bucket = inputRateMap.get(wsKey);
+    if (!bucket || now - bucket.windowStartMs >= 1_000) {
+      bucket = { windowStartMs: now, count: 0 };
+      inputRateMap.set(wsKey, bucket);
+    }
+    if (bucket.count >= MAX_AGENT_INPUT_FRAMES_PER_SEC) return false;
+    bucket.count++;
+    return true;
+  };
   const clearWakeHold = () => {
     try {
       releaseActiveWake?.();
@@ -411,9 +616,26 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       capabilities: baseCapabilities,
     }))
     .get("/remote/health", () =>
-      handleAgentRemoteHealth({ ddc, baseCapabilities, allowPower, allowInput, platform: osPlatform })
+      handleAgentRemoteHealth({
+        ddc,
+        baseCapabilities,
+        allowPower,
+        allowInput,
+        platform: osPlatform,
+        getQuietUntilMs,
+      })
     )
-    .use(createVcpDisplayPlugin({ ddc, isQuietNow, armQuietWindow, clearWakeHold, acquireWakeHold }))
+    .use(
+      createVcpDisplayPlugin({
+        ddc,
+        isQuietNow,
+        getQuietUntilMs,
+        getQuietMeta,
+        armQuietWindow,
+        clearWakeHold,
+        acquireWakeHold,
+      })
+    )
     .post("/wol", ({ body, set }) => handleAgentWol({ ddc, body, set }), {
       body: t.Object({
         mac: t.String({ minLength: 12, maxLength: 32 }),
@@ -460,6 +682,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       }
     )
     .ws("/input/stream", {
+      maxPayloadLength: MAX_AGENT_INPUT_PAYLOAD_BYTES,
       beforeHandle({ set }) {
         if (!allowInput) {
           set.status = 403;
@@ -472,7 +695,9 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         return undefined;
       },
       open(ws) {
-        inputStream.open(ws.raw as unknown as object, () => {
+        const wsKey = ws.raw as unknown as object;
+        inputRateMap.set(wsKey, { windowStartMs: Date.now(), count: 0 });
+        inputStream.open(wsKey, () => {
           try {
             ws.close();
           } catch {
@@ -481,10 +706,14 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         });
       },
       async message(ws, msg) {
-        await inputStream.message(ws.raw as unknown as object, msg);
+        const wsKey = ws.raw as unknown as object;
+        if (!allowInputFrame(wsKey, msg)) return;
+        await inputStream.message(wsKey, msg);
       },
       close(ws) {
-        inputStream.closeSocket(ws.raw as unknown as object);
+        const wsKey = ws.raw as unknown as object;
+        inputRateMap.delete(wsKey);
+        inputStream.closeSocket(wsKey);
       },
     })
     .use(createBridgeRoutesPlugin(kvm, audio, platform));

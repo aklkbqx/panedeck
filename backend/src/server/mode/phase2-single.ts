@@ -74,7 +74,7 @@ async function syncMacPhase2(
     state.audioVia = audioStopRes.windowsVia;
     if (audioStopRes.relayError) relayErrors.push(`audio:${audioStopRes.relayError}`);
   } else {
-    const ast = await ctx.audio.getStatus(config.audio);
+    const ast = await ctx.audio.getStatus(config.audio, config.peerRelay);
     state.audioActive = ast.active;
     state.audioState = ast.state;
   }
@@ -215,7 +215,7 @@ async function syncWindowsPhase2(
           state.audioVia = r.windowsVia;
           if (r.relayError) relayErrors.push(`audio:${r.relayError}`);
         })
-    : ctx.audio.getStatus(config.audio).then((ast) => {
+    : ctx.audio.getStatus(config.audio, config.peerRelay).then((ast) => {
         state.audioActive = ast.active;
         state.audioState = ast.state;
       });
@@ -245,6 +245,35 @@ export async function runSinglePhase2(
 
   try {
     if (isStale()) return null;
+    if (monitorKey !== "svc:0") {
+      if (modeId === "mac" && params.deferredPicturePresets) {
+        for (const [vcpHex, val] of collectModePictureSteps(config, "mac")) {
+          if (isStale()) break;
+          await params.dispatcher.runStep(vcpHex, val, false, { respectQuietWindow: true });
+        }
+      }
+      const [finalUsb, kvmStatus, audioStatus] = await Promise.all([
+        ctx.checkUsb(),
+        config.modules.kvmProvider !== "deskflow"
+          ? ctx.kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
+          : ctx.kvm.getStatus(config.split, undefined, config.peerRelay),
+        ctx.audio.getStatus(config.audio, config.peerRelay),
+      ]);
+      completedOk = !isStale();
+      return {
+        phase2SyncMs: Date.now() - phase2StartedAt,
+        moved: modeId === "mac" ? finalUsb.hubAttachedToMac : !finalUsb.hubAttachedToMac,
+        finalUsb,
+        kvmStatus,
+        audioStatus,
+        deskflowStopped: false,
+        deskflowFallback: false,
+        deskflowClientConnected: kvmStatus.windowsClientConnected,
+        audioActive: audioStatus.active,
+        audioStopped: !audioStatus.active,
+        audioState: audioStatus.state,
+      };
+    }
     const ok = modeId === "mac"
       ? await syncMacPhase2(params, phase2StartedAt, state, relayErrors)
       : await syncWindowsPhase2(params, phase2StartedAt, state, relayErrors);
@@ -259,9 +288,9 @@ export async function runSinglePhase2(
     const [finalUsb, kvmStatus, audioStatus] = await Promise.all([
       ctx.checkUsb(),
       config.modules.kvmProvider !== "deskflow"
-        ? ctx.kvm.getStatus(config.split, config.modules.kvmProvider)
-        : ctx.kvm.getStatus(config.split),
-      ctx.audio.getStatus(config.audio),
+        ? ctx.kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
+        : ctx.kvm.getStatus(config.split, undefined, config.peerRelay),
+      ctx.audio.getStatus(config.audio, config.peerRelay),
     ]);
     if (isStale()) return null;
 

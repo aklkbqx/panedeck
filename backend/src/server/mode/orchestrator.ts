@@ -194,10 +194,13 @@ export async function executeModeSwitch(
 
   let transitionSucceeded = false;
   let handedOffToPhase2 = false;
+  const isPrimaryMonitor = monitorKey === "svc:0";
   const wake = createWakeGuard(ctx.holdWake);
   const steps: ModeStepEntry[] = [];
   const timings: Record<string, number> = {};
-  ctx.deps.onModeTransitionStart?.(modeId);
+  if (isPrimaryMonitor) {
+    ctx.deps.onModeTransitionStart?.(modeId);
+  }
 
   try {
     const rawReleaseLock = await acquirePhase1Lock(ctx.runtime, monitorKey);
@@ -232,7 +235,9 @@ export async function executeModeSwitch(
       if (!isStale()) {
         clearStaleActiveSyncForMonitor(ctx, monitorKey, myGen);
       }
-      ctx.deps.onModeTransitionEnd?.(modeId, transitionSucceeded);
+      if (isPrimaryMonitor) {
+        ctx.deps.onModeTransitionEnd?.(modeId, transitionSucceeded);
+      }
     }
     ctx.invalidateDdcCache();
     invalidateStateProbeCaches(ctx.runtime);

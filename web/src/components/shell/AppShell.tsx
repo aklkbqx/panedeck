@@ -190,7 +190,7 @@ function useShellNavigationEffects() {
         : nav.settingsTab === "logs"
           ? "logs"
           : "settings";
-    nav.setActiveView(mappedView);
+    void nav.setActiveView(mappedView);
     nav.setSettingsOpen(false);
   }, [nav.settingsOpen, nav.settingsTab, nav.setActiveView, nav.setSettingsOpen]);
 

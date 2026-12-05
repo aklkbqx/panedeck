@@ -6,6 +6,7 @@ pub mod sse;
 mod tests;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -54,24 +55,52 @@ pub fn validate_request_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Allows plaintext `Authorization: Bearer` over `http://` strictly for loopback and RFC1918 LAN.
+fn is_private_or_loopback_v4(v4: Ipv4Addr) -> bool {
+    let oct = v4.octets();
+    let is_cgnat = oct[0] == 100 && (64..=127).contains(&oct[1]);
+    v4.is_loopback() || v4.is_private() || is_cgnat
+}
+
+/// Allows plaintext `Authorization: Bearer` over `http://` strictly for loopback,
+/// RFC1918 LAN, RFC6598/Tailscale (`100.64.0.0/10`), IPv6 ULA (`fc00::/7`)/link-local (`fe80::/10`),
+/// and `.local` mDNS hostnames (matching backend `isPrivateLanIp`).
 pub fn is_private_or_loopback_host(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") {
+    let trimmed = host.trim().trim_end_matches('.');
+    if trimmed.is_empty() || has_ctl_or_whitespace(trimmed) {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low == "localhost" {
         return true;
     }
-    let Ok(ip) = host.parse::<IpAddr>() else {
+    if low.ends_with(".local")
+        && low.len() > ".local".len()
+        && !low.split('.').any(str::is_empty)
+    {
+        return true;
+    }
+    // Strip optional IPv6 zone identifier (e.g. `fe80::1%en0`) before IpAddr parsing.
+    let ip_candidate = if trimmed.contains(':') {
+        trimmed.split('%').next().unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let Ok(ip) = ip_candidate.parse::<IpAddr>() else {
         return false;
     };
     match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        IpAddr::V4(v4) => is_private_or_loopback_v4(v4),
         IpAddr::V6(v6) => {
             if v6.is_loopback() {
                 return true;
             }
             if let Some(mapped) = v6.to_ipv4_mapped() {
-                return mapped.is_loopback() || mapped.is_private();
+                return is_private_or_loopback_v4(mapped);
             }
-            false
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            is_ula || is_link_local
         }
     }
 }
@@ -206,7 +235,15 @@ pub fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, String> {
     })
 }
 
-fn resolve_addrs_bounded(host: &str, port: u16, timeout: Duration) -> Result<Vec<SocketAddr>, String> {
+fn resolve_addrs_bounded_cancellable(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    stop: Option<&AtomicBool>,
+) -> Result<Vec<SocketAddr>, String> {
+    if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+        return Err("sse_stopped".to_string());
+    }
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
@@ -228,35 +265,81 @@ fn resolve_addrs_bounded(host: &str, port: u16, timeout: Duration) -> Result<Vec
             let _ = tx.send(res);
         })
         .map_err(|e| format!("resolve_spawn_failed: {e}"))?;
-    match rx.recv_timeout(timeout) {
-        Ok(res) => res,
-        Err(_) => Err("resolve_timeout".to_string()),
+    let deadline = Instant::now() + timeout;
+    loop {
+        if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return Err("sse_stopped".to_string());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err("resolve_timeout".to_string());
+        }
+        let step = deadline
+            .saturating_duration_since(now)
+            .min(Duration::from_millis(25));
+        match rx.recv_timeout(step) {
+            Ok(res) => return res,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("resolve_failed".to_string()),
+        }
     }
 }
 
-pub(crate) fn connect_with_timeout(
-    parsed: &ParsedHttpUrl,
-    timeout: Duration,
+pub(crate) fn compute_addr_connect_budget(rem: Duration, remaining_addrs: usize) -> Duration {
+    if remaining_addrs > 1 {
+        (rem / (remaining_addrs as u32))
+            .max(Duration::from_millis(1))
+            .min(rem)
+    } else {
+        rem
+    }
+}
+
+pub(crate) fn connect_addrs_with_deadline(
+    addrs: &[SocketAddr],
+    deadline: Instant,
+    stop: Option<&AtomicBool>,
 ) -> Result<TcpStream, String> {
-    let deadline = Instant::now() + timeout;
-    let addrs = resolve_addrs_bounded(&parsed.host, parsed.port, timeout)?;
     if addrs.is_empty() {
         return Err("connect_failed: no_resolved_address".to_string());
     }
     let mut last_err = "no_resolved_address".to_string();
-    for addr in addrs {
+    for (idx, addr) in addrs.iter().enumerate() {
+        if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return Err("sse_stopped".to_string());
+        }
         let now = Instant::now();
         if now >= deadline {
             last_err = "timed out".to_string();
             break;
         }
         let rem = deadline.saturating_duration_since(now);
-        match TcpStream::connect_timeout(&addr, rem) {
+        // Divide remaining budget evenly across unresolved addresses so a hung first address
+        // (e.g., stalled IPv6 ::1) never starves subsequent addresses (e.g., 127.0.0.1).
+        let addr_budget = compute_addr_connect_budget(rem, addrs.len() - idx);
+        match TcpStream::connect_timeout(addr, addr_budget) {
             Ok(stream) => return Ok(stream),
             Err(e) => last_err = e.to_string(),
         }
     }
     Err(format!("connect_failed: {last_err}"))
+}
+
+pub(crate) fn connect_with_timeout_cancellable(
+    parsed: &ParsedHttpUrl,
+    timeout: Duration,
+    stop: Option<&AtomicBool>,
+) -> Result<TcpStream, String> {
+    let deadline = Instant::now() + timeout;
+    let addrs = resolve_addrs_bounded_cancellable(&parsed.host, parsed.port, timeout, stop)?;
+    connect_addrs_with_deadline(&addrs, deadline, stop)
+}
+
+pub(crate) fn connect_with_timeout(
+    parsed: &ParsedHttpUrl,
+    timeout: Duration,
+) -> Result<TcpStream, String> {
+    connect_with_timeout_cancellable(parsed, timeout, None)
 }
 
 #[derive(Debug, Default)]

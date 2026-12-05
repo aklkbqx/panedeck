@@ -21,7 +21,7 @@ param(
   [switch]$AllowPower,
   [switch]$AllowInput,
   [string]$DeskflowTaskName = "Deskflow-Client-Interactive",
-  [string]$AudioTaskName = "SonoBus-Audio-Sender",
+  [string]$AudioTaskName = "PaneDeck-Audio-Sender",
   [string]$AudioReceiverTaskName = "SonoBus-Audio-Receiver"
 )
 
@@ -66,16 +66,50 @@ public static class PaneDeckWinNative {
         public string szPhysicalMonitorDescription;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT {
+        public int left;
+        public int top;
+        public int right;
+        public int bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct MONITORINFO {
+        public uint cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    private struct MonitorEntry {
+        public IntPtr hMonitor;
+        public RECT rcMonitor;
+        public uint dwFlags;
+    }
+
     private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, IntPtr lprcMonitor, IntPtr dwData);
 
     [DllImport("user32.dll")]
     private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool LockWorkStation();
 
     [DllImport("powrprof.dll", SetLastError = true)]
     public static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);
+
+    public static void ScheduleSleepAsync(int delayMs) {
+        Task.Run(async delegate {
+            try {
+                if (delayMs > 0) await Task.Delay(delayMs);
+                SetSuspendState(false, false, false);
+            } catch { }
+        });
+    }
 
     [DllImport("dxva2.dll", SetLastError = true)]
     private static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint pdwNumberOfPhysicalMonitors);
@@ -105,65 +139,283 @@ public static class PaneDeckWinNative {
         }
     }
 
-    public static bool SetVcpAll(byte code, uint value, out int count, out string error) {
-        var handles = new List<IntPtr>();
+    private static readonly object _ddcLock = new object();
+
+    private static List<MonitorEntry> EnumerateMonitors() {
+        var raw = new List<IntPtr>();
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (hMon, hdc, rect, data) => {
-            handles.Add(hMon);
+            raw.Add(hMon);
             return true;
         }, IntPtr.Zero);
-
-        count = 0;
-        error = "";
-        foreach (var hMon in handles) {
-            uint num = 0;
-            if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out num) || num == 0) continue;
-            var arr = new PHYSICAL_MONITOR[num];
-            if (!GetPhysicalMonitorsFromHMONITOR(hMon, num, arr)) continue;
-            try {
-                foreach (var pm in arr) {
-                    if (SetVCPFeature(pm.hPhysicalMonitor, code, value)) {
-                        count++;
-                    }
-                }
-            } finally {
-                DestroyPhysicalMonitors(num, arr);
-            }
+        var list = new List<MonitorEntry>(raw.Count);
+        foreach (var hMon in raw) {
+            MONITORINFO mi = new MONITORINFO();
+            mi.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO));
+            if (!GetMonitorInfoW(hMon, ref mi)) continue;
+            MonitorEntry entry = new MonitorEntry();
+            entry.hMonitor = hMon;
+            entry.rcMonitor = mi.rcMonitor;
+            entry.dwFlags = mi.dwFlags;
+            list.Add(entry);
         }
-        if (count == 0) {
-            error = "no_ddc_monitor_accepted_command";
+        return list;
+    }
+
+    public static bool TryGetMonitorRect(int displayId, out RECT rect) {
+        var monitors = EnumerateMonitors();
+        if (monitors.Count == 0) {
+            rect = new RECT();
             return false;
         }
+        if (displayId >= 0 && displayId < monitors.Count) {
+            rect = monitors[displayId].rcMonitor;
+            return true;
+        }
+        for (int i = 0; i < monitors.Count; i++) {
+            if ((monitors[i].dwFlags & 1u) != 0) {
+                rect = monitors[i].rcMonitor;
+                return true;
+            }
+        }
+        rect = monitors[0].rcMonitor;
         return true;
     }
 
-    public static bool GetVcpFirst(byte code, out uint current, out uint maxVal, out string error) {
+    private static bool TryReadVcpRaw(IntPtr pmHandle, byte code, out uint current, out uint maxVal) {
         current = 0;
         maxVal = 0;
-        error = "no_ddc_monitor_responded";
-        var handles = new List<IntPtr>();
-        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (hMon, hdc, rect, data) => {
-            handles.Add(hMon);
-            return true;
-        }, IntPtr.Zero);
-
-        foreach (var hMon in handles) {
-            uint num = 0;
-            if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out num) || num == 0) continue;
-            var arr = new PHYSICAL_MONITOR[num];
-            if (!GetPhysicalMonitorsFromHMONITOR(hMon, num, arr)) continue;
-            try {
-                foreach (var pm in arr) {
-                    uint vct = 0;
-                    if (GetVCPFeatureAndVCPFeatureReply(pm.hPhysicalMonitor, code, out vct, out current, out maxVal)) {
-                        error = "";
-                        return true;
-                    }
-                }
-            } finally {
-                DestroyPhysicalMonitors(num, arr);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) Thread.Sleep(25);
+            uint vct = 0;
+            if (GetVCPFeatureAndVCPFeatureReply(pmHandle, code, out vct, out current, out maxVal)) {
+                return true;
             }
         }
         return false;
+    }
+
+    private static int PickPhysicalMonitorIndex(PHYSICAL_MONITOR[] arr) {
+        uint cur = 0;
+        uint maxv = 0;
+        uint vct = 0;
+        for (int i = 0; i < arr.Length; i++) {
+            IntPtr h = arr[i].hPhysicalMonitor;
+            if (GetVCPFeatureAndVCPFeatureReply(h, 0x60, out vct, out cur, out maxv) ||
+                GetVCPFeatureAndVCPFeatureReply(h, 0x10, out vct, out cur, out maxv)) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private static bool OpenTargetPhysicalLocked(
+        int reqServiceIndex,
+        out int resolvedIndex,
+        out PHYSICAL_MONITOR[] arr,
+        out int pmIdx,
+        out string error
+    ) {
+        resolvedIndex = -1;
+        arr = null;
+        pmIdx = 0;
+        error = "no_ddc_monitor_responded";
+
+        var monitors = EnumerateMonitors();
+        if (monitors.Count == 0) {
+            return false;
+        }
+
+        if (reqServiceIndex >= 0) {
+            if (reqServiceIndex >= monitors.Count) {
+                error = "target_monitor_not_found";
+                return false;
+            }
+            uint num = 0;
+            if (!GetNumberOfPhysicalMonitorsFromHMONITOR(monitors[reqServiceIndex].hMonitor, out num) || num == 0) {
+                error = "target_monitor_not_found";
+                return false;
+            }
+            var candidate = new PHYSICAL_MONITOR[num];
+            if (!GetPhysicalMonitorsFromHMONITOR(monitors[reqServiceIndex].hMonitor, num, candidate)) {
+                error = "target_monitor_open_failed";
+                return false;
+            }
+            arr = candidate;
+            pmIdx = PickPhysicalMonitorIndex(arr);
+            resolvedIndex = reqServiceIndex;
+            error = "";
+            return true;
+        }
+
+        for (int i = 0; i < monitors.Count; i++) {
+            uint num = 0;
+            if (!GetNumberOfPhysicalMonitorsFromHMONITOR(monitors[i].hMonitor, out num) || num == 0) continue;
+            var candidate = new PHYSICAL_MONITOR[num];
+            if (!GetPhysicalMonitorsFromHMONITOR(monitors[i].hMonitor, num, candidate)) continue;
+            uint cur = 0, maxv = 0, vct = 0;
+            for (int j = 0; j < candidate.Length; j++) {
+                IntPtr h = candidate[j].hPhysicalMonitor;
+                if (GetVCPFeatureAndVCPFeatureReply(h, 0x60, out vct, out cur, out maxv) ||
+                    GetVCPFeatureAndVCPFeatureReply(h, 0x10, out vct, out cur, out maxv)) {
+                    arr = candidate;
+                    pmIdx = j;
+                    resolvedIndex = i;
+                    error = "";
+                    return true;
+                }
+            }
+            DestroyPhysicalMonitors(num, candidate);
+        }
+
+        for (int i = 0; i < monitors.Count; i++) {
+            uint num = 0;
+            if (!GetNumberOfPhysicalMonitorsFromHMONITOR(monitors[i].hMonitor, out num) || num == 0) continue;
+            var candidate = new PHYSICAL_MONITOR[num];
+            if (!GetPhysicalMonitorsFromHMONITOR(monitors[i].hMonitor, num, candidate)) continue;
+            arr = candidate;
+            pmIdx = 0;
+            resolvedIndex = i;
+            error = "";
+            return true;
+        }
+
+        return false;
+    }
+
+    public static bool SetVcp(
+        byte code,
+        uint value,
+        int reqServiceIndex,
+        out int resolvedIndex,
+        out bool verified,
+        out uint readCurrent,
+        out uint readMax,
+        out string error
+    ) {
+        lock (_ddcLock) {
+            verified = false;
+            readCurrent = value;
+            readMax = 0;
+            resolvedIndex = -1;
+            PHYSICAL_MONITOR[] arr = null;
+            int pmIdx = 0;
+            if (!OpenTargetPhysicalLocked(reqServiceIndex, out resolvedIndex, out arr, out pmIdx, out error)) {
+                return false;
+            }
+            try {
+                IntPtr pmHandle = arr[pmIdx].hPhysicalMonitor;
+                bool setOk = false;
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    if (attempt > 0) Thread.Sleep(25);
+                    if (SetVCPFeature(pmHandle, code, value)) {
+                        setOk = true;
+                        break;
+                    }
+                }
+                if (!setOk) {
+                    error = "ddc_write_failed";
+                    return false;
+                }
+                if (code != 0xD6 && code != 0x60) {
+                    Thread.Sleep(40);
+                    uint cur = 0;
+                    uint maxv = 0;
+                    bool rbOk = TryReadVcpRaw(pmHandle, code, out cur, out maxv);
+                    if (rbOk && (code == 0x10 || code == 0x12 || code == 0x62) && cur != value && (maxv == 0 || value <= maxv)) {
+                        if (SetVCPFeature(pmHandle, code, value)) {
+                            Thread.Sleep(40);
+                            uint cur2 = 0;
+                            uint maxv2 = 0;
+                            if (TryReadVcpRaw(pmHandle, code, out cur2, out maxv2)) {
+                                cur = cur2;
+                                maxv = maxv2;
+                            }
+                        }
+                    }
+                    if (rbOk) {
+                        verified = true;
+                        readCurrent = cur;
+                        readMax = maxv;
+                    }
+                }
+                error = "";
+                return true;
+            } finally {
+                if (arr != null && arr.Length > 0) {
+                    DestroyPhysicalMonitors((uint)arr.Length, arr);
+                }
+            }
+        }
+    }
+
+    public static bool GetVcp(
+        byte code,
+        int reqServiceIndex,
+        out int resolvedIndex,
+        out uint current,
+        out uint maxVal,
+        out string error
+    ) {
+        lock (_ddcLock) {
+            current = 0;
+            maxVal = 0;
+            resolvedIndex = -1;
+            PHYSICAL_MONITOR[] arr = null;
+            int pmIdx = 0;
+            if (!OpenTargetPhysicalLocked(reqServiceIndex, out resolvedIndex, out arr, out pmIdx, out error)) {
+                return false;
+            }
+            try {
+                IntPtr pmHandle = arr[pmIdx].hPhysicalMonitor;
+                if (TryReadVcpRaw(pmHandle, code, out current, out maxVal)) {
+                    error = "";
+                    return true;
+                }
+                error = "no_ddc_monitor_responded";
+                return false;
+            } finally {
+                if (arr != null && arr.Length > 0) {
+                    DestroyPhysicalMonitors((uint)arr.Length, arr);
+                }
+            }
+        }
+    }
+
+    public static Dictionary<byte, uint[]> GetVcpBatch(
+        byte[] codes,
+        int reqServiceIndex,
+        out int resolvedIndex,
+        out string error
+    ) {
+        lock (_ddcLock) {
+            var results = new Dictionary<byte, uint[]>();
+            resolvedIndex = -1;
+            PHYSICAL_MONITOR[] arr = null;
+            int pmIdx = 0;
+            if (!OpenTargetPhysicalLocked(reqServiceIndex, out resolvedIndex, out arr, out pmIdx, out error)) {
+                return results;
+            }
+            try {
+                IntPtr pmHandle = arr[pmIdx].hPhysicalMonitor;
+                foreach (byte code in codes) {
+                    uint cur = 0;
+                    uint maxv = 0;
+                    if (TryReadVcpRaw(pmHandle, code, out cur, out maxv)) {
+                        results[code] = new uint[] { cur, maxv };
+                    }
+                }
+                if (results.Count == 0) {
+                    error = "no_ddc_monitor_responded";
+                } else {
+                    error = "";
+                }
+                return results;
+            } finally {
+                if (arr != null && arr.Length > 0) {
+                    DestroyPhysicalMonitors((uint)arr.Length, arr);
+                }
+            }
+        }
     }
 
     [ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")]
@@ -283,9 +535,16 @@ public static class PaneDeckWinInput {
     private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint KEYEVENTF_UNICODE = 0x0004;
+    private const int WHEEL_SCALE = 5;
+    private const int WHEEL_STEP_THRESHOLD = 30;
     private const int DEADMAN_MS = 2000;
     private const int MAX_FRAME_BYTES = 4096;
     private const int MAX_FRAMES_PER_SEC = 240;
+    private const int MAX_WS_FRAGMENTS = 32;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MOUSEINPUT {
@@ -329,9 +588,15 @@ public static class PaneDeckWinInput {
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
     private static readonly object _stateLock = new object();
     private static readonly HashSet<byte> _heldButtons = new HashSet<byte>();
     private static readonly HashSet<ushort> _heldHids = new HashSet<ushort>();
+    private static byte _heldSyntheticMods = 0;
+    private static int _wheelAccX = 0;
+    private static int _wheelAccY = 0;
     private static CancellationTokenSource _activeCts = null;
     private static Timer _deadmanTimer = null;
     private static readonly UTF8Encoding _strictUtf8 = new UTF8Encoding(false, true);
@@ -359,7 +624,7 @@ public static class PaneDeckWinInput {
         return inp;
     }
 
-    private static void SendInputs(List<INPUT> list) {
+    private static void SendInputsLocked(List<INPUT> list) {
         if (list == null || list.Count == 0) return;
         INPUT[] arr = list.ToArray();
         SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
@@ -423,8 +688,8 @@ public static class PaneDeckWinInput {
         uint data = 0;
         switch (btn) {
             case 1: flags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP; break;
-            case 2: flags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP; break;
-            case 3: flags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP; break;
+            case 2: flags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP; break;
+            case 3: flags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP; break;
             case 4: flags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP; data = XBUTTON1; break;
             case 5: flags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP; data = XBUTTON2; break;
             default:
@@ -433,6 +698,60 @@ public static class PaneDeckWinInput {
         }
         inp = MakeMouse(0, 0, data, flags);
         return true;
+    }
+
+    private static byte ExplicitModMaskLocked() {
+        byte mask = 0;
+        for (int bit = 0; bit < 8; bit++) {
+            if (_heldHids.Contains((ushort)(0xE0 + bit))) {
+                mask |= (byte)(1 << bit);
+            }
+        }
+        return mask;
+    }
+
+    private static void SyncSyntheticModsForPressLocked(byte mods, List<INPUT> list) {
+        byte explicitMask = ExplicitModMaskLocked();
+        byte targetSynthetic = (byte)(mods & ~explicitMask);
+        byte toRelease = (byte)(_heldSyntheticMods & ~targetSynthetic);
+        for (int bit = 7; bit >= 0; bit--) {
+            byte b = (byte)(1 << bit);
+            if ((toRelease & b) != 0) {
+                ushort mHid = (ushort)(0xE0 + bit);
+                ushort mVk = HidToWinVk(mHid);
+                if (mVk != 0) {
+                    list.Add(MakeKey(mVk, 0, KEYEVENTF_KEYUP | (IsExtendedHid(mHid) ? KEYEVENTF_EXTENDEDKEY : 0u)));
+                }
+                _heldSyntheticMods &= (byte)~b;
+            }
+        }
+        byte toPress = (byte)(targetSynthetic & ~_heldSyntheticMods);
+        for (int bit = 0; bit < 8; bit++) {
+            byte b = (byte)(1 << bit);
+            if ((toPress & b) != 0) {
+                ushort mHid = (ushort)(0xE0 + bit);
+                ushort mVk = HidToWinVk(mHid);
+                if (mVk != 0) {
+                    list.Add(MakeKey(mVk, 0, IsExtendedHid(mHid) ? KEYEVENTF_EXTENDEDKEY : 0u));
+                }
+                _heldSyntheticMods |= b;
+            }
+        }
+    }
+
+    private static void ReleaseAllSyntheticModsLocked(List<INPUT> list) {
+        if (_heldSyntheticMods == 0) return;
+        for (int bit = 7; bit >= 0; bit--) {
+            byte b = (byte)(1 << bit);
+            if ((_heldSyntheticMods & b) != 0) {
+                ushort mHid = (ushort)(0xE0 + bit);
+                ushort mVk = HidToWinVk(mHid);
+                if (mVk != 0) {
+                    list.Add(MakeKey(mVk, 0, KEYEVENTF_KEYUP | (IsExtendedHid(mHid) ? KEYEVENTF_EXTENDEDKEY : 0u)));
+                }
+            }
+        }
+        _heldSyntheticMods = 0;
     }
 
     private static void ClearDeadmanLocked() {
@@ -444,31 +763,38 @@ public static class PaneDeckWinInput {
 
     private static void ArmDeadmanLocked() {
         ClearDeadmanLocked();
-        if (_heldButtons.Count == 0 && _heldHids.Count == 0) return;
+        if (_heldButtons.Count == 0 && _heldHids.Count == 0 && _heldSyntheticMods == 0) return;
         _deadmanTimer = new Timer(delegate(object state) {
             ReleaseAll();
         }, null, DEADMAN_MS, Timeout.Infinite);
     }
 
-    public static void ReleaseAll() {
+    private static void ReleaseAllLocked() {
+        ClearDeadmanLocked();
         List<INPUT> list = new List<INPUT>();
-        lock (_stateLock) {
-            ClearDeadmanLocked();
-            foreach (byte btn in _heldButtons) {
-                INPUT mi;
-                if (TryMakeButtonInput(btn, false, out mi)) list.Add(mi);
-            }
-            _heldButtons.Clear();
-            foreach (ushort hid in _heldHids) {
-                ushort vk = HidToWinVk(hid);
-                if (vk != 0) {
-                    uint flags = KEYEVENTF_KEYUP | (IsExtendedHid(hid) ? KEYEVENTF_EXTENDEDKEY : 0u);
-                    list.Add(MakeKey(vk, 0, flags));
-                }
-            }
-            _heldHids.Clear();
+        foreach (byte btn in _heldButtons) {
+            INPUT mi;
+            if (TryMakeButtonInput(btn, false, out mi)) list.Add(mi);
         }
-        SendInputs(list);
+        _heldButtons.Clear();
+        foreach (ushort hid in _heldHids) {
+            ushort vk = HidToWinVk(hid);
+            if (vk != 0) {
+                uint flags = KEYEVENTF_KEYUP | (IsExtendedHid(hid) ? KEYEVENTF_EXTENDEDKEY : 0u);
+                list.Add(MakeKey(vk, 0, flags));
+            }
+        }
+        _heldHids.Clear();
+        ReleaseAllSyntheticModsLocked(list);
+        _wheelAccX = 0;
+        _wheelAccY = 0;
+        SendInputsLocked(list);
+    }
+
+    public static void ReleaseAll() {
+        lock (_stateLock) {
+            ReleaseAllLocked();
+        }
     }
 
     private static short ReadInt16LE(byte[] buf, int off) {
@@ -485,6 +811,500 @@ public static class PaneDeckWinInput {
         return val;
     }
 
+    private static void InjectMouseRel(int dx, int dy) {
+        dx = Clamp(dx, -4096, 4096);
+        dy = Clamp(dy, -4096, 4096);
+        lock (_stateLock) {
+            List<INPUT> list = new List<INPUT>(1);
+            list.Add(MakeMouse(dx, dy, 0, MOUSEEVENTF_MOVE));
+            SendInputsLocked(list);
+            ArmDeadmanLocked();
+        }
+    }
+
+    private static void InjectMouseAbs(int x, int y, int displayId) {
+        x = Clamp(x, 0, 65535);
+        y = Clamp(y, 0, 65535);
+        int absX = x;
+        int absY = y;
+        PaneDeckWinNative.RECT monRc;
+        if (PaneDeckWinNative.TryGetMonitorRect(displayId, out monRc)) {
+            int vLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            int vTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            int vW = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            int vH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if (vW > 0 && vH > 0) {
+                int monW = Math.Max(1, monRc.right - monRc.left);
+                int monH = Math.Max(1, monRc.bottom - monRc.top);
+                double px = monRc.left + (x / 65535.0) * Math.Max(0, monW - 1);
+                double py = monRc.top + (y / 65535.0) * Math.Max(0, monH - 1);
+                absX = Clamp((int)Math.Round(((px - vLeft) * 65535.0) / Math.Max(1, vW - 1)), 0, 65535);
+                absY = Clamp((int)Math.Round(((py - vTop) * 65535.0) / Math.Max(1, vH - 1)), 0, 65535);
+            }
+        }
+        lock (_stateLock) {
+            List<INPUT> list = new List<INPUT>(1);
+            list.Add(MakeMouse(absX, absY, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK));
+            SendInputsLocked(list);
+            ArmDeadmanLocked();
+        }
+    }
+
+    private static void InjectWheel(int dx, int dy) {
+        dx = Clamp(dx, -2048, 2048);
+        dy = Clamp(dy, -2048, 2048);
+        lock (_stateLock) {
+            _wheelAccY += dy * WHEEL_SCALE;
+            _wheelAccX += dx * WHEEL_SCALE;
+            int emitY = 0;
+            int emitX = 0;
+            if (Math.Abs(_wheelAccY) >= WHEEL_STEP_THRESHOLD) {
+                emitY = (_wheelAccY / WHEEL_STEP_THRESHOLD) * WHEEL_STEP_THRESHOLD;
+                _wheelAccY -= emitY;
+            }
+            if (Math.Abs(_wheelAccX) >= WHEEL_STEP_THRESHOLD) {
+                emitX = (_wheelAccX / WHEEL_STEP_THRESHOLD) * WHEEL_STEP_THRESHOLD;
+                _wheelAccX -= emitX;
+            }
+            List<INPUT> list = new List<INPUT>(2);
+            if (emitY != 0) list.Add(MakeMouse(0, 0, unchecked((uint)emitY), MOUSEEVENTF_WHEEL));
+            if (emitX != 0) list.Add(MakeMouse(0, 0, unchecked((uint)emitX), MOUSEEVENTF_HWHEEL));
+            SendInputsLocked(list);
+            ArmDeadmanLocked();
+        }
+    }
+
+    private static void InjectMouseBtn(byte btn, byte down, byte mods) {
+        if (btn < 1 || btn > 5 || (down != 0 && down != 1)) return;
+        INPUT mi;
+        if (!TryMakeButtonInput(btn, down == 1, out mi)) return;
+        lock (_stateLock) {
+            List<INPUT> list = new List<INPUT>(10);
+            if (down == 1) {
+                SyncSyntheticModsForPressLocked(mods, list);
+                list.Add(mi);
+                _heldButtons.Add(btn);
+            } else {
+                list.Add(mi);
+                _heldButtons.Remove(btn);
+                if (_heldButtons.Count == 0) {
+                    ReleaseAllSyntheticModsLocked(list);
+                }
+            }
+            SendInputsLocked(list);
+            ArmDeadmanLocked();
+        }
+    }
+
+    private static void InjectKey(ushort hid, byte down, byte mods) {
+        if (hid < 0x04 || hid > 0xE7 || (down != 0 && down != 1)) return;
+        ushort vk = HidToWinVk(hid);
+        if (vk == 0) return;
+        bool isModHid = (hid >= 0xE0 && hid <= 0xE7);
+        uint flags = (IsExtendedHid(hid) ? KEYEVENTF_EXTENDEDKEY : 0u) | (down == 0 ? KEYEVENTF_KEYUP : 0u);
+        lock (_stateLock) {
+            List<INPUT> list = new List<INPUT>(10);
+            if (isModHid) {
+                byte modBit = (byte)(1 << (hid - 0xE0));
+                if (down == 1) {
+                    bool alreadySynth = (_heldSyntheticMods & modBit) != 0;
+                    _heldSyntheticMods &= (byte)~modBit;
+                    bool newlyAdded = _heldHids.Add(hid);
+                    if (!alreadySynth && newlyAdded) {
+                        list.Add(MakeKey(vk, 0, flags));
+                    }
+                } else {
+                    _heldHids.Remove(hid);
+                    _heldSyntheticMods &= (byte)~modBit;
+                    list.Add(MakeKey(vk, 0, flags));
+                }
+            } else if (down == 1) {
+                SyncSyntheticModsForPressLocked(mods, list);
+                list.Add(MakeKey(vk, 0, flags));
+                _heldHids.Add(hid);
+            } else {
+                list.Add(MakeKey(vk, 0, flags));
+                _heldHids.Remove(hid);
+                ReleaseAllSyntheticModsLocked(list);
+            }
+            SendInputsLocked(list);
+            ArmDeadmanLocked();
+        }
+    }
+
+    private static bool InjectTextUtf8(string text) {
+        if (string.IsNullOrEmpty(text)) return false;
+        if (Encoding.UTF8.GetByteCount(text) > 256) return false;
+        for (int i = 0; i < text.Length; i++) {
+            char c = text[i];
+            if (c == 0x7f || (c < 0x20 && c != '\t' && c != '\n' && c != '\r')) return false;
+        }
+        lock (_stateLock) {
+            List<INPUT> list = new List<INPUT>(text.Length * 2);
+            for (int i = 0; i < text.Length; i++) {
+                ushort code = (ushort)text[i];
+                list.Add(MakeKey(0, code, KEYEVENTF_UNICODE));
+                list.Add(MakeKey(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
+            SendInputsLocked(list);
+            ArmDeadmanLocked();
+        }
+        return true;
+    }
+
+    private static void InjectCombo(List<ushort> hids) {
+        if (hids == null || hids.Count < 1 || hids.Count > 6) return;
+        lock (_stateLock) {
+            List<INPUT> list = new List<INPUT>(hids.Count * 2);
+            for (int i = 0; i < hids.Count; i++) {
+                ushort vk = HidToWinVk(hids[i]);
+                if (vk != 0) list.Add(MakeKey(vk, 0, IsExtendedHid(hids[i]) ? KEYEVENTF_EXTENDEDKEY : 0u));
+            }
+            for (int i = hids.Count - 1; i >= 0; i--) {
+                ushort vk = HidToWinVk(hids[i]);
+                if (vk != 0) list.Add(MakeKey(vk, 0, KEYEVENTF_KEYUP | (IsExtendedHid(hids[i]) ? KEYEVENTF_EXTENDEDKEY : 0u)));
+            }
+            SendInputsLocked(list);
+            ArmDeadmanLocked();
+        }
+    }
+
+    private sealed class StrictJsonParser {
+        private readonly string _src;
+        private int _pos;
+
+        public StrictJsonParser(string src) {
+            _src = src ?? "";
+            _pos = 0;
+        }
+
+        private void SkipWs() {
+            while (_pos < _src.Length) {
+                char c = _src[_pos];
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') _pos++;
+                else break;
+            }
+        }
+
+        public bool TryParseRootObject(out Dictionary<string, object> result) {
+            result = null;
+            SkipWs();
+            if (_pos >= _src.Length || _src[_pos] != '{') return false;
+            object val;
+            if (!TryParseObject(out val, 0)) return false;
+            SkipWs();
+            if (_pos != _src.Length) return false;
+            result = (Dictionary<string, object>)val;
+            return true;
+        }
+
+        private bool TryParseValue(out object val, int depth) {
+            val = null;
+            if (depth > 8) return false;
+            SkipWs();
+            if (_pos >= _src.Length) return false;
+            char c = _src[_pos];
+            if (c == '{') return TryParseObject(out val, depth + 1);
+            if (c == '[') return TryParseArray(out val, depth + 1);
+            if (c == '"') {
+                string s;
+                if (!TryParseString(out s)) return false;
+                val = s;
+                return true;
+            }
+            if (c == 't' && _src.Length - _pos >= 4 && _src.Substring(_pos, 4) == "true") {
+                _pos += 4;
+                val = true;
+                return true;
+            }
+            if (c == 'f' && _src.Length - _pos >= 5 && _src.Substring(_pos, 5) == "false") {
+                _pos += 5;
+                val = false;
+                return true;
+            }
+            if (c == 'n' && _src.Length - _pos >= 4 && _src.Substring(_pos, 4) == "null") {
+                _pos += 4;
+                val = null;
+                return true;
+            }
+            return TryParseNumber(out val);
+        }
+
+        private bool TryParseObject(out object val, int depth) {
+            val = null;
+            if (depth > 8 || _pos >= _src.Length || _src[_pos] != '{') return false;
+            _pos++;
+            Dictionary<string, object> dict = new Dictionary<string, object>(StringComparer.Ordinal);
+            SkipWs();
+            if (_pos < _src.Length && _src[_pos] == '}') {
+                _pos++;
+                val = dict;
+                return true;
+            }
+            while (_pos < _src.Length) {
+                SkipWs();
+                string key;
+                if (!TryParseString(out key)) return false;
+                SkipWs();
+                if (_pos >= _src.Length || _src[_pos] != ':') return false;
+                _pos++;
+                object itemVal;
+                if (!TryParseValue(out itemVal, depth + 1)) return false;
+                dict[key] = itemVal;
+                SkipWs();
+                if (_pos >= _src.Length) return false;
+                if (_src[_pos] == '}') {
+                    _pos++;
+                    val = dict;
+                    return true;
+                }
+                if (_src[_pos] != ',') return false;
+                _pos++;
+            }
+            return false;
+        }
+
+        private bool TryParseArray(out object val, int depth) {
+            val = null;
+            if (depth > 8 || _pos >= _src.Length || _src[_pos] != '[') return false;
+            _pos++;
+            List<object> list = new List<object>();
+            SkipWs();
+            if (_pos < _src.Length && _src[_pos] == ']') {
+                _pos++;
+                val = list;
+                return true;
+            }
+            while (_pos < _src.Length) {
+                object itemVal;
+                if (!TryParseValue(out itemVal, depth + 1)) return false;
+                list.Add(itemVal);
+                SkipWs();
+                if (_pos >= _src.Length) return false;
+                if (_src[_pos] == ']') {
+                    _pos++;
+                    val = list;
+                    return true;
+                }
+                if (_src[_pos] != ',') return false;
+                _pos++;
+            }
+            return false;
+        }
+
+        private bool TryParseString(out string s) {
+            s = null;
+            if (_pos >= _src.Length || _src[_pos] != '"') return false;
+            _pos++;
+            StringBuilder sb = new StringBuilder();
+            while (_pos < _src.Length) {
+                char c = _src[_pos++];
+                if (c == '"') {
+                    s = sb.ToString();
+                    return true;
+                }
+                if (c < 0x20) return false;
+                if (c == '\\') {
+                    if (_pos >= _src.Length) return false;
+                    char esc = _src[_pos++];
+                    switch (esc) {
+                        case '"': sb.Append('"'); break;
+                        case '\\': sb.Append('\\'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (_pos + 4 > _src.Length) return false;
+                            ushort codeUnit;
+                            if (!ushort.TryParse(_src.Substring(_pos, 4), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out codeUnit)) {
+                                return false;
+                            }
+                            _pos += 4;
+                            sb.Append((char)codeUnit);
+                            break;
+                        default:
+                            return false;
+                    }
+                } else {
+                    sb.Append(c);
+                }
+            }
+            return false;
+        }
+
+        private bool TryParseNumber(out object val) {
+            val = null;
+            int start = _pos;
+            if (_pos < _src.Length && _src[_pos] == '-') _pos++;
+            if (_pos >= _src.Length || _src[_pos] < '0' || _src[_pos] > '9') return false;
+            if (_src[_pos] == '0') {
+                _pos++;
+            } else {
+                while (_pos < _src.Length && _src[_pos] >= '0' && _src[_pos] <= '9') _pos++;
+            }
+            bool isFloat = false;
+            if (_pos < _src.Length && _src[_pos] == '.') {
+                isFloat = true;
+                _pos++;
+                if (_pos >= _src.Length || _src[_pos] < '0' || _src[_pos] > '9') return false;
+                while (_pos < _src.Length && _src[_pos] >= '0' && _src[_pos] <= '9') _pos++;
+            }
+            if (_pos < _src.Length && (_src[_pos] == 'e' || _src[_pos] == 'E')) {
+                isFloat = true;
+                _pos++;
+                if (_pos < _src.Length && (_src[_pos] == '+' || _src[_pos] == '-')) _pos++;
+                if (_pos >= _src.Length || _src[_pos] < '0' || _src[_pos] > '9') return false;
+                while (_pos < _src.Length && _src[_pos] >= '0' && _src[_pos] <= '9') _pos++;
+            }
+            string numStr = _src.Substring(start, _pos - start);
+            if (!isFloat) {
+                long l;
+                if (long.TryParse(numStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out l)) {
+                    val = l;
+                    return true;
+                }
+            }
+            double d;
+            if (double.TryParse(numStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d) && !double.IsNaN(d) && !double.IsInfinity(d)) {
+                val = d;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    private static bool TryGetStrictInt(Dictionary<string, object> obj, string key, int min, int max, out int value) {
+        value = 0;
+        object raw;
+        if (!obj.TryGetValue(key, out raw) || raw == null) return false;
+        if (raw is long) {
+            long l = (long)raw;
+            if (l < min || l > max) return false;
+            value = (int)l;
+            return true;
+        }
+        if (raw is double) {
+            double d = (double)raw;
+            if (Math.Floor(d) != d || d < min || d > max) return false;
+            value = (int)d;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryGetStrictBool(Dictionary<string, object> obj, string key, out bool value) {
+        value = false;
+        object raw;
+        if (!obj.TryGetValue(key, out raw) || !(raw is bool)) return false;
+        value = (bool)raw;
+        return true;
+    }
+
+    private static void DispatchTextJsonFrame(byte[] payload) {
+        string txt;
+        try {
+            txt = _strictUtf8.GetString(payload);
+        } catch {
+            return;
+        }
+        Dictionary<string, object> msg;
+        StrictJsonParser parser = new StrictJsonParser(txt);
+        if (!parser.TryParseRootObject(out msg)) return;
+
+        object rawType;
+        if (!msg.TryGetValue("type", out rawType) || !(rawType is string)) return;
+        string msgType = (string)rawType;
+
+        if (msgType == "release_all") {
+            ReleaseAll();
+            return;
+        }
+        if (msgType == "ping" || msgType == "keepalive") {
+            lock (_stateLock) { ArmDeadmanLocked(); }
+            return;
+        }
+        if (msgType == "mouse_rel") {
+            int dx, dy;
+            if (TryGetStrictInt(msg, "dx", -4096, 4096, out dx) && TryGetStrictInt(msg, "dy", -4096, 4096, out dy)) {
+                InjectMouseRel(dx, dy);
+            }
+            return;
+        }
+        if (msgType == "mouse_abs") {
+            int x, y;
+            if (!TryGetStrictInt(msg, "x", 0, 65535, out x) || !TryGetStrictInt(msg, "y", 0, 65535, out y)) return;
+            int displayId = 0;
+            if (msg.ContainsKey("displayId")) {
+                if (!TryGetStrictInt(msg, "displayId", 0, 65535, out displayId)) {
+                    object dispObj = msg["displayId"];
+                    string dispStr = dispObj as string;
+                    if (dispStr != null && dispStr.StartsWith("win-", StringComparison.OrdinalIgnoreCase)) {
+                        int parsedIdx;
+                        if (!int.TryParse(dispStr.Substring(4), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out parsedIdx) || parsedIdx < 0 || parsedIdx > 65535) return;
+                        displayId = parsedIdx;
+                    } else {
+                        return;
+                    }
+                }
+            }
+            InjectMouseAbs(x, y, displayId);
+            return;
+        }
+        if (msgType == "wheel") {
+            int dx, dy;
+            if (TryGetStrictInt(msg, "dx", -2048, 2048, out dx) && TryGetStrictInt(msg, "dy", -2048, 2048, out dy)) {
+                InjectWheel(dx, dy);
+            }
+            return;
+        }
+        if (msgType == "mouse_btn") {
+            int btn;
+            bool down;
+            if (!TryGetStrictInt(msg, "button", 1, 5, out btn) || !TryGetStrictBool(msg, "down", out down)) return;
+            int mods = 0;
+            if (msg.ContainsKey("mods") && !TryGetStrictInt(msg, "mods", 0, 255, out mods)) return;
+            InjectMouseBtn((byte)btn, down ? (byte)1 : (byte)0, (byte)mods);
+            return;
+        }
+        if (msgType == "key") {
+            int hid;
+            bool down;
+            if (!TryGetStrictInt(msg, "hid", 0x04, 0xE7, out hid) || !TryGetStrictBool(msg, "down", out down)) return;
+            int mods = 0;
+            if (msg.ContainsKey("mods") && !TryGetStrictInt(msg, "mods", 0, 255, out mods)) return;
+            InjectKey((ushort)hid, down ? (byte)1 : (byte)0, (byte)mods);
+            return;
+        }
+        if (msgType == "text_utf8") {
+            object rawText;
+            if (msg.TryGetValue("text", out rawText) && rawText is string) {
+                InjectTextUtf8((string)rawText);
+            }
+            return;
+        }
+        if (msgType == "combo") {
+            object rawHids;
+            if (!msg.TryGetValue("hids", out rawHids) || !(rawHids is List<object>)) return;
+            List<object> rawList = (List<object>)rawHids;
+            if (rawList.Count < 1 || rawList.Count > 6) return;
+            List<ushort> hids = new List<ushort>(rawList.Count);
+            for (int i = 0; i < rawList.Count; i++) {
+                object elem = rawList[i];
+                if (elem is long) {
+                    long l = (long)elem;
+                    if (l < 0x04 || l > 0xE7) return;
+                    hids.Add((ushort)l);
+                } else {
+                    return;
+                }
+            }
+            InjectCombo(hids);
+        }
+    }
+
     private static void DispatchBinaryFrame(byte[] data, int len) {
         if (len <= 0 || len > MAX_FRAME_BYTES) return;
         byte op = data[0];
@@ -492,69 +1312,32 @@ public static class PaneDeckWinInput {
             ReleaseAll();
             return;
         }
-        if (op == 0x30) {
+        if (op == 0x30 && len == 1) {
             lock (_stateLock) { ArmDeadmanLocked(); }
             return;
         }
         if (op == 0x01 && len == 9) {
-            int dx = Clamp(ReadInt16LE(data, 3), -4096, 4096);
-            int dy = Clamp(ReadInt16LE(data, 5), -4096, 4096);
-            List<INPUT> list = new List<INPUT>(1);
-            list.Add(MakeMouse(dx, dy, 0, MOUSEEVENTF_MOVE));
-            SendInputs(list);
-            lock (_stateLock) { ArmDeadmanLocked(); }
+            InjectMouseRel(ReadInt16LE(data, 3), ReadInt16LE(data, 5));
             return;
         }
         if (op == 0x02 && len == 11) {
-            int x = ReadUInt16LE(data, 3);
-            int y = ReadUInt16LE(data, 5);
-            List<INPUT> list = new List<INPUT>(1);
-            list.Add(MakeMouse(x, y, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK));
-            SendInputs(list);
-            lock (_stateLock) { ArmDeadmanLocked(); }
+            InjectMouseAbs(ReadUInt16LE(data, 3), ReadUInt16LE(data, 5), ReadUInt16LE(data, 7));
             return;
         }
         if (op == 0x03 && len == 9) {
-            int dx = Clamp(ReadInt16LE(data, 3), -2048, 2048);
-            int dy = Clamp(ReadInt16LE(data, 5), -2048, 2048);
-            List<INPUT> list = new List<INPUT>(2);
-            if (dy != 0) list.Add(MakeMouse(0, 0, unchecked((uint)dy), MOUSEEVENTF_WHEEL));
-            if (dx != 0) list.Add(MakeMouse(0, 0, unchecked((uint)dx), MOUSEEVENTF_HWHEEL));
-            SendInputs(list);
-            lock (_stateLock) { ArmDeadmanLocked(); }
+            InjectWheel(ReadInt16LE(data, 3), ReadInt16LE(data, 5));
             return;
         }
         if (op == 0x10 && len == 5) {
-            byte btn = data[1];
-            byte down = data[2];
-            if (btn < 1 || btn > 5 || (down != 0 && down != 1)) return;
-            INPUT mi;
-            if (!TryMakeButtonInput(btn, down == 1, out mi)) return;
-            lock (_stateLock) {
-                if (down == 1) _heldButtons.Add(btn);
-                else _heldButtons.Remove(btn);
-                ArmDeadmanLocked();
-            }
-            List<INPUT> list = new List<INPUT>(1);
-            list.Add(mi);
-            SendInputs(list);
+            byte mods = (byte)(ReadUInt16LE(data, 3) & 0xFF);
+            InjectMouseBtn(data[1], data[2], mods);
             return;
         }
         if (op == 0x11 && len == 7) {
             ushort hid = ReadUInt16LE(data, 1);
             byte down = data[3];
-            if (hid < 0x04 || hid > 0xE7 || (down != 0 && down != 1)) return;
-            ushort vk = HidToWinVk(hid);
-            if (vk == 0) return;
-            uint flags = (IsExtendedHid(hid) ? KEYEVENTF_EXTENDEDKEY : 0u) | (down == 0 ? KEYEVENTF_KEYUP : 0u);
-            lock (_stateLock) {
-                if (down == 1) _heldHids.Add(hid);
-                else _heldHids.Remove(hid);
-                ArmDeadmanLocked();
-            }
-            List<INPUT> list = new List<INPUT>(1);
-            list.Add(MakeKey(vk, 0, flags));
-            SendInputs(list);
+            byte mods = (byte)(ReadUInt16LE(data, 5) & 0xFF);
+            InjectKey(hid, down, mods);
             return;
         }
         if (op == 0x12 && len >= 3) {
@@ -566,18 +1349,7 @@ public static class PaneDeckWinInput {
             } catch {
                 return;
             }
-            for (int i = 0; i < text.Length; i++) {
-                char c = text[i];
-                if (c == 0x7f || (c < 0x20 && c != '\t' && c != '\n' && c != '\r')) return;
-            }
-            List<INPUT> list = new List<INPUT>(text.Length * 2);
-            for (int i = 0; i < text.Length; i++) {
-                ushort code = (ushort)text[i];
-                list.Add(MakeKey(0, code, KEYEVENTF_UNICODE));
-                list.Add(MakeKey(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
-            }
-            SendInputs(list);
-            lock (_stateLock) { ArmDeadmanLocked(); }
+            InjectTextUtf8(text);
             return;
         }
         if (op == 0x13 && len >= 2) {
@@ -589,17 +1361,7 @@ public static class PaneDeckWinInput {
                 if (hid < 0x04 || hid > 0xE7) return;
                 hids.Add(hid);
             }
-            List<INPUT> list = new List<INPUT>(count * 2);
-            for (int i = 0; i < hids.Count; i++) {
-                ushort vk = HidToWinVk(hids[i]);
-                if (vk != 0) list.Add(MakeKey(vk, 0, IsExtendedHid(hids[i]) ? KEYEVENTF_EXTENDEDKEY : 0u));
-            }
-            for (int i = hids.Count - 1; i >= 0; i--) {
-                ushort vk = HidToWinVk(hids[i]);
-                if (vk != 0) list.Add(MakeKey(vk, 0, KEYEVENTF_KEYUP | (IsExtendedHid(hids[i]) ? KEYEVENTF_EXTENDEDKEY : 0u)));
-            }
-            SendInputs(list);
-            lock (_stateLock) { ArmDeadmanLocked(); }
+            InjectCombo(hids);
         }
     }
 
@@ -609,11 +1371,11 @@ public static class PaneDeckWinInput {
         lock (_stateLock) {
             prior = _activeCts;
             _activeCts = myCts;
+            ReleaseAllLocked();
         }
         if (prior != null) {
             try { prior.Cancel(); } catch { }
         }
-        ReleaseAll();
         Task.Run(async delegate {
             await RunSessionAsync(ctx, myCts);
         });
@@ -631,49 +1393,72 @@ public static class PaneDeckWinInput {
                 using (MemoryStream ms = new MemoryStream()) {
                     WebSocketReceiveResult res = null;
                     bool overflow = false;
+                    int fragCount = 0;
                     do {
                         res = await ws.ReceiveAsync(new ArraySegment<byte>(chunk), myCts.Token);
                         if (res.MessageType == WebSocketMessageType.Close) {
                             break;
                         }
-                        if (ms.Length + res.Count > MAX_FRAME_BYTES) {
+                        fragCount++;
+                        if (ms.Length + res.Count > MAX_FRAME_BYTES || fragCount > MAX_WS_FRAGMENTS) {
                             overflow = true;
-                        } else if (res.Count > 0) {
+                            break;
+                        }
+                        if (res.Count > 0) {
                             ms.Write(chunk, 0, res.Count);
                         }
                     } while (!res.EndOfMessage);
 
                     if (res == null || res.MessageType == WebSocketMessageType.Close) break;
-                    if (overflow) continue;
+                    if (overflow) {
+                        try {
+                            if (ws.State == WebSocketState.Open) {
+                                using (CancellationTokenSource closeCts = new CancellationTokenSource(400)) {
+                                    await ws.CloseOutputAsync(WebSocketCloseStatus.MessageTooBig, "frame_too_large", closeCts.Token);
+                                }
+                            }
+                        } catch { }
+                        break;
+                    }
 
                     byte[] payload = ms.ToArray();
                     if (res.MessageType == WebSocketMessageType.Text) {
-                        string txt = Encoding.UTF8.GetString(payload);
-                        if (txt.IndexOf("release_all", StringComparison.OrdinalIgnoreCase) >= 0) {
-                            ReleaseAll();
-                        } else if (txt.IndexOf("ping", StringComparison.OrdinalIgnoreCase) >= 0) {
-                            lock (_stateLock) { ArmDeadmanLocked(); }
-                        }
+                        DispatchTextJsonFrame(payload);
                         continue;
                     }
 
-                    bool isReleaseAll = (payload.Length == 1 && payload[0] == 0x14);
+                    bool isReleaseFrame =
+                        (payload.Length == 1 && payload[0] == 0x14) ||
+                        (payload.Length == 5 && payload[0] == 0x10 && payload[2] == 0) ||
+                        (payload.Length == 7 && payload[0] == 0x11 && payload[3] == 0);
                     int nowTick = Environment.TickCount;
                     if (unchecked(nowTick - windowStart) >= 1000) {
                         windowStart = nowTick;
                         windowFrames = 0;
                     }
-                    if (!isReleaseAll && windowFrames >= MAX_FRAMES_PER_SEC) {
+                    if (!isReleaseFrame && windowFrames >= MAX_FRAMES_PER_SEC) {
                         continue;
                     }
-                    windowFrames++;
+                    if (!isReleaseFrame) {
+                        windowFrames++;
+                    }
                     DispatchBinaryFrame(payload, payload.Length);
                 }
             }
         } catch {
-            // Client disconnected or session replaced
+            // Client disconnected, handshake failed, or session replaced
+            if (ws == null) {
+                try { ctx.Response.StatusCode = 400; } catch { }
+                try { ctx.Response.Close(); } catch { }
+                try { ctx.Response.Abort(); } catch { }
+            }
         } finally {
-            ReleaseAll();
+            lock (_stateLock) {
+                if (ReferenceEquals(_activeCts, myCts)) {
+                    ReleaseAllLocked();
+                    _activeCts = null;
+                }
+            }
             if (ws != null) {
                 try {
                     if (ws.State == WebSocketState.Open || ws.State == WebSocketState.CloseReceived) {
@@ -681,9 +1466,6 @@ public static class PaneDeckWinInput {
                     }
                 } catch { }
                 try { ws.Dispose(); } catch { }
-            }
-            lock (_stateLock) {
-                if (_activeCts == myCts) _activeCts = null;
             }
             try { myCts.Dispose(); } catch { }
         }
@@ -715,20 +1497,70 @@ function Test-PrivateClientIp([System.Net.IPAddress]$addr) {
   return $false
 }
 
+$RelayConfig = [hashtable]::Synchronized(@{
+  RootDir               = $PSScriptRoot
+  AudioRoleFile         = Join-Path $PSScriptRoot "audio-role.txt"
+  DeskflowTaskName      = $DeskflowTaskName
+  AudioTaskName         = $AudioTaskName
+  AudioReceiverTaskName = $AudioReceiverTaskName
+  AllowPower            = [bool]$AllowPower
+  AllowInput            = [bool]$AllowInput
+  BlockedCodes          = @(4, 5, 6, 8, 10, 176)
+  MacCacheLock          = New-Object object
+  CachedMacInventory    = $null
+  CachedMacInventoryAt  = [DateTime]::MinValue
+})
+
 function Parse-Num([object]$raw) {
   if ($null -eq $raw) { return $null }
   $s = "$raw".Trim()
-  if ($s -match '^0[xX][0-9a-fA-F]+$') { return [Convert]::ToInt32($s, 16) }
-  if ($s -match '^\d+$') { return [int]$s }
+  if (-not $s) { return $null }
+  if ($s -match '^0[xX]([0-9a-fA-F]+)$') {
+    $hex = $Matches[1]
+    if ($hex.Length -gt 8) { return $null }
+    try {
+      $v64 = [Convert]::ToInt64($hex, 16)
+      if ($v64 -lt 0 -or $v64 -gt [int]::MaxValue) { return $null }
+      return [int]$v64
+    } catch {
+      return $null
+    }
+  }
+  if ($s -match '^\d+$') {
+    $out = 0
+    if ([int]::TryParse($s, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$out)) {
+      return $out
+    }
+    return $null
+  }
   return $null
 }
 
 function Read-JsonBody($req) {
   if (-not $req.HasEntityBody) { return @{} }
-  $reader = New-Object System.IO.StreamReader($req.InputStream, $req.ContentEncoding)
-  $text = $reader.ReadToEnd()
-  if (-not $text -or -not $text.Trim()) { return @{} }
-  return ($text | ConvertFrom-Json)
+  $maxBytes = 65536
+  if ($req.ContentLength64 -gt $maxBytes) {
+    throw [System.InvalidOperationException]::new("body_too_large")
+  }
+  $ms = New-Object System.IO.MemoryStream
+  $buf = New-Object byte[] 4096
+  try {
+    while ($true) {
+      $read = $req.InputStream.Read($buf, 0, $buf.Length)
+      if ($read -le 0) { break }
+      if (($ms.Length + $read) -gt $maxBytes) {
+        throw [System.InvalidOperationException]::new("body_too_large")
+      }
+      $ms.Write($buf, 0, $read)
+    }
+    if ($ms.Length -eq 0) { return @{} }
+    $utf8 = New-Object System.Text.UTF8Encoding($false, $true)
+    $text = $utf8.GetString($ms.ToArray())
+    if (-not $text -or -not $text.Trim()) { return @{} }
+    return ($text | ConvertFrom-Json)
+  } finally {
+    $ms.Dispose()
+  }
 }
 
 function Write-Json($resp, [int]$status, $obj) {
@@ -737,7 +1569,7 @@ function Write-Json($resp, [int]$status, $obj) {
     $resp.ContentType = "application/json; charset=utf-8"
     $resp.Headers["Cache-Control"] = "no-store"
     $resp.Headers["X-Content-Type-Options"] = "nosniff"
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Compress))
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Depth 6 -Compress))
     $resp.ContentLength64 = $bytes.Length
     $resp.OutputStream.Write($bytes, 0, $bytes.Length)
     $resp.OutputStream.Close()
@@ -784,21 +1616,50 @@ function Find-PreferredPlaybackRender {
   $physical = @($devices | Where-Object {
     $_.name -notlike "*VB-Audio*" -and $_.desc -notlike "*CABLE*" -and $_.name -notlike "*Steam Streaming*"
   })
-  if ($TargetHint) {
-    $tokens = @($TargetHint -split '\s+' | Where-Object { $_.Length -ge 3 })
+  $hint = if ($TargetHint) { $TargetHint.Trim() } else { "" }
+  if ($hint) {
+    # Tier 1: Exact case-insensitive match on friendlyName, name, or desc
     foreach ($dev in $physical) {
-      if ($dev.friendlyName -like "*$TargetHint*" -or $dev.name -like "*$TargetHint*" -or $dev.desc -like "*$TargetHint*") {
+      if ($dev.friendlyName.Equals($hint, [System.StringComparison]::OrdinalIgnoreCase) -or
+          $dev.name.Equals($hint, [System.StringComparison]::OrdinalIgnoreCase) -or
+          $dev.desc.Equals($hint, [System.StringComparison]::OrdinalIgnoreCase)) {
         return $dev
       }
     }
-    foreach ($tok in $tokens) {
+    # Tier 2: Full-string substring match (immune to wildcard metacharacters like [ ])
+    foreach ($dev in $physical) {
+      if ($dev.friendlyName.IndexOf($hint, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+          $dev.name.IndexOf($hint, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+          $dev.desc.IndexOf($hint, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        return $dev
+      }
+    }
+    # Tier 3: Scored non-generic token match (excludes generic words like "Audio", "USB", "Device")
+    $genericTokens = @("audio", "usb", "dac", "device", "speaker", "speakers", "headphone", "headphones", "display", "output", "sound", "high", "definition", "realtek", "nvidia", "intel", "amd", "microsoft", "system", "default")
+    $tokens = @($hint -split '[\s()\[\],._-]+' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object {
+      $_.Length -ge 4 -and ($genericTokens -notcontains $_)
+    } | Select-Object -Unique)
+    if ($tokens.Count -gt 0) {
+      $bestDev = $null
+      $bestScore = 0
       foreach ($dev in $physical) {
-        if ($dev.friendlyName -like "*$tok*") {
-          return $dev
+        $score = 0
+        foreach ($tok in $tokens) {
+          if ($dev.friendlyName.IndexOf($tok, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $score += $tok.Length
+          }
         }
+        if ($score -gt $bestScore) {
+          $bestScore = $score
+          $bestDev = $dev
+        }
+      }
+      if ($null -ne $bestDev) {
+        return $bestDev
       }
     }
   }
+  # Tier 4: Preferred external monitor / USB DAC patterns
   foreach ($pat in @("*USB Audio*", "*USB DAC*", "*PHL*", "*HDMI*", "*DisplayPort*")) {
     foreach ($dev in $physical) {
       if ($dev.friendlyName -like $pat) {
@@ -816,8 +1677,41 @@ function Normalize-SonoBusCmdPassword {
   return [Regex]::Replace($Raw, '(-p\s+")''([^''"\r\n]+)''(")', '$1$2$3')
 }
 
+function Write-SafeSonoBusLauncherCmd {
+  param(
+    [string]$CmdPath,
+    [string]$ServerAddr,
+    [string]$GroupName,
+    [string]$GroupPassword,
+    [string]$UserName,
+    [string]$SetupPath,
+    [string]$LogPath
+  )
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  $hostB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($ServerAddr))
+  $grpB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($GroupName))
+  $pwB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($GroupPassword))
+  $usrB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($UserName))
+  $psSetup = $SetupPath.Replace("'", "''").Replace("%", "%%")
+  $cmdLog = $LogPath.Replace("%", "%%")
+  $pwPart = if ($GroupPassword) { " -p '+(& `$f (& `$d '$pwB64'))+'" } else { " " }
+  $psLine = "`$q=[char]34; `$d={param(`$b)[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(`$b))}; `$f={param(`$a)`$q+([Regex]::Replace(`$a,'(\\*)'+`$q,'`$1`$1\'+`$q)-replace '(\\*)$','`$1`$1') + `$q}; `$psi=New-Object System.Diagnostics.ProcessStartInfo; `$psi.FileName='C:\Program Files\SonoBus\SonoBus.exe'; `$psi.UseShellExecute=`$false; `$psi.Arguments=('--headless -c '+(& `$f (& `$d '$hostB64'))+' -g '+(& `$f (& `$d '$grpB64'))+'$pwPart -n '+(& `$f (& `$d '$usrB64'))+' -l '+(& `$f '$psSetup')); `$p=[System.Diagnostics.Process]::Start(`$psi); `$p.WaitForExit(); exit `$p.ExitCode"
+  $cmdBody = "@echo off`r`nsetlocal DisableDelayedExpansion`r`npowershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"$psLine`" > `"$cmdLog`" 2>&1`r`n"
+  [System.IO.File]::WriteAllText($CmdPath, $cmdBody, $utf8NoBom)
+}
+
 function Ensure-WindowsReceiverPreset {
-  param([string]$OutputFriendlyName = "")
+  param(
+    [string]$OutputFriendlyName = "",
+    [int]$UdpPort = 10996,
+    [string]$ServerHost = "",
+    [int]$ServerPort = 10999,
+    [string]$GroupName = "panedeck-lan-audio",
+    [string]$GroupPassword = "",
+    [string]$UserName = $env:COMPUTERNAME
+  )
+  if ($UdpPort -lt 1024 -or $UdpPort -gt 65535) { $UdpPort = 10996 }
+  if ($ServerPort -lt 1 -or $ServerPort -gt 65535) { $ServerPort = 10999 }
   $sbDir = Join-Path $env:APPDATA "SonoBus"
   if (-not (Test-Path $sbDir)) {
     New-Item -ItemType Directory -Path $sbDir -Force | Out-Null
@@ -832,7 +1726,8 @@ function Ensure-WindowsReceiverPreset {
     $inChans = "11"
   }
   $safeIn = [System.Security.SecurityElement]::Escape($inDevName)
-  $safeUser = [System.Security.SecurityElement]::Escape($env:COMPUTERNAME)
+  $safeUser = [System.Security.SecurityElement]::Escape($(if ($UserName) { $UserName } else { $env:COMPUTERNAME }))
+  $safeUdpPort = [System.Security.SecurityElement]::Escape("$UdpPort")
   $filterXml = @"
 <?xml version="1.0" encoding="UTF-8"?>
 <SonoBusAoO>
@@ -851,7 +1746,7 @@ function Ensure-WindowsReceiverPreset {
   <PARAM id="dynamicresampling" value="1.0"/>
   <PARAM id="reconnectlast" value="0.0"/>
   <PARAM id="defPeerLevel" value="1.0"/>
-  <ExtraState UseUdpPort="10996" ChangeQualForAll="1" ChangeRecvQualForAll="1" reconnServLoss="1" lastUsername="$safeUser"/>
+  <ExtraState UseUdpPort="$safeUdpPort" ChangeQualForAll="1" ChangeRecvQualForAll="1" reconnServLoss="1" lastUsername="$safeUser"/>
 </SonoBusAoO>
 "@
   $escapedFilter = [System.Security.SecurityElement]::Escape($filterXml)
@@ -873,23 +1768,39 @@ function Ensure-WindowsReceiverPreset {
   </VALUE>
 </PROPERTIES>
 "@
-  [System.IO.File]::WriteAllText($presetPath, $setupXml, (New-Object System.Text.UTF8Encoding($false)))
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($presetPath, $setupXml, $utf8NoBom)
 
-  # Ensure receiver cmd/vbs helper exists based on existing sender cmd (reusing exact server/group/password)
-  $senderCmd = Join-Path $PSScriptRoot "run-sonobus-sender.cmd"
-  $receiverCmd = Join-Path $PSScriptRoot "run-sonobus-receiver.cmd"
-  $receiverVbs = Join-Path $PSScriptRoot "run-sonobus-receiver.vbs"
+  # Ensure receiver cmd/vbs helper exists (derived from sender cmd if present, or standalone if sender cmd is absent)
+  $rootDir = $RelayConfig.RootDir
+  $senderCmd = Join-Path $rootDir "run-sonobus-sender.cmd"
+  $receiverCmd = Join-Path $rootDir "run-sonobus-receiver.cmd"
+  $receiverVbs = Join-Path $rootDir "run-sonobus-receiver.vbs"
   if (Test-Path $senderCmd) {
     $raw = Get-Content -Raw -Path $senderCmd
     $cleanRaw = Normalize-SonoBusCmdPassword -Raw $raw
     if ($cleanRaw -ne $raw) {
-      [System.IO.File]::WriteAllText($senderCmd, $cleanRaw, (New-Object System.Text.UTF8Encoding($false)))
+      [System.IO.File]::WriteAllText($senderCmd, $cleanRaw, $utf8NoBom)
     }
-    $recvRaw = $cleanRaw.Replace("display-audio-sender.sonobus", "display-audio-receiver.sonobus").Replace("sonobus-sender.log", "sonobus-receiver.log")
-    [System.IO.File]::WriteAllText($receiverCmd, $recvRaw, (New-Object System.Text.UTF8Encoding($false)))
-    $vbs = "Set sh = CreateObject(""WScript.Shell"")`r`nsh.Run """"""$receiverCmd"""""", 0, False`r`n"
-    [System.IO.File]::WriteAllText($receiverVbs, $vbs, (New-Object System.Text.UTF8Encoding($false)))
+    $recvRaw = $cleanRaw.Replace("display-audio-sender.sonobus", "display-audio-receiver.sonobus").Replace("panedeck-audio-sender.sonobus", "display-audio-receiver.sonobus").Replace("sonobus-sender.log", "sonobus-receiver.log")
+    [System.IO.File]::WriteAllText($receiverCmd, $recvRaw, $utf8NoBom)
+  } elseif (-not (Test-Path $receiverCmd) -or $ServerHost -or $GroupPassword) {
+    $effHost = if ($ServerHost) { $ServerHost } else { "127.0.0.1" }
+    $effGroup = if ($GroupName) { $GroupName } else { "panedeck-lan-audio" }
+    $effPw = $GroupPassword
+    if (-not $effPw) {
+      foreach ($secCand in @((Join-Path $rootDir "audio-secret.txt"), (Join-Path $rootDir "secret"))) {
+        if (Test-Path $secCand) {
+          $effPw = (Get-Content -Raw -Path $secCand -ErrorAction SilentlyContinue).Trim()
+          if ($effPw) { break }
+        }
+      }
+    }
+    $recvLog = Join-Path $sbDir "sonobus-receiver.log"
+    Write-SafeSonoBusLauncherCmd -CmdPath $receiverCmd -ServerAddr "${effHost}:${ServerPort}" -GroupName $effGroup -GroupPassword $effPw -UserName $(if ($UserName) { $UserName } else { $env:COMPUTERNAME }) -SetupPath $presetPath -LogPath $recvLog
   }
+  $vbs = "Set sh = CreateObject(""WScript.Shell"")`r`nsh.Run """"""$receiverCmd"""""", 0, False`r`n"
+  [System.IO.File]::WriteAllText($receiverVbs, $vbs, $utf8NoBom)
   return $presetPath
 }
 
@@ -910,8 +1821,12 @@ function Find-CaptureId {
   return $null
 }
 
+function Get-InteractiveDeskflowCore {
+  return @(Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 })
+}
+
 function Get-KvmSnapshot {
-  $proc = Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue | Select-Object -First 1
+  $proc = Get-InteractiveDeskflowCore | Select-Object -First 1
   return @{
     ok        = $true
     running   = ($null -ne $proc)
@@ -920,31 +1835,57 @@ function Get-KvmSnapshot {
   }
 }
 
-$audioRoleFile = Join-Path $PSScriptRoot "audio-role.txt"
-
 function Get-AudioRole {
-  if (Test-Path $audioRoleFile) {
-    $r = (Get-Content -Raw -Path $audioRoleFile -ErrorAction SilentlyContinue).Trim()
+  $roleFile = $RelayConfig.AudioRoleFile
+  if (Test-Path $roleFile) {
+    $r = (Get-Content -Raw -Path $roleFile -ErrorAction SilentlyContinue).Trim()
     if ($r -eq "win-to-mac" -or $r -eq "mac-to-win") { return $r }
   }
   return $null
 }
 
 function Get-AudioSnapshot {
-  $proc = Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Select-Object -First 1
+  $proc = Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 } | Select-Object -First 1
   $defId = [PaneDeckWinNative]::GetDefaultRenderId()
   $cableCheck = Find-RenderId -DescMatch "CABLE Input" -NameMatch "VB-Audio Virtual Cable"
   $activeDevs = Get-ActiveRenderDevices
   $defDev = $activeDevs | Where-Object { $_.id -eq $defId } | Select-Object -First 1
   return @{
-    ok               = $true
-    running          = ($null -ne $proc)
-    pid              = if ($proc) { $proc.Id } else { $null }
-    sessionId        = if ($proc) { $proc.SessionId } else { $null }
-    defaultRenderId  = $defId
+    ok                = $true
+    running           = ($null -ne $proc)
+    pid               = if ($proc) { $proc.Id } else { $null }
+    sessionId         = if ($proc) { $proc.SessionId } else { $null }
+    defaultRenderId   = $defId
     defaultRenderName = if ($defDev) { $defDev.friendlyName } else { "" }
-    usingCableInput  = ([bool]$cableCheck -and $defId -eq $cableCheck)
-    direction        = if ($proc) { Get-AudioRole } else { $null }
+    usingCableInput   = ([bool]$cableCheck -and $defId -eq $cableCheck)
+    direction         = if ($proc) { Get-AudioRole } else { $null }
+  }
+}
+
+function Start-AudioTaskOrVbs {
+  param([string[]]$TaskNames, [string]$VbsFileName)
+  foreach ($tn in $TaskNames) {
+    if (-not $tn) { continue }
+    $t = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+    if ($t) {
+      Start-ScheduledTask -TaskName $tn
+      return $true
+    }
+  }
+  $vbsPath = Join-Path $RelayConfig.RootDir $VbsFileName
+  if (Test-Path $vbsPath) {
+    Start-Process -FilePath "wscript.exe" -ArgumentList "`"$vbsPath`"" -WindowStyle Hidden
+    return $true
+  }
+  return $false
+}
+
+function Stop-AudioTasks {
+  param([string[]]$TaskNames)
+  foreach ($tn in $TaskNames) {
+    if ($tn) {
+      Stop-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+    }
   }
 }
 
@@ -1019,13 +1960,16 @@ function Get-OpenRemotePorts {
   return $found
 }
 
-$script:cachedMacInventory = $null
-$script:cachedMacInventoryAt = [DateTime]::MinValue
-
 function Get-LocalMacInventory([switch]$Force) {
   $now = [DateTime]::UtcNow
-  if (-not $Force -and $null -ne $script:cachedMacInventory -and (($now - $script:cachedMacInventoryAt).TotalSeconds -lt 60)) {
-    return $script:cachedMacInventory
+  $lockObj = $RelayConfig.MacCacheLock
+  [System.Threading.Monitor]::Enter($lockObj)
+  try {
+    if (-not $Force -and $null -ne $RelayConfig.CachedMacInventory -and (($now - $RelayConfig.CachedMacInventoryAt).TotalSeconds -lt 60)) {
+      return $RelayConfig.CachedMacInventory
+    }
+  } finally {
+    [System.Threading.Monitor]::Exit($lockObj)
   }
   $list = @()
   try {
@@ -1060,8 +2004,13 @@ function Get-LocalMacInventory([switch]$Force) {
     }
   } catch { }
   if ($list.Count -gt 0) {
-    $script:cachedMacInventory = $list
-    $script:cachedMacInventoryAt = $now
+    [System.Threading.Monitor]::Enter($lockObj)
+    try {
+      $RelayConfig.CachedMacInventory = $list
+      $RelayConfig.CachedMacInventoryAt = $now
+    } finally {
+      [System.Threading.Monitor]::Exit($lockObj)
+    }
   }
   return $list
 }
@@ -1093,156 +2042,98 @@ function Send-MagicPacketBurst([string]$Mac, [string]$BroadcastIp, [int]$WolPort
   }
 }
 
-$blockedCodes = @(4, 5, 6, 8, 10, 176)
-
-$listener = New-Object System.Net.HttpListener
-$prefix = "http://+:$Port/"
-try {
-  $listener.Prefixes.Add($prefix)
-  $listener.Start()
-} catch {
-  Write-Warning "Could not bind $prefix (run setup-peer-relay.ps1 as Admin to grant URL ACL). Falling back to localhost."
-  $listener = New-Object System.Net.HttpListener
-  $listener.Prefixes.Add("http://localhost:$Port/")
-  $listener.Start()
-}
-
-Write-Host "PaneDeck Peer Relay v3.3.0 listening on port $Port (DDC + Batch VCP + KVM + Audio; token enforced: $([bool]$resolvedToken))"
-
-while ($listener.IsListening) {
-  try {
-    $ctx = $listener.GetContext()
-  } catch [System.Net.HttpListenerException] {
-    if (-not $listener.IsListening) { break }
-    continue
-  } catch {
-    continue
-  }
+function Invoke-SlowRelayRoute($ctx) {
+  $ErrorActionPreference = "Stop"
   $req = $ctx.Request
   $resp = $ctx.Response
+  $method = $req.HttpMethod
+  $path = $req.Url.AbsolutePath
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
   try {
-    $remoteIp = $req.RemoteEndPoint.Address
-    if (-not (Test-PrivateClientIp $remoteIp)) {
-      Write-Json $resp 403 @{ ok = $false; error = "forbidden_client_ip" }
-      continue
-    }
-
-    if ($resolvedToken) {
-      $provided = $req.Headers["X-Relay-Token"]
-      if (-not [PaneDeckWinNative]::ConstantTimeTokenEquals($provided, $resolvedToken)) {
-        Write-Json $resp 401 @{ ok = $false; error = "unauthorized" }
-        continue
-      }
-    }
-
-    $method = $req.HttpMethod
-    $path = $req.Url.AbsolutePath
-
-    if ($method -eq "GET" -and $path -eq "/health") {
-      $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
-      if ($AllowPower) { $caps += "power" }
-      if ($AllowInput) { $caps += "input" }
-      Write-Json $resp 200 @{
-        ok           = $true
-        host         = $env:COMPUTERNAME
-        os           = "windows"
-        version      = "3.5.0"
-        capabilities = $caps
-      }
-      continue
-    }
-
-    if ($method -eq "GET" -and $path -eq "/remote/health") {
-      $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
-      $powerCaps = @()
-      if ($AllowPower) {
-        $caps += "power"
-        $powerCaps = @("lock", "sleep", "reboot", "shutdown")
-      }
-      if ($AllowInput) {
-        $caps += "input"
-      }
-      $openPorts = @(Get-OpenRemotePorts)
-      $streamUp = ($openPorts.Count -gt 0) -or [bool]$AllowInput
-      $logonUi = Get-Process -Name "LogonUI" -ErrorAction SilentlyContinue | Select-Object -First 1
-      Write-Json $resp 200 @{
-        ok                = $true
-        host              = $env:COMPUTERNAME
-        os                = "windows"
-        version           = "3.5.0"
-        capabilities      = $caps
-        macAddresses      = @(Get-LocalMacInventory)
-        powerCapabilities = $powerCaps
-        inputEnabled      = [bool]$AllowInput
-        openRemotePorts   = $openPorts
-        remoteReady       = [bool]$streamUp
-        lockScreenActive  = ($null -ne $logonUi)
-      }
-      continue
-    }
-
-    if ($path -eq "/input/stream") {
-      if (-not $AllowInput) {
-        Write-Json $resp 403 @{ ok = $false; error = "input_disabled" }
-        continue
-      }
-      if (-not $req.IsWebSocketRequest) {
-        Write-Json $resp 400 @{ ok = $false; error = "websocket_required" }
-        continue
-      }
-      [PaneDeckWinInput]::AcceptAsync($ctx)
-      continue
-    }
-
     if ($method -eq "POST" -and $path -eq "/wol") {
       $body = Read-JsonBody $req
       $mac = Normalize-ValidWolMac "$($body.mac)"
       if (-not $mac) {
         Write-Json $resp 400 @{ ok = $false; error = "invalid_mac" }
-        continue
+        return
       }
       $bcast = Normalize-ValidBroadcastIpv4 "$($body.broadcast)"
       if (-not $bcast) {
         Write-Json $resp 400 @{ ok = $false; error = "invalid_broadcast_ip" }
-        continue
+        return
       }
-      $wolPort = if ($null -ne $body.port) { [int]$body.port } else { 9 }
-      if ($wolPort -ne 7 -and $wolPort -ne 9) {
-        Write-Json $resp 400 @{ ok = $false; error = "invalid_wol_port" }
-        continue
+      $wolPort = 9
+      if ($null -ne $body.port) {
+        $pNum = Parse-Num $body.port
+        if ($null -eq $pNum -or ($pNum -ne 7 -and $pNum -ne 9)) {
+          Write-Json $resp 400 @{ ok = $false; error = "invalid_wol_port" }
+          return
+        }
+        $wolPort = $pNum
       }
-      $burst = if ($null -ne $body.burst) { [Math]::Max(1, [Math]::Min(5, [int]$body.burst)) } else { 3 }
+      $burst = 3
+      if ($null -ne $body.burst) {
+        $bNum = Parse-Num $body.burst
+        if ($null -eq $bNum) {
+          Write-Json $resp 400 @{ ok = $false; error = "invalid_wol_burst" }
+          return
+        }
+        $burst = [Math]::Max(1, [Math]::Min(5, $bNum))
+      }
       Send-MagicPacketBurst -Mac $mac -BroadcastIp $bcast -WolPort $wolPort -Burst $burst
       Write-Json $resp 200 @{ ok = $true; via = "windows-relay-wol"; mac = $mac; broadcast = $bcast; port = $wolPort; burst = $burst }
-      continue
+      return
     }
 
     if ($method -eq "POST" -and $path -eq "/power") {
-      if (-not $AllowPower) {
+      if (-not $RelayConfig.AllowPower) {
         Write-Json $resp 403 @{ ok = $false; error = "power_disabled" }
-        continue
+        return
       }
       $body = Read-JsonBody $req
       $act = "$($body.action)".Trim().ToLowerInvariant()
       if ($act -notin @("lock", "sleep", "reboot", "shutdown")) {
         Write-Json $resp 400 @{ ok = $false; error = "invalid_power_action" }
-        continue
+        return
       }
-      $delaySec = if ($null -ne $body.delaySec) { [Math]::Max(0, [Math]::Min(30, [int]$body.delaySec)) } else { 1 }
-      Write-Json $resp 200 @{ ok = $true; action = $act; delaySec = $delaySec; scheduled = $true }
+      $delaySec = 1
+      if ($null -ne $body.delaySec) {
+        $dNum = Parse-Num $body.delaySec
+        if ($null -eq $dNum) {
+          Write-Json $resp 400 @{ ok = $false; error = "invalid_delay_sec" }
+          return
+        }
+        $delaySec = [Math]::Max(0, [Math]::Min(30, $dNum))
+      }
+
       if ($act -eq "lock") {
         if ($delaySec -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(150, $delaySec * 1000)) }
-        [void][PaneDeckWinNative]::LockWorkStation()
-      } elseif ($act -eq "sleep") {
-        Start-Sleep -Milliseconds ([Math]::Max(250, $delaySec * 1000))
-        [void][PaneDeckWinNative]::SetSuspendState($false, $false, $false)
-      } elseif ($act -eq "reboot") {
-        Start-Process -FilePath "shutdown.exe" -ArgumentList @("/r", "/t", "$delaySec") -WindowStyle Hidden
-      } elseif ($act -eq "shutdown") {
-        Start-Process -FilePath "shutdown.exe" -ArgumentList @("/s", "/t", "$delaySec") -WindowStyle Hidden
+        $locked = [PaneDeckWinNative]::LockWorkStation()
+        if (-not $locked) {
+          Write-Json $resp 500 @{ ok = $false; error = "lock_workstation_failed" }
+          return
+        }
+        Write-Json $resp 200 @{ ok = $true; action = $act; delaySec = $delaySec; scheduled = $true }
+        return
       }
-      continue
+
+      if ($act -eq "reboot" -or $act -eq "shutdown") {
+        $flag = if ($act -eq "reboot") { "/r" } else { "/s" }
+        $proc = Start-Process -FilePath "shutdown.exe" -ArgumentList @($flag, "/t", "$delaySec") -WindowStyle Hidden -PassThru
+        if ($null -eq $proc) {
+          Write-Json $resp 500 @{ ok = $false; error = "shutdown_spawn_failed" }
+          return
+        }
+        Write-Json $resp 200 @{ ok = $true; action = $act; delaySec = $delaySec; scheduled = $true }
+        return
+      }
+
+      # Sleep freezes the OS; flush HTTP 200 cleanly first, then dispatch delayed sleep asynchronously.
+      $sleepDelayMs = [Math]::Max(250, $delaySec * 1000)
+      Write-Json $resp 200 @{ ok = $true; action = $act; delaySec = $delaySec; scheduled = $true }
+      [PaneDeckWinNative]::ScheduleSleepAsync($sleepDelayMs)
+      return
     }
 
     # ── DDC / VCP ────────────────────────────────────────────────────────────
@@ -1250,60 +2141,87 @@ while ($listener.IsListening) {
       $code = Parse-Num $req.QueryString["code"]
       if ($null -eq $code -or $code -lt 0 -or $code -gt 255) {
         Write-Json $resp 400 @{ ok = $false; error = "invalid_code" }
-        continue
+        return
       }
+      $svcIdx = -1
+      $svcRaw = $req.QueryString["serviceIndex"]
+      if (-not $svcRaw) { $svcRaw = $req.QueryString["service"] }
+      if ($svcRaw) {
+        $parsedSvc = Parse-Num $svcRaw
+        if ($null -eq $parsedSvc -or $parsedSvc -lt 0 -or $parsedSvc -gt 63) {
+          Write-Json $resp 400 @{ ok = $false; error = "invalid_service_index" }
+          return
+        }
+        $svcIdx = $parsedSvc
+      }
+      [int]$resolvedIdx = -1
       [uint32]$cur = 0
       [uint32]$maxv = 0
       [string]$err = ""
-      $ok = [PaneDeckWinNative]::GetVcpFirst([byte]$code, [ref]$cur, [ref]$maxv, [ref]$err)
+      $ok = [PaneDeckWinNative]::GetVcp([byte]$code, [int]$svcIdx, [ref]$resolvedIdx, [ref]$cur, [ref]$maxv, [ref]$err)
       if ($ok) {
-        Write-Json $resp 200 @{ ok = $true; code = $code; current = $cur; max = $maxv }
+        Write-Json $resp 200 @{ ok = $true; code = $code; current = $cur; max = $maxv; serviceIndex = $resolvedIdx }
       } else {
         Write-Json $resp 502 @{ ok = $false; error = $err }
       }
-      continue
+      return
     }
 
     if ($method -eq "GET" -and $path -eq "/vcp/batch") {
       $codesRaw = $req.QueryString["codes"]
       if (-not $codesRaw) {
         Write-Json $resp 400 @{ ok = $false; error = "missing_codes" }
-        continue
+        return
+      }
+      $svcIdx = -1
+      $svcRaw = $req.QueryString["serviceIndex"]
+      if (-not $svcRaw) { $svcRaw = $req.QueryString["service"] }
+      if ($svcRaw) {
+        $parsedSvc = Parse-Num $svcRaw
+        if ($null -eq $parsedSvc -or $parsedSvc -lt 0 -or $parsedSvc -gt 63) {
+          Write-Json $resp 400 @{ ok = $false; error = "invalid_service_index" }
+          return
+        }
+        $svcIdx = $parsedSvc
       }
       $tokens = @($codesRaw -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })
       if ($tokens.Count -eq 0 -or $tokens.Count -gt 16) {
         Write-Json $resp 400 @{ ok = $false; error = "invalid_codes" }
-        continue
+        return
       }
-      $values = @{}
       $seen = @{}
-      $okCount = 0
-      $lastErr = ""
+      $codeList = New-Object System.Collections.Generic.List[byte]
       foreach ($tok in $tokens) {
         $code = Parse-Num $tok
         if ($null -eq $code -or $code -lt 0 -or $code -gt 255) { continue }
         $hexKey = "0x" + ([int]$code).ToString("X2")
         if ($seen.ContainsKey($hexKey)) { continue }
         $seen[$hexKey] = $true
-        [uint32]$cur = 0
-        [uint32]$maxv = 0
-        [string]$err = ""
-        $ok = [PaneDeckWinNative]::GetVcpFirst([byte]$code, [ref]$cur, [ref]$maxv, [ref]$err)
-        if ($ok) {
-          $values[$hexKey] = @{ ok = $true; code = $code; current = $cur; max = $maxv }
+        $codeList.Add([byte]$code)
+      }
+      if ($codeList.Count -eq 0) {
+        Write-Json $resp 400 @{ ok = $false; error = "invalid_codes" }
+        return
+      }
+      [int]$resolvedIdx = -1
+      [string]$err = ""
+      $rawMap = [PaneDeckWinNative]::GetVcpBatch($codeList.ToArray(), [int]$svcIdx, [ref]$resolvedIdx, [ref]$err)
+      $values = @{}
+      $okCount = 0
+      foreach ($c in $codeList) {
+        if ($rawMap.ContainsKey($c)) {
+          $pair = $rawMap[$c]
+          $hexKey = "0x" + ([int]$c).ToString("X2")
+          $values[$hexKey] = @{ ok = $true; code = [int]$c; current = $pair[0]; max = $pair[1] }
           $okCount++
-        } else {
-          $lastErr = $err
         }
       }
-      if ($seen.Count -eq 0) {
-        Write-Json $resp 400 @{ ok = $false; error = "invalid_codes" }
-      } elseif ($okCount -gt 0) {
-        Write-Json $resp 200 @{ ok = $true; count = $okCount; values = $values }
+      if ($okCount -gt 0) {
+        Write-Json $resp 200 @{ ok = $true; count = $okCount; values = $values; serviceIndex = $resolvedIdx }
       } else {
-        Write-Json $resp 502 @{ ok = $false; count = 0; values = $values; error = $(if ($lastErr) { $lastErr } else { "vcp_batch_failed" }) }
+        Write-Json $resp 502 @{ ok = $false; count = 0; values = $values; error = $(if ($err) { $err } else { "vcp_batch_failed" }) }
       }
-      continue
+      return
     }
 
     if ($method -eq "POST" -and $path -eq "/vcp") {
@@ -1312,42 +2230,65 @@ while ($listener.IsListening) {
       $val = Parse-Num $body.value
       if ($null -eq $code -or $code -lt 0 -or $code -gt 255 -or $null -eq $val -or $val -lt 0 -or $val -gt 65535) {
         Write-Json $resp 400 @{ ok = $false; error = "invalid_code_or_value" }
-        continue
+        return
       }
-      if ($blockedCodes -contains $code) {
+      $svcIdx = -1
+      $svcProp = if ($null -ne $body.serviceIndex) { $body.serviceIndex } elseif ($null -ne $body.service) { $body.service } else { $null }
+      if ($null -ne $svcProp -and "$svcProp".Trim() -ne "") {
+        $parsedSvc = Parse-Num $svcProp
+        if ($null -eq $parsedSvc -or $parsedSvc -lt 0 -or $parsedSvc -gt 63) {
+          Write-Json $resp 400 @{ ok = $false; error = "invalid_service_index" }
+          return
+        }
+        $svcIdx = $parsedSvc
+      }
+      if ($RelayConfig.BlockedCodes -contains $code) {
         Write-Json $resp 400 @{ ok = $false; error = "blocked_reset_vcp" }
-        continue
+        return
       }
-      [int]$cnt = 0
+      [int]$resolvedIdx = -1
+      [bool]$verified = $false
+      [uint32]$cur = 0
+      [uint32]$maxv = 0
       [string]$err = ""
-      $ok = [PaneDeckWinNative]::SetVcpAll([byte]$code, [uint32]$val, [ref]$cnt, [ref]$err)
+      $ok = [PaneDeckWinNative]::SetVcp([byte]$code, [uint32]$val, [int]$svcIdx, [ref]$resolvedIdx, [ref]$verified, [ref]$cur, [ref]$maxv, [ref]$err)
       if ($ok) {
-        Write-Json $resp 200 @{ ok = $true; code = $code; written = $val; monitors = $cnt }
+        Write-Json $resp 200 @{
+          ok           = $true
+          code         = $code
+          written      = $val
+          verified     = $verified
+          current      = $cur
+          max          = $maxv
+          serviceIndex = $resolvedIdx
+          monitors     = 1
+        }
       } else {
         Write-Json $resp 502 @{ ok = $false; error = $err }
       }
-      continue
+      return
     }
 
     # ── DESKFLOW KVM CLIENT CONTROL ──────────────────────────────────────────
     if ($method -eq "GET" -and $path -eq "/kvm/status") {
       Write-Json $resp 200 (Get-KvmSnapshot)
-      continue
+      return
     }
 
     if ($method -eq "POST" -and $path -eq "/kvm/start") {
       $body = Read-JsonBody $req
       $forceRestart = [bool]$body.force
-      $existing = Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue | Select-Object -First 1
-      $alreadyRunning = ($null -ne $existing) -and (-not $forceRestart)
+      $deskflowTask = $RelayConfig.DeskflowTaskName
+      $existing = Get-InteractiveDeskflowCore
+      $alreadyRunning = ($existing.Count -gt 0) -and (-not $forceRestart)
       if (-not $alreadyRunning) {
-        if ($existing) {
-          Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          Stop-ScheduledTask -TaskName $DeskflowTaskName -ErrorAction SilentlyContinue
+        if ($existing.Count -gt 0) {
+          $existing | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-ScheduledTask -TaskName $deskflowTask -ErrorAction SilentlyContinue
           $stoppedOld = $false
           for ($i = 0; $i -lt 8; $i++) {
             Start-Sleep -Milliseconds 80
-            if (-not (Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue)) {
+            if ((Get-InteractiveDeskflowCore).Count -eq 0) {
               $stoppedOld = $true
               break
             }
@@ -1358,34 +2299,44 @@ while ($listener.IsListening) {
             $snap.action = "start"
             $snap.error = "process_restart_failed_check_runlevel"
             Write-Json $resp 500 $snap
-            continue
+            return
           }
         }
-        Start-ScheduledTask -TaskName $DeskflowTaskName
+        $dfTaskObj = Get-ScheduledTask -TaskName $deskflowTask -ErrorAction SilentlyContinue
+        if (-not $dfTaskObj) {
+          $snap = Get-KvmSnapshot
+          $snap.ok = $false
+          $snap.action = "start"
+          $snap.error = "deskflow_task_not_found"
+          Write-Json $resp 500 $snap
+          return
+        }
+        Start-ScheduledTask -TaskName $deskflowTask
         for ($i = 0; $i -lt 12; $i++) {
           Start-Sleep -Milliseconds 100
-          if (Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue) { break }
+          if ((Get-InteractiveDeskflowCore).Count -gt 0) { break }
         }
       }
       $snap = Get-KvmSnapshot
       $snap.action = "start"
       $snap.alreadyRunning = $alreadyRunning
-      $snap.restarted = [bool]($forceRestart -and $null -ne $existing)
+      $snap.restarted = [bool]($forceRestart -and $existing.Count -gt 0)
       Write-Json $resp 200 $snap
-      continue
+      return
     }
 
     if ($method -eq "POST" -and $path -eq "/kvm/stop") {
-      $existing = Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue
-      $alreadyStopped = ($null -eq $existing)
+      $deskflowTask = $RelayConfig.DeskflowTaskName
+      $existing = Get-InteractiveDeskflowCore
+      $alreadyStopped = ($existing.Count -eq 0)
       if (-not $alreadyStopped) {
         $existing | Stop-Process -Force -ErrorAction SilentlyContinue
       }
-      Stop-ScheduledTask -TaskName $DeskflowTaskName -ErrorAction SilentlyContinue
+      Stop-ScheduledTask -TaskName $deskflowTask -ErrorAction SilentlyContinue
       if (-not $alreadyStopped) {
         for ($i = 0; $i -lt 8; $i++) {
           Start-Sleep -Milliseconds 80
-          if (-not (Get-Process -Name "deskflow-core" -ErrorAction SilentlyContinue)) { break }
+          if ((Get-InteractiveDeskflowCore).Count -eq 0) { break }
         }
       }
       $snap = Get-KvmSnapshot
@@ -1398,13 +2349,13 @@ while ($listener.IsListening) {
       } else {
         Write-Json $resp 200 $snap
       }
-      continue
+      return
     }
 
     # ── 48 kHz AUDIO SENDER & COREAUDIO ROUTING ──────────────────────────────
     if ($method -eq "GET" -and $path -eq "/audio/status") {
       Write-Json $resp 200 (Get-AudioSnapshot)
-      continue
+      return
     }
 
     if ($method -eq "POST" -and $path -eq "/audio/start") {
@@ -1412,17 +2363,42 @@ while ($listener.IsListening) {
       $forceRestart = [bool]$body.force
       $direction = if ($body.direction -and "$($body.direction)".Trim() -eq "mac-to-win") { "mac-to-win" } else { "win-to-mac" }
       $targetDevice = if ($body.targetDevice) { "$($body.targetDevice)".Trim() } else { "" }
+      $winUdpPort = 10996
+      $rawPort = if ($null -ne $body.windowsUdpPort) { $body.windowsUdpPort } elseif ($null -ne $body.udpPort) { $body.udpPort } else { $null }
+      if ($null -ne $rawPort -and "$rawPort".Trim() -ne "") {
+        $parsedPort = Parse-Num $rawPort
+        if ($null -eq $parsedPort -or $parsedPort -lt 1024 -or $parsedPort -gt 65535) {
+          Write-Json $resp 400 @{ ok = $false; error = "invalid_udp_port" }
+          return
+        }
+        $winUdpPort = $parsedPort
+      }
+      $srvHost = if ($body.serverHost) { "$($body.serverHost)".Trim() } else { "" }
+      $srvPort = 10999
+      if ($null -ne $body.serverPort) {
+        $parsedSrvPort = Parse-Num $body.serverPort
+        if ($null -ne $parsedSrvPort -and $parsedSrvPort -ge 1 -and $parsedSrvPort -le 65535) {
+          $srvPort = $parsedSrvPort
+        }
+      }
+      $grpName = if ($body.groupName) { "$($body.groupName)".Trim() } else { "panedeck-lan-audio" }
+      $grpPass = if ($body.groupPassword) { "$($body.groupPassword)" } else { "" }
+      $usrName = if ($body.userName) { "$($body.userName)".Trim() } else { $env:COMPUTERNAME }
+
       $prevRole = Get-AudioRole
       if ($prevRole -and $prevRole -ne $direction) {
         $forceRestart = $true
       }
+      $senderTasks = @($RelayConfig.AudioTaskName, "SonoBus-Audio-Sender") | Select-Object -Unique
+      $receiverTasks = @($RelayConfig.AudioReceiverTaskName, "PaneDeck-Audio-Receiver") | Select-Object -Unique
+      $roleFile = $RelayConfig.AudioRoleFile
 
       if ($direction -eq "mac-to-win") {
         # Wait briefly for USB-migrated audio interface (matching targetDevice or USB Audio DAC) to enumerate
         $chosen = $null
         for ($i = 0; $i -lt 6; $i++) {
           $cand = Find-PreferredPlaybackRender -TargetHint $targetDevice
-          if ($cand -and ($cand.friendlyName -like "*USB Audio*" -or $cand.friendlyName -like "*USB DAC*" -or ($targetDevice -and $cand.friendlyName -like "*$targetDevice*"))) {
+          if ($cand -and ($cand.friendlyName -like "*USB Audio*" -or $cand.friendlyName -like "*USB DAC*" -or ($targetDevice -and $cand.friendlyName.IndexOf($targetDevice, [System.StringComparison]::OrdinalIgnoreCase) -ge 0))) {
             $chosen = $cand
             break
           }
@@ -1437,20 +2413,19 @@ while ($listener.IsListening) {
           [PaneDeckWinNative]::SetUnmutedOnly($chosen.id)
           $outFriendly = $chosen.friendlyName
         }
-        Ensure-WindowsReceiverPreset -OutputFriendlyName $outFriendly | Out-Null
-        [System.IO.File]::WriteAllText($audioRoleFile, "mac-to-win`n", (New-Object System.Text.UTF8Encoding($false)))
+        Ensure-WindowsReceiverPreset -OutputFriendlyName $outFriendly -UdpPort $winUdpPort -ServerHost $srvHost -ServerPort $srvPort -GroupName $grpName -GroupPassword $grpPass -UserName $usrName | Out-Null
+        [System.IO.File]::WriteAllText($roleFile, "mac-to-win`n", $utf8NoBom)
 
-        $existing = Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue
-        $alreadyRunning = ($null -ne $existing) -and (-not $forceRestart)
+        $existing = @(Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 })
+        $alreadyRunning = ($existing.Count -gt 0) -and (-not $forceRestart)
         if (-not $alreadyRunning) {
-          if ($existing) {
+          if ($existing.Count -gt 0) {
             $existing | Stop-Process -Force -ErrorAction SilentlyContinue
-            Stop-ScheduledTask -TaskName $AudioTaskName -ErrorAction SilentlyContinue
-            Stop-ScheduledTask -TaskName $AudioReceiverTaskName -ErrorAction SilentlyContinue
+            Stop-AudioTasks ($senderTasks + $receiverTasks)
             $stoppedOld = $false
             for ($i = 0; $i -lt 8; $i++) {
               Start-Sleep -Milliseconds 80
-              if (-not (Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue)) {
+              if (@(Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 }).Count -eq 0) {
                 $stoppedOld = $true
                 break
               }
@@ -1462,23 +2437,15 @@ while ($listener.IsListening) {
               $snap.direction = "mac-to-win"
               $snap.error = "process_restart_failed_check_runlevel"
               Write-Json $resp 500 $snap
-              continue
+              return
             }
           } else {
-            Stop-ScheduledTask -TaskName $AudioTaskName -ErrorAction SilentlyContinue
+            Stop-AudioTasks $senderTasks
           }
-          $recvTask = Get-ScheduledTask -TaskName $AudioReceiverTaskName -ErrorAction SilentlyContinue
-          if ($recvTask) {
-            Start-ScheduledTask -TaskName $AudioReceiverTaskName
-          } else {
-            $recvVbs = Join-Path $PSScriptRoot "run-sonobus-receiver.vbs"
-            if (Test-Path $recvVbs) {
-              Start-Process -FilePath "wscript.exe" -ArgumentList "`"$recvVbs`"" -WindowStyle Hidden
-            }
-          }
+          [void](Start-AudioTaskOrVbs -TaskNames $receiverTasks -VbsFileName "run-sonobus-receiver.vbs")
           for ($i = 0; $i -lt 12; $i++) {
             Start-Sleep -Milliseconds 100
-            if (Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue) { break }
+            if (@(Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 }).Count -gt 0) { break }
           }
         }
         $snap = Get-AudioSnapshot
@@ -1486,8 +2453,14 @@ while ($listener.IsListening) {
         $snap.direction = "mac-to-win"
         $snap.outputDeviceName = $outFriendly
         $snap.alreadyRunning = $alreadyRunning
-        Write-Json $resp 200 $snap
-        continue
+        if (-not $snap.running) {
+          $snap.ok = $false
+          $snap.error = "sonobus_failed_to_start"
+          Write-Json $resp 500 $snap
+        } else {
+          Write-Json $resp 200 $snap
+        }
+        return
       }
 
       # Default direction: win-to-mac (Windows captures CABLE Output -> sends 48 kHz PCM to Mac)
@@ -1503,27 +2476,26 @@ while ($listener.IsListening) {
         [PaneDeckWinNative]::SetUnityUnmuted($cableOut)
       }
       # Heal accidental stray inner single quotes in run-sonobus-sender.cmd (-p "'secret'" -> -p "secret")
-      $senderCmdPath = Join-Path $PSScriptRoot "run-sonobus-sender.cmd"
+      $senderCmdPath = Join-Path $RelayConfig.RootDir "run-sonobus-sender.cmd"
       if (Test-Path $senderCmdPath) {
         $rawSender = Get-Content -Raw -Path $senderCmdPath
         $cleanSender = Normalize-SonoBusCmdPassword -Raw $rawSender
         if ($cleanSender -ne $rawSender) {
-          [System.IO.File]::WriteAllText($senderCmdPath, $cleanSender, (New-Object System.Text.UTF8Encoding($false)))
+          [System.IO.File]::WriteAllText($senderCmdPath, $cleanSender, $utf8NoBom)
           $forceRestart = $true
         }
       }
-      [System.IO.File]::WriteAllText($audioRoleFile, "win-to-mac`n", (New-Object System.Text.UTF8Encoding($false)))
-      $existing = Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue
-      $alreadyRunning = ($null -ne $existing) -and (-not $forceRestart)
+      [System.IO.File]::WriteAllText($roleFile, "win-to-mac`n", $utf8NoBom)
+      $existing = @(Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 })
+      $alreadyRunning = ($existing.Count -gt 0) -and (-not $forceRestart)
       if (-not $alreadyRunning) {
-        if ($existing) {
+        if ($existing.Count -gt 0) {
           $existing | Stop-Process -Force -ErrorAction SilentlyContinue
-          Stop-ScheduledTask -TaskName $AudioTaskName -ErrorAction SilentlyContinue
-          Stop-ScheduledTask -TaskName $AudioReceiverTaskName -ErrorAction SilentlyContinue
+          Stop-AudioTasks ($senderTasks + $receiverTasks)
           $stoppedOld = $false
           for ($i = 0; $i -lt 8; $i++) {
             Start-Sleep -Milliseconds 80
-            if (-not (Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue)) {
+            if (@(Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 }).Count -eq 0) {
               $stoppedOld = $true
               break
             }
@@ -1535,44 +2507,53 @@ while ($listener.IsListening) {
             $snap.direction = "win-to-mac"
             $snap.error = "process_restart_failed_check_runlevel"
             Write-Json $resp 500 $snap
-            continue
+            return
           }
         } else {
-          Stop-ScheduledTask -TaskName $AudioReceiverTaskName -ErrorAction SilentlyContinue
+          Stop-AudioTasks $receiverTasks
         }
-        Start-ScheduledTask -TaskName $AudioTaskName
+        [void](Start-AudioTaskOrVbs -TaskNames $senderTasks -VbsFileName "run-sonobus-sender.vbs")
         for ($i = 0; $i -lt 12; $i++) {
           Start-Sleep -Milliseconds 100
-          if (Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue) { break }
+          if (@(Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 }).Count -gt 0) { break }
         }
       }
       $snap = Get-AudioSnapshot
       $snap.action = "start"
       $snap.direction = "win-to-mac"
       $snap.alreadyRunning = $alreadyRunning
-      Write-Json $resp 200 $snap
-      continue
+      if (-not $snap.running) {
+        $snap.ok = $false
+        $snap.error = "sonobus_failed_to_start"
+        Write-Json $resp 500 $snap
+      } else {
+        Write-Json $resp 200 $snap
+      }
+      return
     }
 
     if ($method -eq "POST" -and $path -eq "/audio/stop") {
       $body = Read-JsonBody $req
       $keepCable = [bool]$body.keepCable
       $targetDevice = if ($body.targetDevice) { "$($body.targetDevice)".Trim() } else { "" }
-      $existing = Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue
-      $alreadyStopped = ($null -eq $existing)
+      $senderTasks = @($RelayConfig.AudioTaskName, "SonoBus-Audio-Sender") | Select-Object -Unique
+      $receiverTasks = @($RelayConfig.AudioReceiverTaskName, "PaneDeck-Audio-Receiver") | Select-Object -Unique
+      $roleFile = $RelayConfig.AudioRoleFile
+
+      $existing = @(Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 })
+      $alreadyStopped = ($existing.Count -eq 0)
       if (-not $alreadyStopped) {
         $existing | Stop-Process -Force -ErrorAction SilentlyContinue
       }
-      Stop-ScheduledTask -TaskName $AudioTaskName -ErrorAction SilentlyContinue
-      Stop-ScheduledTask -TaskName $AudioReceiverTaskName -ErrorAction SilentlyContinue
+      Stop-AudioTasks ($senderTasks + $receiverTasks)
       if (-not $alreadyStopped) {
         for ($i = 0; $i -lt 8; $i++) {
           Start-Sleep -Milliseconds 80
-          if (-not (Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue)) { break }
+          if (@(Get-Process -Name "SonoBus" -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 }).Count -eq 0) { break }
         }
       }
-      if (Test-Path $audioRoleFile) {
-        Remove-Item -Path $audioRoleFile -Force -ErrorAction SilentlyContinue
+      if (Test-Path $roleFile) {
+        Remove-Item -Path $roleFile -Force -ErrorAction SilentlyContinue
       }
       $restoredMonitor = $false
       $restoredDeviceName = ""
@@ -1596,15 +2577,210 @@ while ($listener.IsListening) {
       } else {
         Write-Json $resp 200 $snap
       }
-      continue
+      return
     }
 
     Write-Json $resp 404 @{ ok = $false; error = "not_found" }
   } catch {
-    try {
-      Write-Json $resp 500 @{ ok = $false; error = $_.Exception.Message }
-    } catch {
-      try { $resp.Abort() } catch {}
+    $msg = $_.Exception.Message
+    if ($msg -eq "body_too_large") {
+      Write-Json $resp 413 @{ ok = $false; error = "payload_too_large" }
+    } elseif ($msg -match 'JSON|primitive|UTF8|Invalid JSON') {
+      Write-Json $resp 400 @{ ok = $false; error = "invalid_json" }
+    } else {
+      try {
+        Write-Json $resp 500 @{ ok = $false; error = $msg }
+      } catch {
+        try { $resp.Abort() } catch {}
+      }
     }
   }
+}
+
+$workerIss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+$workerIss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry("RelayConfig", $RelayConfig, "Shared relay configuration")))
+foreach ($fnName in @(
+  "Parse-Num",
+  "Read-JsonBody",
+  "Write-Json",
+  "Get-ActiveRenderDevices",
+  "Find-RenderId",
+  "Find-PreferredPlaybackRender",
+  "Normalize-SonoBusCmdPassword",
+  "Write-SafeSonoBusLauncherCmd",
+  "Ensure-WindowsReceiverPreset",
+  "Find-CaptureId",
+  "Get-InteractiveDeskflowCore",
+  "Get-KvmSnapshot",
+  "Get-AudioRole",
+  "Get-AudioSnapshot",
+  "Start-AudioTaskOrVbs",
+  "Stop-AudioTasks",
+  "Normalize-ValidWolMac",
+  "Normalize-ValidBroadcastIpv4",
+  "Send-MagicPacketBurst",
+  "Invoke-SlowRelayRoute"
+)) {
+  $fnDef = (Get-Item "Function:$fnName").Definition
+  $workerIss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fnName, $fnDef)))
+}
+
+$workerPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 8, $workerIss, $Host)
+$workerPool.ApartmentState = [System.Threading.ApartmentState]::MTA
+$workerPool.Open()
+$inFlightJobs = New-Object System.Collections.Generic.List[object]
+
+function Reap-CompletedRelayJobs($jobs) {
+  for ($i = $jobs.Count - 1; $i -ge 0; $i--) {
+    $j = $jobs[$i]
+    if ($j.Async.IsCompleted) {
+      try { [void]$j.Ps.EndInvoke($j.Async) } catch { }
+      try { $j.Ps.Dispose() } catch { }
+      $jobs.RemoveAt($i)
+    }
+  }
+}
+
+$listener = New-Object System.Net.HttpListener
+$prefix = "http://+:$Port/"
+try {
+  $listener.Prefixes.Add($prefix)
+  $listener.Start()
+} catch {
+  Write-Warning "Could not bind $prefix (run setup-peer-relay.ps1 as Admin to grant URL ACL). Falling back to localhost."
+  $listener = New-Object System.Net.HttpListener
+  $listener.Prefixes.Add("http://localhost:$Port/")
+  $listener.Start()
+}
+
+Write-Host "PaneDeck Peer Relay v3.6.0 listening on port $Port (Async RunspacePool + Serialized DXVA2 + KVM + Audio; token enforced: $([bool]$resolvedToken))"
+
+$ctxTask = $null
+try {
+  while ($listener.IsListening) {
+    Reap-CompletedRelayJobs $inFlightJobs
+    try {
+      if ($null -eq $ctxTask) {
+        $ctxTask = $listener.GetContextAsync()
+      }
+      if (-not $ctxTask.Wait(250)) {
+        continue
+      }
+      $ctx = $ctxTask.Result
+      $ctxTask = $null
+    } catch [System.AggregateException] {
+      $ctxTask = $null
+      if (-not $listener.IsListening) { break }
+      continue
+    } catch {
+      $ctxTask = $null
+      if (-not $listener.IsListening) { break }
+      continue
+    }
+
+    $req = $ctx.Request
+    $resp = $ctx.Response
+
+    try {
+      $remoteIp = $req.RemoteEndPoint.Address
+      if (-not (Test-PrivateClientIp $remoteIp)) {
+        Write-Json $resp 403 @{ ok = $false; error = "forbidden_client_ip" }
+        continue
+      }
+
+      if ($resolvedToken) {
+        $provided = $req.Headers["X-Relay-Token"]
+        if (-not [PaneDeckWinNative]::ConstantTimeTokenEquals($provided, $resolvedToken)) {
+          Write-Json $resp 401 @{ ok = $false; error = "unauthorized" }
+          continue
+        }
+      }
+
+      $method = $req.HttpMethod
+      $path = $req.Url.AbsolutePath
+
+      if ($method -eq "GET" -and $path -eq "/health") {
+        $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
+        if ($AllowPower) { $caps += "power" }
+        if ($AllowInput) { $caps += "input" }
+        Write-Json $resp 200 @{
+          ok           = $true
+          host         = $env:COMPUTERNAME
+          os           = "windows"
+          version      = "3.6.0"
+          capabilities = $caps
+        }
+        continue
+      }
+
+      if ($method -eq "GET" -and $path -eq "/remote/health") {
+        $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
+        $powerCaps = @()
+        if ($AllowPower) {
+          $caps += "power"
+          $powerCaps = @("lock", "sleep", "reboot", "shutdown")
+        }
+        if ($AllowInput) {
+          $caps += "input"
+        }
+        $openPorts = @(Get-OpenRemotePorts)
+        $streamUp = ($openPorts.Count -gt 0) -or [bool]$AllowInput
+        $logonUi = Get-Process -Name "LogonUI" -ErrorAction SilentlyContinue | Select-Object -First 1
+        Write-Json $resp 200 @{
+          ok                = $true
+          host              = $env:COMPUTERNAME
+          os                = "windows"
+          version           = "3.6.0"
+          capabilities      = $caps
+          macAddresses      = @(Get-LocalMacInventory)
+          powerCapabilities = $powerCaps
+          inputEnabled      = [bool]$AllowInput
+          openRemotePorts   = $openPorts
+          remoteReady       = [bool]$streamUp
+          lockScreenActive  = ($null -ne $logonUi)
+        }
+        continue
+      }
+
+      if ($path -eq "/input/stream") {
+        if (-not $AllowInput) {
+          Write-Json $resp 403 @{ ok = $false; error = "input_disabled" }
+          continue
+        }
+        if (-not $req.IsWebSocketRequest) {
+          Write-Json $resp 400 @{ ok = $false; error = "websocket_required" }
+          continue
+        }
+        [PaneDeckWinInput]::AcceptAsync($ctx)
+        continue
+      }
+
+      Reap-CompletedRelayJobs $inFlightJobs
+      if ($inFlightJobs.Count -ge 64) {
+        Write-Json $resp 503 @{ ok = $false; error = "relay_overloaded" }
+        continue
+      }
+
+      $ps = [PowerShell]::Create()
+      $ps.RunspacePool = $workerPool
+      [void]$ps.AddCommand("Invoke-SlowRelayRoute").AddArgument($ctx)
+      $async = $ps.BeginInvoke()
+      [void]$inFlightJobs.Add([PSCustomObject]@{ Ps = $ps; Async = $async })
+    } catch {
+      try {
+        Write-Json $resp 500 @{ ok = $false; error = $_.Exception.Message }
+      } catch {
+        try { $resp.Abort() } catch {}
+      }
+    }
+  }
+} finally {
+  foreach ($j in $inFlightJobs) {
+    try { $j.Ps.Stop() } catch { }
+    try { $j.Ps.Dispose() } catch { }
+  }
+  $inFlightJobs.Clear()
+  try { $workerPool.Close() } catch { }
+  try { $workerPool.Dispose() } catch { }
+  try { if ($listener.IsListening) { $listener.Stop() } } catch { }
 }

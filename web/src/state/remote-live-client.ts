@@ -2,6 +2,7 @@ import { toast } from "sonner";
 import type { MessageKey } from "../i18n";
 import type { RemoteProvider } from "../lib/api";
 import type { CreateRemoteSessionResponse } from "../lib/api-remote";
+import { deleteRemoteSession } from "../lib/api-remote";
 import { RemoteWebRtcClient, type RemoteDisplayInfo } from "../lib/remote/remote-webrtc-client";
 import type { RemoteLifecycleStatus } from "./remote-context-types";
 import {
@@ -56,6 +57,9 @@ export function createLiveRemoteClient(
           hooks.setErrorMessage(reason ?? "stream_error");
           hooks.setSessionId(null);
           hooks.setMinimized(false);
+          if (res.sessionId && reason !== "host_session_active") {
+            void deleteRemoteSession(res.sessionId).catch(() => undefined);
+          }
           toast.error(hooks.t(resolveRemoteErrorKey(reason ?? null)));
         } else if (nextState === "closed") {
           hooks.setStatus((cur) => (cur === "error" ? cur : "idle"));

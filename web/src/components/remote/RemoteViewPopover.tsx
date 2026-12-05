@@ -21,6 +21,11 @@ interface RemoteViewPopoverProps {
   onToggleAvoidNotch: (next: boolean) => void;
   loupeEnabled: boolean;
   onToggleLoupe: (next: boolean) => void;
+  naturalScroll: boolean;
+  onToggleNaturalScroll: (next: boolean) => void;
+  showTwoFingerPan?: boolean;
+  twoFingerPan?: boolean;
+  onToggleTwoFingerPan?: (next: boolean) => void;
 }
 
 /**
@@ -42,6 +47,11 @@ export function RemoteViewPopover({
   onToggleAvoidNotch,
   loupeEnabled,
   onToggleLoupe,
+  naturalScroll,
+  onToggleNaturalScroll,
+  showTwoFingerPan = false,
+  twoFingerPan = false,
+  onToggleTwoFingerPan,
 }: RemoteViewPopoverProps) {
   const { t } = useI18n();
 
@@ -91,17 +101,23 @@ export function RemoteViewPopover({
 
           {displayInfo.monitors.length > 1 && (
             <div className="flex flex-wrap gap-1.5">
-              {displayInfo.monitors.map((m, i) => (
-                <ActionButton
-                  key={m.id}
-                  variant={activeMonitorId === m.index ? "signal-soft" : "well"}
-                  size="xs"
-                  onClick={() => onSelectMonitor(m.index)}
-                  className="min-h-[36px] md:min-h-[30px]"
-                >
-                  {m.label || t("remote.displayLabel", { num: i + 1 })}
-                </ActionButton>
-              ))}
+              {displayInfo.monitors.map((m, i) => {
+                const monitorIdx =
+                  Number.isInteger(m.index) && m.index >= 0 && m.index < displayInfo.monitors.length
+                    ? m.index
+                    : i;
+                return (
+                  <ActionButton
+                    key={`${m.id}-${i}`}
+                    variant={activeMonitorId === monitorIdx ? "signal-soft" : "well"}
+                    size="xs"
+                    onClick={() => onSelectMonitor(monitorIdx)}
+                    className="min-h-[36px] md:min-h-[30px]"
+                  >
+                    {m.label || t("remote.displayLabel", { num: i + 1 })}
+                  </ActionButton>
+                );
+              })}
             </div>
           )}
 
@@ -130,6 +146,20 @@ export function RemoteViewPopover({
               onCheckedChange={onToggleLoupe}
               tone="signal"
             />
+            <SettingToggleRow
+              title={t("remote.naturalScroll")}
+              checked={naturalScroll}
+              onCheckedChange={onToggleNaturalScroll}
+              tone="signal"
+            />
+            {showTwoFingerPan && onToggleTwoFingerPan && (
+              <SettingToggleRow
+                title={t("remote.twoFingerPan")}
+                checked={twoFingerPan}
+                onCheckedChange={onToggleTwoFingerPan}
+                tone="lock"
+              />
+            )}
           </div>
         </Popover.Dialog>
       </Popover.Content>

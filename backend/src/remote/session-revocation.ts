@@ -1,6 +1,6 @@
 import { safeStringEqual } from "../auth-net";
 import type { RemoteProvider } from "../config";
-import { classifyExpiredSession } from "./session-lifecycle";
+import { classifyExpiredSession, discardPendingProviderFrames } from "./session-lifecycle";
 import {
   safeCloseSignalSocket,
   safeSendSignalJson,
@@ -21,7 +21,9 @@ export interface SessionRevocationContext {
   providerList: RemoteProviderAdapter[];
   idrRequested: Set<string>;
   dimmedHosts: Set<string>;
+  dimmedSessionIds: Set<string>;
   clipboardLimiter: SlidingRateLimiter;
+  iceRestartLimiter: SlidingRateLimiter;
   nowMs: () => number;
   deps: RemoteControllerDeps;
   bumpBearerTokenGen: () => void;
@@ -42,8 +44,10 @@ async function restoreDimmedHost(
   ctx: SessionRevocationContext,
   hostId: string,
   remoteSessionId: string,
-  virtualDisplay: boolean
+  virtualDisplay: boolean,
+  isClosingSession = false
 ): Promise<void> {
+  const wasSessionDimmed = isClosingSession ? ctx.dimmedSessionIds.delete(remoteSessionId) : false;
   if (!ctx.dimmedHosts.has(hostId)) return;
   const hasOtherDimmed = Array.from(ctx.sessions.values()).some(
     (s) =>
@@ -52,9 +56,10 @@ async function restoreDimmedHost(
       s.state !== "pending_auth" &&
       shouldDimPhysicalMonitor(s)
   );
-  if (hasOtherDimmed) return;
+  if (!isClosingSession && hasOtherDimmed) return;
+  if (isClosingSession && hasOtherDimmed && !wasSessionDimmed) return;
   if (!ctx.deps.onMonitorPowerSave) {
-    ctx.dimmedHosts.delete(hostId);
+    if (!hasOtherDimmed) ctx.dimmedHosts.delete(hostId);
     return;
   }
   try {
@@ -64,7 +69,7 @@ async function restoreDimmedHost(
       remoteSessionId,
       virtualDisplay,
     });
-    if (restored !== false) {
+    if (!hasOtherDimmed && restored !== false) {
       ctx.dimmedHosts.delete(hostId);
     }
   } catch {
@@ -76,12 +81,12 @@ async function maybeRestoreMonitorBrightness(
   ctx: SessionRevocationContext,
   rec: RemoteSessionRecord
 ): Promise<void> {
-  await restoreDimmedHost(ctx, rec.hostId, rec.remoteSessionId, isVirtualDisplaySession(rec));
+  await restoreDimmedHost(ctx, rec.hostId, rec.remoteSessionId, isVirtualDisplaySession(rec), true);
 }
 
 async function retryOrphanedDimmedHosts(ctx: SessionRevocationContext, reason: string): Promise<void> {
   for (const hostId of Array.from(ctx.dimmedHosts)) {
-    await restoreDimmedHost(ctx, hostId, reason, true);
+    await restoreDimmedHost(ctx, hostId, reason, true, false);
   }
 }
 
@@ -97,7 +102,9 @@ export async function terminateRemoteSession(
   ctx.sessions.delete(rec.remoteSessionId);
   ctx.idrRequested.delete(rec.remoteSessionId);
   ctx.clipboardLimiter.clearKey(rec.remoteSessionId);
+  ctx.iceRestartLimiter.clearKey(rec.remoteSessionId);
   ctx.ticketStore.clearForSession(rec.remoteSessionId);
+  discardPendingProviderFrames(rec.remoteSessionId);
 
   const sock = rec.signalSocket;
   rec.signalSocket = null;
@@ -156,6 +163,13 @@ export async function sweepExpiredSessions(ctx: SessionRevocationContext): Promi
   }
   if (terminatedAny) ctx.deps.onSessionsChanged?.("sweep_expired");
   await retryOrphanedDimmedHosts(ctx, "sweep_restore_retry");
+  if (ctx.deps.onRecoverPendingMonitorRestores) {
+    try {
+      await ctx.deps.onRecoverPendingMonitorRestores();
+    } catch {
+      // Keep sweep loop resilient; transient restore failures retry on next sweep
+    }
+  }
 }
 
 async function killMatchingSessions(

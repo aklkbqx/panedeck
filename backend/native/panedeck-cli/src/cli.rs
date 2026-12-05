@@ -149,8 +149,8 @@ pub enum Commands {
         broadcast: Option<String>,
         #[arg(long, help = "WoL UDP port (7 or 9; default: 9)")]
         port: Option<u16>,
-        #[arg(long, default_value_t = 3, help = "Direct WoL magic packet burst count (1-5)")]
-        burst: u8,
+        #[arg(long, help = "Direct WoL magic packet burst count (1-5, default: 3)")]
+        burst: Option<u8>,
         #[arg(long, help = "Wait until host network/agent responds (daemon mode)")]
         wait: bool,
         #[arg(long, help = "Wait until host streaming endpoint reaches remote_ready")]

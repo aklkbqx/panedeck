@@ -136,25 +136,55 @@ function detectMacKvmBinary(provider: KvmProvider, exists: (p: string) => boolea
 function holdMacDisplayWake(seconds = 14): () => void {
   const clamped = Math.max(2, Math.min(30, Math.round(seconds)));
   let released = false;
+  let exited = false;
   let proc: ReturnType<typeof Bun.spawn> | null = null;
+  let exitedPromise: Promise<void> = Promise.resolve();
   try {
     proc = Bun.spawn(["/usr/bin/caffeinate", "-u", "-d", "-t", String(clamped)], {
       stdout: "ignore",
       stderr: "ignore",
       stdin: "ignore",
     });
+    exitedPromise = proc.exited
+      .then(() => {
+        exited = true;
+      })
+      .catch(() => {
+        exited = true;
+      });
   } catch {
     return () => {};
   }
   return () => {
     if (released) return;
     released = true;
+    const p = proc;
+    proc = null;
+    if (!p || exited) return;
     try {
-      proc?.kill("SIGTERM");
+      p.kill("SIGTERM");
     } catch {
       // already exited
     }
-    proc = null;
+    void (async () => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        exitedPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 400);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      if (!exited) {
+        try {
+          p.kill("SIGKILL");
+        } catch {
+          // already exited
+        }
+        await exitedPromise;
+      }
+    })();
   };
 }
 

@@ -1,4 +1,4 @@
-import type { RemoteInputMode } from "../state/ConsoleRemoteContext";
+import type { RemoteInputMode } from "../state/remote-context-types";
 
 export interface TrackedPointer {
   id: number;
@@ -28,6 +28,7 @@ export interface UseRemoteGesturesOptions {
   sensitivity: number;
   zoom: number;
   naturalScroll?: boolean;
+  twoFingerPan?: boolean;
   projectPoint?: (clientX: number, clientY: number, rect: DOMRect) => { x: number; y: number };
   onMouseRel: (dx: number, dy: number) => void;
   onMouseAbs: (xNorm: number, yNorm: number) => void;

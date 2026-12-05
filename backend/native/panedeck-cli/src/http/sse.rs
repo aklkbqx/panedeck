@@ -8,18 +8,20 @@ use std::time::{Duration, Instant};
 
 use super::curl::kill_child_slot;
 use super::{
-    connect_with_timeout, is_private_or_loopback_host, parse_http_url, parse_response_headers,
-    validate_header_token, MAX_HTTP_HEADER_BYTES, MAX_SSE_BUFFER_BYTES,
+    connect_with_timeout_cancellable, is_private_or_loopback_host, parse_http_url,
+    parse_response_headers, validate_header_token, validate_request_path, MAX_HTTP_HEADER_BYTES,
+    MAX_SSE_BUFFER_BYTES,
 };
 
 const SSE_HEADER_TIMEOUT_SECS: u64 = 3;
 const SSE_IDLE_TIMEOUT_SECS: u64 = 65;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseMessage {
     Connected,
     Event { event: String, data: String },
     Disconnected,
+    FatalError(String),
 }
 
 /// Owned SSE listener handle that kills any active `curl` child immediately on `stop()`/`Drop`.
@@ -51,6 +53,23 @@ impl SseSubscription {
         self.stop_flag.store(true, Ordering::Relaxed);
         kill_child_slot(&self.active_child);
         if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+
+    /// Signals stop and waits up to `max_wait` for the SSE thread before detaching so TUI exit
+    /// never blocks for an unresponsive `connect_timeout` or DNS lookup.
+    pub fn stop_bounded(&mut self, max_wait: Duration) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+        kill_child_slot(&self.active_child);
+        let Some(h) = self.handle.take() else {
+            return;
+        };
+        let deadline = Instant::now() + max_wait;
+        while !h.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if h.is_finished() {
             let _ = h.join();
         }
     }
@@ -258,6 +277,83 @@ impl<R: Read> SseLineReader<R> {
     }
 }
 
+pub fn is_terminal_sse_error(err: &str) -> bool {
+    if let Some(code_str) = err.strip_prefix("sse_http_") {
+        if let Ok(code) = code_str.parse::<u16>() {
+            return (400..=499).contains(&code) && !matches!(code, 408 | 429);
+        }
+    }
+    matches!(
+        err,
+        "refused_plaintext_bearer_on_public_http"
+            | "invalid_http_path_characters"
+            | "invalid_bearer_token_characters"
+            | "empty_bearer_token"
+            | "empty_http_url"
+            | "invalid_http_url_characters"
+            | "base_url_must_not_contain_query_or_fragment"
+            | "missing_host_in_url"
+            | "url_userinfo_not_allowed"
+            | "unclosed_ipv6_host"
+            | "invalid_port"
+            | "invalid_host"
+            | "invalid_ipv6_authority"
+            | "invalid_ca_cert_path"
+    ) || err.starts_with("invalid_http_url:")
+}
+
+pub(crate) struct SseParserState {
+    cur_event: String,
+    cur_data: Vec<String>,
+    cur_data_bytes: usize,
+}
+
+impl SseParserState {
+    pub(crate) fn new() -> Self {
+        Self {
+            cur_event: String::from("message"),
+            cur_data: Vec::new(),
+            cur_data_bytes: 0,
+        }
+    }
+
+    pub(crate) fn push_line(
+        &mut self,
+        line: &str,
+        tx: &mpsc::Sender<SseMessage>,
+    ) -> Result<(), String> {
+        if line.is_empty() {
+            if !self.cur_data.is_empty() {
+                let payload = self.cur_data.join("\n");
+                let _ = tx.send(SseMessage::Event {
+                    event: self.cur_event.clone(),
+                    data: payload,
+                });
+                self.cur_data.clear();
+                self.cur_data_bytes = 0;
+            }
+            // WHATWG SSE: always reset event type on blank line, even when data buffer is empty.
+            self.cur_event = String::from("message");
+            return Ok(());
+        }
+        if line.starts_with(':') {
+            return Ok(());
+        }
+        if let Some(ev) = line.strip_prefix("event:") {
+            self.cur_event = ev.trim().to_string();
+        } else if let Some(dat) = line.strip_prefix("data:") {
+            // WHATWG SSE: remove at most one single leading U+0020 SPACE after ':'.
+            let trimmed = dat.strip_prefix(' ').unwrap_or(dat);
+            self.cur_data_bytes += trimmed.len() + 1;
+            if self.cur_data_bytes > MAX_SSE_BUFFER_BYTES {
+                return Err("sse_event_payload_too_large".to_string());
+            }
+            self.cur_data.push(trimmed.to_string());
+        }
+        Ok(())
+    }
+}
+
 pub fn spawn_sse_listener(
     base_url: String,
     token: Option<String>,
@@ -275,6 +371,12 @@ pub fn spawn_sse_listener(
                 let res = run_sse_once(&base_url, token.as_deref(), &stop_bg, &child_bg, &tx);
                 if stop_bg.load(Ordering::Relaxed) {
                     break;
+                }
+                if let Err(ref err) = res {
+                    if is_terminal_sse_error(err) {
+                        let _ = tx.send(SseMessage::FatalError(err.clone()));
+                        break;
+                    }
                 }
                 let _ = tx.send(SseMessage::Disconnected);
                 let healthy_duration = res
@@ -308,9 +410,17 @@ fn open_sse_stream(
     validated_token: Option<&str>,
     stop_flag: &AtomicBool,
 ) -> Result<(BufReader<std::net::TcpStream>, bool), String> {
-    let mut stream = connect_with_timeout(parsed, Duration::from_secs(2))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    if stop_flag.load(Ordering::Relaxed) {
+        return Err("sse_stopped".to_string());
+    }
+    let mut stream =
+        connect_with_timeout_cancellable(parsed, Duration::from_secs(2), Some(stop_flag))?;
+    if stop_flag.load(Ordering::Relaxed) {
+        return Err("sse_stopped".to_string());
+    }
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
     let target = parsed.request_target("/api/events");
+    validate_request_path(&target)?;
     let mut req = format!(
         "GET {target} HTTP/1.1\r\nHost: {}\r\nUser-Agent: panedeck-cli/{}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n",
         parsed.host_header(),
@@ -364,6 +474,7 @@ fn run_sse_once(
     tx: &mpsc::Sender<SseMessage>,
 ) -> Result<Instant, String> {
     let parsed = parse_http_url(base_url)?;
+    validate_request_path(&parsed.request_target("/api/events"))?;
     let validated_token = match token.filter(|t| !t.trim().is_empty()) {
         Some(raw_tok) => {
             let clean = validate_header_token(raw_tok)?;
@@ -388,37 +499,10 @@ fn run_sse_once(
     let _ = tx.send(SseMessage::Connected);
 
     let mut line_reader = SseLineReader::new(reader, chunked);
-    let mut cur_event = String::from("message");
-    let mut cur_data: Vec<String> = Vec::new();
-    let mut cur_data_bytes = 0usize;
+    let mut parser = SseParserState::new();
 
     while let Some(line) = line_reader.next_line(stop_flag)? {
-        if line.is_empty() {
-            if !cur_data.is_empty() {
-                let payload = cur_data.join("\n");
-                let _ = tx.send(SseMessage::Event {
-                    event: cur_event.clone(),
-                    data: payload,
-                });
-                cur_event = String::from("message");
-                cur_data.clear();
-                cur_data_bytes = 0;
-            }
-            continue;
-        }
-        if line.starts_with(':') {
-            continue;
-        }
-        if let Some(ev) = line.strip_prefix("event:") {
-            cur_event = ev.trim().to_string();
-        } else if let Some(dat) = line.strip_prefix("data:") {
-            let trimmed = dat.trim_start();
-            cur_data_bytes += trimmed.len() + 1;
-            if cur_data_bytes > MAX_SSE_BUFFER_BYTES {
-                return Err("sse_event_payload_too_large".to_string());
-            }
-            cur_data.push(trimmed.to_string());
-        }
+        parser.push_line(&line, tx)?;
     }
     Ok(connected_at)
 }

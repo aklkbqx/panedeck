@@ -166,6 +166,39 @@ pub struct MatchedProfileInfo {
 pub struct StateTimings {
     pub total_ms: u64,
     pub ddc_ms: u64,
+    pub display_ms: u64,
+    pub usb_ms: u64,
+    pub kvm_ms: u64,
+    pub audio_ms: u64,
+    pub peer_ms: u64,
+    pub hosts_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StateUrls {
+    pub public_host: Option<String>,
+    pub lan: Vec<String>,
+    pub zerotier: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncTargetsInfo {
+    pub usb: bool,
+    pub kvm: bool,
+    pub audio: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncStateInfo {
+    pub active: bool,
+    pub sync_id: u64,
+    pub mode: Option<String>,
+    pub phase: Option<String>,
+    pub started_at: Option<String>,
+    pub targets: SyncTargetsInfo,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -183,11 +216,15 @@ pub struct HostRuntimeStatus {
     pub power_state: String,
     pub wake_stage: String,
     pub wake_id: Option<String>,
+    pub wake_attempt: Option<u32>,
+    pub wake_elapsed_ms: Option<u64>,
     pub wake_error: Option<String>,
     pub wake_recovery_hint: Option<String>,
     pub network_reachable: bool,
     pub agent_reachable: bool,
     pub remote_ready: bool,
+    pub touchpad_ready: Option<bool>,
+    pub open_remote_ports: Option<Vec<u16>>,
     pub remote_provider: String,
     pub lock_screen_active: Option<bool>,
     pub capabilities: Vec<String>,
@@ -210,7 +247,9 @@ pub struct RemoteSessionItem {
     pub hard_expires_at: String,
     pub client_ip: Option<String>,
     pub device_label: Option<String>,
+    pub current: bool,
     pub resumes: u32,
+    pub lock_on_disconnect: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -219,10 +258,17 @@ pub struct StateSnapshot {
     pub ok: bool,
     pub timestamp: String,
     pub host: String,
+    #[serde(alias = "runtimeMode")]
     pub transport_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub urls: Option<StateUrls>,
     pub active_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_state: Option<SyncStateInfo>,
     pub matched_profile: Option<MatchedProfileInfo>,
     pub peer_health: PeerHealthInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_health: Option<PeerHealthInfo>,
     pub display: DisplaySummary,
     pub displays: Vec<DisplayInfo>,
     pub selected_service_index: Option<usize>,
@@ -232,6 +278,8 @@ pub struct StateSnapshot {
     pub ddc: DdcState,
     pub hosts_status: BTreeMap<String, HostRuntimeStatus>,
     pub timings: StateTimings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

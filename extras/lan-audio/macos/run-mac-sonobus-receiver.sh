@@ -26,12 +26,17 @@ fi
 
 GROUP_PASSWORD="$(tr -d '\r\n' < "$SECRET_FILE")"
 
-for _ in $(seq 1 20); do
-  if nc -z 127.0.0.1 "$SERVER_PORT" >/dev/null 2>&1; then
-    sleep 1
+# Bounded <= 3s wait for aoo-lan-server TCP readiness (aligns with backend startup poll)
+wait_deadline=$((SECONDS + 3))
+for _ in $(seq 1 10); do
+  if nc -z -w 1 127.0.0.1 "$SERVER_PORT" >/dev/null 2>&1; then
+    sleep 0.15
     break
   fi
-  sleep 0.5
+  if [[ $SECONDS -ge $wait_deadline ]]; then
+    break
+  fi
+  sleep 0.2
 done
 
 exec /Applications/SonoBus.app/Contents/MacOS/SonoBus \

@@ -101,6 +101,7 @@ function HostPowerActionsRow({
   isWaking,
   canWol,
   remoteEnabled,
+  canConnectRemote,
   isTouchpad,
   caps,
   onWakeHost,
@@ -115,6 +116,7 @@ function HostPowerActionsRow({
   isWaking: boolean;
   canWol: boolean;
   remoteEnabled: boolean;
+  canConnectRemote: boolean;
   isTouchpad: boolean;
   caps: Set<HostPowerNodeCap>;
   onWakeHost: (hostId: string) => void;
@@ -124,7 +126,7 @@ function HostPowerActionsRow({
 }) {
   const { t } = useI18n();
   const requestConfirm = useConfirm();
-  const hostWakeBusy = busyAction === `wake:${host.id}`;
+  const hostWakeBusy = busyAction === `wake:${host.id}` || isWaking;
   const lockBusy = busyAction === `power:${host.id}:lock`;
   const sleepBusy = busyAction === `power:${host.id}:sleep`;
   const rebootBusy = busyAction === `power:${host.id}:reboot`;
@@ -137,7 +139,7 @@ function HostPowerActionsRow({
         <ActionButton
           variant="lock-soft"
           size="sm"
-          disabled={isBusy}
+          disabled={isBusy || !canConnectRemote}
           onClick={() =>
             void requestConfirm({
               tone: "primary",
@@ -164,7 +166,7 @@ function HostPowerActionsRow({
         <ActionButton
           variant="signal-soft"
           size="sm"
-          disabled={isBusy}
+          disabled={isBusy || isWaking}
           loading={isWaking}
           onClick={() =>
             void requestConfirm({
@@ -188,13 +190,13 @@ function HostPowerActionsRow({
         <ActionButton
           variant="bay"
           size="sm"
-          disabled={isBusy}
+          disabled={isBusy || isWaking}
           loading={hostWakeBusy}
           onClick={() => onWakeHost(host.id)}
           className="min-h-[44px] px-2.5 text-[12.5px] sm:min-h-[36px]"
         >
           {!hostWakeBusy && <Zap className="h-3.5 w-3.5 text-signal" />}
-          <span>{t("hosts.powerWake")}</span>
+          <span>{isWaking ? t("hosts.waking") : t("hosts.powerWake")}</span>
         </ActionButton>
       )}
 
@@ -296,7 +298,9 @@ function HostPowerCardItem({
   const canWol = wolModuleOn && Boolean(host.wolMac) && caps.has("wol");
   const isWaking = powerState === "waking";
   const isOnline = powerState === "online";
-  const isTouchpad = provider === "touchpad-only";
+  const canConnectRemote = isOnline && (st ? Boolean(st.remoteReady || st.touchpadReady) : true);
+  const isTouchpad =
+    provider === "touchpad-only" || Boolean(st && !st.remoteReady && st.touchpadReady);
   const isBusy = busyAction !== null;
   const hostLabel = host.label || host.id;
 
@@ -369,6 +373,7 @@ function HostPowerCardItem({
         isWaking={isWaking}
         canWol={canWol}
         remoteEnabled={remoteEnabled}
+        canConnectRemote={canConnectRemote}
         isTouchpad={isTouchpad}
         caps={caps}
         onWakeHost={onWakeHost}

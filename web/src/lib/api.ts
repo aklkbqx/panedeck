@@ -115,7 +115,23 @@ export async function postVcp(
   return data;
 }
 
-export async function postDisplayGamma(brightness: number, displayId?: string) {
+export async function fetchDisplayGamma(displayId?: string) {
+  const qs = displayId ? `?display=${encodeURIComponent(displayId)}` : "";
+  const { data } = await deckFetch<{
+    ok: boolean;
+    brightness?: number;
+    transport?: string;
+    error?: string;
+    durationMs?: number;
+  }>(`/api/display/gamma${qs}`);
+  return data;
+}
+
+export async function postDisplayGamma(
+  brightness: number,
+  displayId?: string,
+  opts?: { syncAllDisplays?: boolean }
+) {
   const { data } = await deckFetch<{
     ok: boolean;
     brightness?: number;
@@ -127,6 +143,7 @@ export async function postDisplayGamma(brightness: number, displayId?: string) {
     body: {
       brightness,
       ...(displayId ? { displayId } : {}),
+      ...(opts?.syncAllDisplays ? { syncAllDisplays: true } : {}),
     },
   });
   return data;

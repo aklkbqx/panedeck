@@ -7,6 +7,7 @@ use crate::transport::{
     DoctorReport, HostRuntimeStatus, LogEntry, PaneDeckClient, PeerDiscovery, RemoteSessionItem,
     StateSnapshot, TransportMode, VcpReading, WakeRequest,
 };
+use crate::tui::types::SliderRollback;
 
 #[derive(Debug, Clone)]
 pub enum WorkerCmd {
@@ -28,12 +29,14 @@ pub enum WorkerCmd {
         service_idx: Option<usize>,
         display_id: Option<String>,
         ddc_supported: bool,
+        rollback: Option<SliderRollback>,
     },
     SetVcp {
         code: u8,
         value: u16,
         service_idx: Option<usize>,
         label: &'static str,
+        rollback: Option<SliderRollback>,
     },
     SwitchMode {
         mode: &'static str,
@@ -81,6 +84,7 @@ pub enum WorkerEvent {
         ok_msg: Option<String>,
         err_msg: Option<String>,
         trigger_refresh: bool,
+        rollback: Option<SliderRollback>,
     },
 }
 
@@ -103,18 +107,51 @@ pub fn spawn_worker(client: PaneDeckClient) -> TuiWorker {
     }
 }
 
-fn has_later_refresh_before_mutation(pending: &VecDeque<WorkerCmd>) -> bool {
-    for cmd in pending {
-        match cmd {
-            WorkerCmd::RefreshAll { .. } => return true,
-            WorkerCmd::RefreshVcp { .. }
+fn is_background_refresh_cmd(cmd: &WorkerCmd) -> bool {
+    matches!(
+        cmd,
+        WorkerCmd::RefreshAll { .. }
+            | WorkerCmd::RefreshVcp { .. }
             | WorkerCmd::RefreshDoctor
             | WorkerCmd::RefreshHosts
-            | WorkerCmd::DiscoverPeers => continue,
-            _ => return false,
-        }
+            | WorkerCmd::DiscoverPeers
+    )
+}
+
+/// Pops the next command from `pending`:
+/// 1. `Shutdown` exits immediately.
+/// 2. Interactive mutation commands jump ahead of queued background refreshes (FIFO among mutations).
+/// 3. Superseded `RefreshAll` commands coalesce cleanly while preserving `full: true` if requested.
+pub(super) fn pop_next_worker_cmd(
+    pending: &mut VecDeque<WorkerCmd>,
+    coalesced: &mut usize,
+) -> Option<WorkerCmd> {
+    if let Some(pos) = pending.iter().position(|c| matches!(c, WorkerCmd::Shutdown)) {
+        return pending.remove(pos);
     }
-    false
+    if let Some(pos) = pending.iter().position(|c| !is_background_refresh_cmd(c)) {
+        return pending.remove(pos);
+    }
+    while let Some(cmd) = pending.pop_front() {
+        if let WorkerCmd::RefreshAll { full, .. } = cmd {
+            if let Some(later_idx) = pending
+                .iter()
+                .rposition(|c| matches!(c, WorkerCmd::RefreshAll { .. }))
+            {
+                if full {
+                    if let Some(WorkerCmd::RefreshAll { full: later_full, .. }) =
+                        pending.get_mut(later_idx)
+                    {
+                        *later_full = true;
+                    }
+                }
+                *coalesced += 1;
+                continue;
+            }
+        }
+        return Some(cmd);
+    }
+    None
 }
 
 fn worker_loop(
@@ -133,19 +170,18 @@ fn worker_loop(
         while let Ok(extra) = cmd_rx.try_recv() {
             pending.push_back(extra);
         }
-        let Some(cmd) = pending.pop_front() else {
+        let mut coalesced = 0usize;
+        let cmd = pop_next_worker_cmd(&mut pending, &mut coalesced);
+        for _ in 0..coalesced {
+            if evt_tx.send(WorkerEvent::Coalesced).is_err() {
+                return;
+            }
+        }
+        let Some(cmd) = cmd else {
             continue;
         };
         if matches!(cmd, WorkerCmd::Shutdown) {
             break;
-        }
-        // Drop superseded RefreshAll calls so slow probes never pile up in FIFO order.
-        if matches!(cmd, WorkerCmd::RefreshAll { .. }) && has_later_refresh_before_mutation(&pending)
-        {
-            if evt_tx.send(WorkerEvent::Coalesced).is_err() {
-                break;
-            }
-            continue;
         }
         let ev = execute_worker_cmd(&client, cmd);
         if evt_tx.send(ev).is_err() {
@@ -252,24 +288,33 @@ fn format_switch_mode_toast(mode: &str, response: &serde_json::Value) -> String 
         .unwrap_or_else(|| format!("Switched mode -> {mode}"))
 }
 
-fn run_mutation_cmd(client: &PaneDeckClient, cmd: WorkerCmd) -> WorkerEvent {
+pub(super) fn run_mutation_cmd(client: &PaneDeckClient, cmd: WorkerCmd) -> WorkerEvent {
+    let mut rollback: Option<SliderRollback> = None;
     let outcome: Result<(String, bool), String> = match cmd {
         WorkerCmd::SetBrightness {
             value,
             service_idx,
             display_id,
             ddc_supported,
-        } => client
-            .set_brightness_auto(value, service_idx, display_id.as_deref(), ddc_supported, false)
-            .map(|via| (format!("Brightness -> {value}% ({via})"), false)),
+            rollback: rb,
+        } => {
+            rollback = rb;
+            client
+                .set_brightness_auto(value, service_idx, display_id.as_deref(), ddc_supported, false)
+                .map(|via| (format!("Brightness -> {value}% ({via})"), false))
+        }
         WorkerCmd::SetVcp {
             code,
             value,
             service_idx,
             label,
-        } => client
-            .set_vcp(code, value, service_idx, false)
-            .map(|_| (format!("{label} -> {value}"), false)),
+            rollback: rb,
+        } => {
+            rollback = rb;
+            client
+                .set_vcp(code, value, service_idx, false)
+                .map(|_| (format!("{label} -> {value}"), false))
+        }
         WorkerCmd::SwitchMode { mode, service_idx } => client
             .switch_mode_on_service(mode, Some(false), service_idx)
             .map(|val| (format_switch_mode_toast(mode, &val), true)),
@@ -329,11 +374,13 @@ fn run_mutation_cmd(client: &PaneDeckClient, cmd: WorkerCmd) -> WorkerEvent {
             ok_msg: if msg.is_empty() { None } else { Some(msg) },
             err_msg: None,
             trigger_refresh,
+            rollback: None,
         },
         Err(err) => WorkerEvent::ActionDone {
             ok_msg: None,
             err_msg: Some(err),
             trigger_refresh: false,
+            rollback,
         },
     }
 }
@@ -358,5 +405,71 @@ mod tests {
             format_switch_mode_toast("windows", &json!({ "ok": true, "message": "   " })),
             "Switched mode -> windows"
         );
+    }
+
+    #[test]
+    fn worker_queue_prioritizes_mutations_ahead_of_background_refreshes() {
+        use super::{pop_next_worker_cmd, WorkerCmd};
+        use std::collections::VecDeque;
+
+        let mut pending = VecDeque::from([
+            WorkerCmd::RefreshAll {
+                gen: 1,
+                full: true,
+                fetch_logs: false,
+                service_idx: None,
+                display_id: None,
+                ddc_supported: true,
+            },
+            WorkerCmd::RefreshHosts,
+            WorkerCmd::KillRemoteSession {
+                session_id: "rs-1".into(),
+            },
+            WorkerCmd::RefreshAll {
+                gen: 2,
+                full: false,
+                fetch_logs: false,
+                service_idx: None,
+                display_id: None,
+                ddc_supported: true,
+            },
+            WorkerCmd::PowerHost {
+                host_id: "win-1".into(),
+                action: "lock",
+            },
+        ]);
+
+        let mut coalesced = 0usize;
+        assert!(matches!(
+            pop_next_worker_cmd(&mut pending, &mut coalesced),
+            Some(WorkerCmd::KillRemoteSession { .. })
+        ));
+        assert!(matches!(
+            pop_next_worker_cmd(&mut pending, &mut coalesced),
+            Some(WorkerCmd::PowerHost { .. })
+        ));
+        assert!(matches!(
+            pop_next_worker_cmd(&mut pending, &mut coalesced),
+            Some(WorkerCmd::RefreshHosts)
+        ));
+        // Coalesced RefreshAll preserves `full: true` from earlier manual refresh.
+        match pop_next_worker_cmd(&mut pending, &mut coalesced) {
+            Some(WorkerCmd::RefreshAll { gen, full, .. }) => {
+                assert_eq!(gen, 2);
+                assert!(full);
+            }
+            other => panic!("expected coalesced RefreshAll, got {other:?}"),
+        }
+        assert_eq!(coalesced, 1);
+        assert!(pending.is_empty());
+
+        // Shutdown always preempts everything.
+        pending.push_back(WorkerCmd::RefreshDoctor);
+        pending.push_back(WorkerCmd::KillAllRemoteSessions);
+        pending.push_back(WorkerCmd::Shutdown);
+        assert!(matches!(
+            pop_next_worker_cmd(&mut pending, &mut coalesced),
+            Some(WorkerCmd::Shutdown)
+        ));
     }
 }

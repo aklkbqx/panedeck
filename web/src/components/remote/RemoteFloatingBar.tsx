@@ -63,6 +63,11 @@ interface RemoteFloatingBarProps {
   onToggleAvoidNotch: (next: boolean) => void;
   loupeEnabled: boolean;
   onToggleLoupe: (next: boolean) => void;
+  naturalScroll: boolean;
+  onToggleNaturalScroll: (next: boolean) => void;
+  showTwoFingerPan?: boolean;
+  twoFingerPan?: boolean;
+  onToggleTwoFingerPan?: (next: boolean) => void;
   displayInfo: RemoteDisplayInfo;
   activeMonitorId: number;
   onSelectMonitor: (id: number) => void;
@@ -241,6 +246,11 @@ export function RemoteFloatingBar({
   onToggleAvoidNotch,
   loupeEnabled,
   onToggleLoupe,
+  naturalScroll,
+  onToggleNaturalScroll,
+  showTwoFingerPan,
+  twoFingerPan,
+  onToggleTwoFingerPan,
   displayInfo,
   activeMonitorId,
   onSelectMonitor,
@@ -396,6 +406,11 @@ export function RemoteFloatingBar({
                 onToggleAvoidNotch={onToggleAvoidNotch}
                 loupeEnabled={loupeEnabled}
                 onToggleLoupe={onToggleLoupe}
+                naturalScroll={naturalScroll}
+                onToggleNaturalScroll={onToggleNaturalScroll}
+                showTwoFingerPan={showTwoFingerPan}
+                twoFingerPan={twoFingerPan}
+                onToggleTwoFingerPan={onToggleTwoFingerPan}
               />
 
               <ActionButton

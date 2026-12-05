@@ -12,12 +12,15 @@ import {
   Zap,
 } from "lucide-react";
 import { useElapsedSeconds } from "../../hooks/useElapsedSeconds";
-import { useI18n, type MessageKey } from "../../i18n";
+import { useI18n } from "../../i18n";
 import type { HostNode, WakeStage } from "../../lib/api";
 import type { RemoteLifecycleStatus, WakeProgressInfo } from "../../state/ConsoleRemoteContext";
+import { resolveWakeErrorMessageKey } from "../../state/remote-error-keys";
 import { AlertBanner } from "../ui/AlertBanner";
 import { ActionButton } from "../ui/Button";
 import { StatusChip } from "../ui/StatusChip";
+
+export { resolveWakeErrorMessageKey };
 
 interface RemoteWakeStepperCardProps {
   host: HostNode;
@@ -39,43 +42,6 @@ const STEP_INDEX: Record<WakeStage, number> = {
   remote_ready: 3,
   failed: 2,
 };
-
-function resolveErrorMessageKey(error?: string, hint?: string, os?: string): MessageKey {
-  if (
-    hint === "macos_shutdown_not_wakeable" ||
-    (os === "macos" && (error === "wol_no_response" || error === "network_timeout"))
-  ) {
-    return "remote.errMacosShutdown";
-  }
-  if (error === "wol_mac_not_configured" || hint === "configure_wol_mac") {
-    return "remote.errWolMacMissing";
-  }
-  if (error === "wol_send_failed") {
-    return "remote.errWakeSendFailed";
-  }
-  if (error === "cancelled") {
-    return "remote.errWakeCancelled";
-  }
-  if (error === "agent_timeout") {
-    return "remote.errAgentTimeout";
-  }
-  if (error === "agent_ready_remote_offline" || error === "remote_service_timeout") {
-    return "remote.errRemoteOffline";
-  }
-  if (error === "relay_unreachable" || error === "no_wol_relay") {
-    return "remote.errRelayUnreachable";
-  }
-  if (error === "step_up_required" || error === "step_up_cancelled") {
-    return "remote.errStepUpCancelled";
-  }
-  if (error === "network_timeout") {
-    return "remote.errNetworkTimeout";
-  }
-  if (error === "wol_no_response" || error === "timeout") {
-    return "remote.errWolTimeout";
-  }
-  return "remote.errGeneric";
-}
 
 const RECOVERY_CTA_CLASS = "min-h-[40px] sm:min-h-[32px]";
 
@@ -121,7 +87,7 @@ export function RemoteWakeStepperCard({
             ? Math.min(64, 28 + Math.round((progress.attempt / Math.max(1, progress.maxAttempts)) * 36))
             : 18;
 
-  const errorKey = resolveErrorMessageKey(progress.error, progress.recoveryHint, host.os);
+  const errorKey = resolveWakeErrorMessageKey(progress.error, progress.recoveryHint, host.os);
 
   return (
     <section className="flex flex-col gap-3.5 rounded-[16px] bg-well/90 p-4 shadow-(--specular)">

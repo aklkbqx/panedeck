@@ -4,9 +4,11 @@ import { useI18n } from "../../../i18n";
 import type { PublicMonitorConfig } from "../../../lib/api";
 import { COLLAPSE_TRANSITION } from "../../../lib/motion";
 import { useConfirm } from "../../../state";
+import { AlertBanner } from "../../ui/AlertBanner";
 import { ActionButton } from "../../ui/Button";
 import { FieldInput, SettingSection } from "../../ui/FieldPrimitives";
 import { SettingToggleRow } from "../../ui/ToggleSwitch";
+import { isValidRelayUrl } from "./settingsPayload";
 import type { SettingsFormHandle } from "./useSettingsForm";
 
 interface PeerAndProfileCardProps {
@@ -71,6 +73,11 @@ export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
                   }
                 />
               </div>
+              {!isValidRelayUrl(form.primaryRelayUrl) && (
+                <div className="pt-1.5">
+                  <AlertBanner tone="fault" title={t("settingsDlg.invalidPrimaryRelayUrl")} />
+                </div>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
@@ -116,6 +123,11 @@ export function PeerAndProfileCard({ form, config }: PeerAndProfileCardProps) {
                   }
                 />
               </div>
+              {!isValidRelayUrl(form.peerUrl) && (
+                <div className="pt-1.5">
+                  <AlertBanner tone="fault" title={t("settingsDlg.invalidPeerRelayUrl")} />
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2 pt-2">
                 <ActionButton
                   variant="bay"

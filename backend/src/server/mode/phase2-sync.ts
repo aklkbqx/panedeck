@@ -24,7 +24,16 @@ export interface Phase2SharedParams {
   timings: Record<string, number>;
 }
 
-const activeSyncMonitors = new WeakMap<AppContext["runtime"], { syncId: number; monitorKey: string }>();
+const activeSyncMonitors = new WeakMap<AppContext["runtime"], Map<string, number>>();
+
+function getActiveSyncMap(runtime: AppContext["runtime"]): Map<string, number> {
+  let map = activeSyncMonitors.get(runtime);
+  if (!map) {
+    map = new Map();
+    activeSyncMonitors.set(runtime, map);
+  }
+  return map;
+}
 
 /** Records which monitor owns the active Phase 2 sync slot so superseded Phase 1 failures can clean it safely. */
 export function markActiveSyncMonitor(
@@ -32,7 +41,7 @@ export function markActiveSyncMonitor(
   syncId: number,
   monitorKey: string
 ): void {
-  activeSyncMonitors.set(runtime, { syncId, monitorKey });
+  getActiveSyncMap(runtime).set(monitorKey, syncId);
 }
 
 /** Clears stale activeSyncState when a superseding transition on the same monitor fails or aborts before Phase 2. */
@@ -42,18 +51,20 @@ export function clearStaleActiveSyncForMonitor(
   myGen: number
 ): void {
   if (!ctx.runtime.activeSyncState.active) return;
-  const tracked = activeSyncMonitors.get(ctx.runtime);
-  if (tracked && tracked.monitorKey !== monitorKey) return;
-  if (ctx.runtime.activeSyncState.syncId > myGen) return;
-  activeSyncMonitors.delete(ctx.runtime);
-  ctx.emitSyncStatus({
-    active: false,
-    syncId: myGen,
-    mode: null,
-    phase: null,
-    startedAt: null,
-    targets: { usb: false, kvm: false, audio: false },
-  });
+  const map = activeSyncMonitors.get(ctx.runtime);
+  const trackedSyncId = map?.get(monitorKey);
+  if (trackedSyncId === undefined || trackedSyncId > myGen) return;
+  map!.delete(monitorKey);
+  if (monitorKey === "svc:0" && map!.size === 0 && ctx.runtime.activeSyncState.syncId <= myGen) {
+    ctx.emitSyncStatus({
+      active: false,
+      syncId: myGen,
+      mode: null,
+      phase: null,
+      startedAt: null,
+      targets: { usb: false, kvm: false, audio: false },
+    });
+  }
 }
 
 /** Releases wake lock, clears active Phase 2 controller & sync state, and refreshes caches. */
@@ -69,10 +80,16 @@ export function finalizePhase2(
 ) {
   wake.release();
   clearPhase2Controller(ctx.runtime, monitorKey, controller);
-  if (activeSyncMonitors.get(ctx.runtime)?.syncId === myGen) {
-    activeSyncMonitors.delete(ctx.runtime);
+  const map = activeSyncMonitors.get(ctx.runtime);
+  if (map?.get(monitorKey) === myGen) {
+    map.delete(monitorKey);
   }
-  if (!isStale() && ctx.runtime.activeSyncState.active && ctx.runtime.activeSyncState.syncId === myGen) {
+  if (
+    monitorKey === "svc:0" &&
+    !isStale() &&
+    ctx.runtime.activeSyncState.active &&
+    ctx.runtime.activeSyncState.syncId === myGen
+  ) {
     ctx.emitSyncStatus({
       active: false,
       syncId: myGen,
@@ -84,7 +101,9 @@ export function finalizePhase2(
   }
   ctx.invalidateDdcCache();
   invalidateStateProbeCaches(ctx.runtime);
-  ctx.deps.onModeTransitionEnd?.(modeId, completedOk && !isStale());
+  if (monitorKey === "svc:0") {
+    ctx.deps.onModeTransitionEnd?.(modeId, completedOk && !isStale());
+  }
 }
 
 /** Retries restoring the preferred macOS USB DAC output after USB hub re-enumeration. */
@@ -146,6 +165,7 @@ export async function ensurePrimaryDisplayHealthy(
       `Primary display fell back to zero-EDID mode (${beforeRes}); running automatic DP link re-train`,
       { ok: false, meta: { mode: modeId, before: current } }
     );
+    wake.release();
     const retrainRes = await ctx.ddc.run(["retrain-display"]);
     if (isStale()) return null;
     wake.acquire(12);

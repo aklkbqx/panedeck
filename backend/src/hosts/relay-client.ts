@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import {
   BLOCKED_WAKE_PROBE_PORTS,
   isAllowedPrivatePeerIpv4,
@@ -11,7 +12,7 @@ import {
   type RemoteProvider,
 } from "../config";
 import { normalizeAllowedHostRelayUrl } from "../config-sanitize-hosts";
-import type { DdcRunner, DiscoveredPeer } from "../ddc";
+import { parseRelayHealthFields, type DdcRunner, type DiscoveredPeer } from "../ddc";
 import { readHostRemoteSecret } from "../remote/providers/shared";
 import { resolveEffectivePrimaryRelay } from "../remote-primary";
 import {
@@ -185,14 +186,24 @@ export async function fetchJsonStrict(
       void fetchPromise.catch(() => undefined);
       return { ok: false, status: 0, durationMs: Math.max(0, now() - t0), error: "fetch_timeout" };
     }
-    const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    const ok = res.ok && parsed?.ok !== false;
+    const raw: unknown = await res.json().catch(() => null);
+    const parsed =
+      raw !== null && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : null;
+    const ok = res.ok && parsed !== null && parsed.ok !== false;
     return {
       ok,
       status: res.status,
       durationMs: Math.max(0, now() - t0),
       data: parsed ?? undefined,
-      error: ok ? undefined : typeof parsed?.error === "string" ? parsed.error : `http_${res.status}`,
+      error: ok
+        ? undefined
+        : typeof parsed?.error === "string"
+          ? parsed.error
+          : parsed === null && res.ok
+            ? "invalid_json_response"
+            : `http_${res.status}`,
     };
   } catch (err) {
     return {
@@ -221,40 +232,12 @@ export async function probeAgentRemoteHealth(
     token,
     timeoutMs,
   });
-  if (authRes.ok && authRes.data) {
+  if (authRes.ok && authRes.data && authRes.data.ok === true) {
     const d = authRes.data;
-    const disp = d.activeDisplay as Record<string, unknown> | undefined;
-    const capabilities = Array.isArray(d.capabilities)
-      ? d.capabilities.filter((c): c is string => typeof c === "string")
-      : undefined;
-    const powerCapabilities = Array.isArray(d.powerCapabilities)
-      ? d.powerCapabilities.filter((c): c is HostPowerCapability => typeof c === "string")
-      : capabilities && !capabilities.includes("power")
-        ? ([] as HostPowerCapability[])
-        : undefined;
-    const openRemotePorts = Array.isArray(d.openRemotePorts)
-      ? d.openRemotePorts
-          .map((p) => Number(p))
-          .filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535)
-      : undefined;
     return {
       ok: true,
       latencyMs: authRes.durationMs,
-      capabilities,
-      powerCapabilities,
-      ...(typeof d.inputEnabled === "boolean" ? { inputEnabled: d.inputEnabled } : {}),
-      ...(openRemotePorts ? { openRemotePorts } : {}),
-      remoteReady: typeof d.remoteReady === "boolean" ? d.remoteReady : undefined,
-      lockScreenActive:
-        typeof d.lockScreenActive === "boolean" || d.lockScreenActive === null ? d.lockScreenActive : undefined,
-      activeDisplay:
-        disp && typeof disp.width === "number" && typeof disp.height === "number"
-          ? {
-              width: disp.width,
-              height: disp.height,
-              aspectRatio: typeof disp.aspectRatio === "string" ? disp.aspectRatio : "16:9",
-            }
-          : undefined,
+      ...parseRelayHealthFields(d),
       macAddresses: Array.isArray(d.macAddresses) ? (d.macAddresses as RemoteHealthInfo["macAddresses"]) : undefined,
     };
   }
@@ -264,17 +247,11 @@ export async function probeAgentRemoteHealth(
       token,
       timeoutMs,
     });
-    if (basic.ok) {
-      const capabilities = Array.isArray(basic.data?.capabilities)
-        ? basic.data.capabilities.filter((c): c is string => typeof c === "string")
-        : undefined;
+    if (basic.ok && basic.data && basic.data.ok === true) {
       return {
         ok: true,
         latencyMs: basic.durationMs,
-        capabilities,
-        ...(capabilities && !capabilities.includes("power")
-          ? { powerCapabilities: [] as HostPowerCapability[] }
-          : {}),
+        ...parseRelayHealthFields(basic.data),
       };
     }
   }
@@ -422,6 +399,23 @@ export async function dispatchThreeTierWol(deps: {
   };
 }
 
+async function lookupIpv4Bounded(host: string, timeoutMs = 1200): Promise<string | null> {
+  const lookupPromise = lookup(host, { family: 4 }).then(
+    (r) => r.address,
+    () => null
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), timeoutMs);
+      timer.unref?.();
+    });
+    return await Promise.race([lookupPromise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /** Detects a private LAN host's MAC via authenticated `/remote/health` -> OS ARP table -> mDNS. */
 export async function runDetectHostMac(deps: {
   cfg: MonitorConfig;
@@ -431,8 +425,9 @@ export async function runDetectHostMac(deps: {
   probeTcp: (host: string, port: number, timeoutMs?: number) => Promise<TcpProbeOutcome>;
   execArp: (cmd: string[], timeoutMs?: number) => Promise<{ code: number; stdout: string; stderr: string }>;
   discoverPeers?: (timeoutMs?: number) => Promise<DiscoveredPeer[]>;
+  lookupIpv4?: (host: string) => Promise<string | null>;
 }): Promise<DetectMacResult> {
-  const { cfg, input, fetchImpl, now, probeTcp, execArp, discoverPeers } = deps;
+  const { cfg, input, fetchImpl, now, probeTcp, execArp, discoverPeers, lookupIpv4 } = deps;
   const configuredHost = input.hostId ? cfg.hosts.find((h) => h.id === input.hostId) : undefined;
   let targetIp = "";
   let relayUrl: string | null = null;
@@ -443,20 +438,21 @@ export async function runDetectHostMac(deps: {
   const savedEp = configuredHost ? resolveHostRelayEndpoint(cfg, configuredHost) : { url: null, token: "" };
 
   if (overridePeerUrl) {
-    const safeUrl = normalizeAllowedWolRelayUrl(overridePeerUrl);
+    const safeUrl = normalizeAllowedHostRelayUrl(overridePeerUrl);
     if (!safeUrl) return { ok: false, source: "none", error: "invalid_private_lan_target" };
     relayUrl = safeUrl;
     targetIp = new URL(safeUrl).hostname;
     // Only reuse configured host token if exact origin matches (zero token leak to edited URL)
     if (savedEp.url && savedEp.url === safeUrl) relayToken = savedEp.token;
   } else if (overrideHost) {
-    if (!isAllowedPrivatePeerIpv4(overrideHost)) {
+    const cleanHost = sanitizeHostIp(overrideHost);
+    if (!cleanHost) {
       return { ok: false, source: "none", error: "invalid_private_lan_target" };
     }
-    targetIp = overrideHost;
+    targetIp = cleanHost;
     if (savedEp.url) {
       try {
-        if (new URL(savedEp.url).hostname === targetIp) {
+        if (new URL(savedEp.url).hostname.toLowerCase() === targetIp.toLowerCase()) {
           relayUrl = savedEp.url;
           relayToken = savedEp.token;
         }
@@ -470,9 +466,11 @@ export async function runDetectHostMac(deps: {
     relayToken = savedEp.token;
   }
 
-  if (!targetIp || !isAllowedPrivatePeerIpv4(targetIp)) {
+  const sanitizedTarget = sanitizeHostIp(targetIp);
+  if (!sanitizedTarget) {
     return { ok: false, source: "none", error: "invalid_private_lan_target" };
   }
+  targetIp = sanitizedTarget;
 
   if (relayUrl) {
     const info = await probeAgentRemoteHealth(fetchImpl, now, relayUrl, relayToken, 1500);
@@ -482,11 +480,20 @@ export async function runDetectHostMac(deps: {
         info.macAddresses.find((n) => sanitizeMacAddress(n.mac));
       const mac = sanitizeMacAddress(matched?.mac);
       if (mac) {
-        const bcast = sanitizeBroadcastIp(matched?.broadcast) || deriveSubnet24Broadcast(targetIp) || undefined;
+        const resolvedIp =
+          matched?.ip && isAllowedPrivatePeerIpv4(matched.ip)
+            ? matched.ip
+            : isAllowedPrivatePeerIpv4(targetIp)
+              ? targetIp
+              : "";
+        const bcast =
+          sanitizeBroadcastIp(matched?.broadcast) ||
+          (resolvedIp ? deriveSubnet24Broadcast(resolvedIp) : "") ||
+          undefined;
         return {
           ok: true,
           mac,
-          ip: targetIp,
+          ip: resolvedIp || targetIp,
           ...(bcast ? { broadcastIp: bcast } : {}),
           ...(matched?.iface ? { interface: matched.iface } : {}),
           source: "agent-health",
@@ -495,29 +502,54 @@ export async function runDetectHostMac(deps: {
     }
   }
 
-  await probeTcp(targetIp, 3850, 150);
-  const arpCmd =
-    process.platform === "linux"
-      ? ["ip", "-4", "neigh", "show", targetIp]
-      : process.platform === "win32"
-        ? ["arp", "-a", targetIp]
-        : ["arp", "-n", targetIp];
-  const arpRes = await execArp(arpCmd, 2000);
-  if (arpRes.stdout) {
-    const mac = parseArpOutputForIp(arpRes.stdout, targetIp);
-    if (mac) {
-      const bcast = deriveSubnet24Broadcast(targetIp) || undefined;
-      return { ok: true, mac, ip: targetIp, ...(bcast ? { broadcastIp: bcast } : {}), source: "arp-table" };
+  let arpTargetIp = isAllowedPrivatePeerIpv4(targetIp) ? targetIp : "";
+  if (!arpTargetIp) {
+    const resolvedAddress = lookupIpv4
+      ? await lookupIpv4(targetIp).catch(() => null)
+      : await lookupIpv4Bounded(targetIp);
+    if (resolvedAddress && isAllowedPrivatePeerIpv4(resolvedAddress)) {
+      arpTargetIp = resolvedAddress;
+    }
+  }
+
+  if (arpTargetIp) {
+    await probeTcp(arpTargetIp, 3850, 150);
+    const arpCmd =
+      process.platform === "linux"
+        ? ["ip", "-4", "neigh", "show", arpTargetIp]
+        : process.platform === "win32"
+          ? ["arp", "-a", arpTargetIp]
+          : ["arp", "-n", arpTargetIp];
+    const arpRes = await execArp(arpCmd, 2000);
+    if (arpRes.stdout) {
+      const mac = parseArpOutputForIp(arpRes.stdout, arpTargetIp);
+      if (mac) {
+        const bcast = deriveSubnet24Broadcast(arpTargetIp) || undefined;
+        return { ok: true, mac, ip: arpTargetIp, ...(bcast ? { broadcastIp: bcast } : {}), source: "arp-table" };
+      }
     }
   }
 
   if (discoverPeers) {
     const peers = await discoverPeers(600).catch(() => []);
-    const hit = peers.find((p) => p.host === targetIp && sanitizeMacAddress(p.mac));
+    const targetNoLocal = targetIp.replace(/\.local$/i, "").toLowerCase();
+    const hit = peers.find((p) => {
+      if (!sanitizeMacAddress(p.mac)) return false;
+      if (arpTargetIp && p.host === arpTargetIp) return true;
+      if (p.host.toLowerCase() === targetIp.toLowerCase()) return true;
+      return !isAllowedPrivatePeerIpv4(targetIp) && p.name.toLowerCase() === targetNoLocal;
+    });
     const mac = sanitizeMacAddress(hit?.mac);
     if (mac) {
-      const bcast = sanitizeBroadcastIp(hit?.broadcastIp) || deriveSubnet24Broadcast(targetIp) || undefined;
-      return { ok: true, mac, ip: targetIp, ...(bcast ? { broadcastIp: bcast } : {}), source: "mdns" };
+      const resolvedIp =
+        hit?.host && isAllowedPrivatePeerIpv4(hit.host)
+          ? hit.host
+          : arpTargetIp || targetIp;
+      const bcast =
+        sanitizeBroadcastIp(hit?.broadcastIp) ||
+        (isAllowedPrivatePeerIpv4(resolvedIp) ? deriveSubnet24Broadcast(resolvedIp) : "") ||
+        undefined;
+      return { ok: true, mac, ip: resolvedIp, ...(bcast ? { broadcastIp: bcast } : {}), source: "mdns" };
     }
   }
 

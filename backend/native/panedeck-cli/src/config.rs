@@ -53,10 +53,56 @@ pub fn is_loopback_http_url(url: &str) -> bool {
         || host.starts_with("[::1]:")
 }
 
-pub fn candidate_auto_urls(primary_url: &str) -> Vec<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoCandidate {
+    pub url: String,
+    pub is_public_host_fallback: bool,
+}
+
+pub fn candidate_auto_probes(primary_url: &str) -> Vec<AutoCandidate> {
     let explicit_daemon = read_configured_explicit_daemon_url();
     let public_host = read_configured_public_host();
-    candidate_auto_urls_with_sources(primary_url, explicit_daemon.as_deref(), public_host.as_deref())
+    candidate_auto_probes_with_sources(primary_url, explicit_daemon.as_deref(), public_host.as_deref())
+}
+
+pub fn candidate_auto_probes_with_sources(
+    primary_url: &str,
+    explicit_daemon_url: Option<&str>,
+    public_host_fallback: Option<&str>,
+) -> Vec<AutoCandidate> {
+    let mut out: Vec<AutoCandidate> = Vec::new();
+    let push_valid = |list: &mut Vec<AutoCandidate>, raw: &str, is_public_host_fallback: bool| {
+        let clean = raw.trim().trim_end_matches('/');
+        let low = clean.to_ascii_lowercase();
+        if (low.starts_with("https://") || low.starts_with("http://"))
+            && !list.iter().any(|u| u.url.eq_ignore_ascii_case(clean))
+        {
+            list.push(AutoCandidate {
+                url: clean.to_string(),
+                is_public_host_fallback,
+            });
+        }
+    };
+    let has_explicit_port = env::var("PORT")
+        .ok()
+        .map(|s| !s.trim().is_empty() && s.trim().bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(false);
+    // Honor explicit config.json `daemonUrl` before probing loopback defaults (unless PORT is set).
+    if !has_explicit_port {
+        if let Some(d) = explicit_daemon_url {
+            push_valid(&mut out, d, false);
+        }
+    }
+    push_valid(&mut out, primary_url, false);
+    if !has_explicit_port {
+        for fallback in ["http://127.0.0.1:3190", "http://127.0.0.1:3191"] {
+            push_valid(&mut out, fallback, false);
+        }
+    }
+    if let Some(pub_url) = public_host_fallback {
+        push_valid(&mut out, pub_url, true);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -67,41 +113,16 @@ pub fn candidate_auto_urls_with_configured(
     candidate_auto_urls_with_sources(primary_url, None, configured_fallback)
 }
 
+#[cfg(test)]
 pub fn candidate_auto_urls_with_sources(
     primary_url: &str,
     explicit_daemon_url: Option<&str>,
     public_host_fallback: Option<&str>,
 ) -> Vec<String> {
-    let mut out = Vec::new();
-    let push_valid = |list: &mut Vec<String>, raw: &str| {
-        let clean = raw.trim().trim_end_matches('/');
-        let low = clean.to_ascii_lowercase();
-        if (low.starts_with("https://") || low.starts_with("http://"))
-            && !list.iter().any(|u| u.eq_ignore_ascii_case(clean))
-        {
-            list.push(clean.to_string());
-        }
-    };
-    let has_explicit_port = env::var("PORT")
-        .ok()
-        .map(|s| !s.trim().is_empty() && s.trim().bytes().all(|b| b.is_ascii_digit()))
-        .unwrap_or(false);
-    // Honor explicit config.json `daemonUrl` before probing loopback defaults (unless PORT is set).
-    if !has_explicit_port {
-        if let Some(d) = explicit_daemon_url {
-            push_valid(&mut out, d);
-        }
-    }
-    push_valid(&mut out, primary_url);
-    if !has_explicit_port {
-        for fallback in ["http://127.0.0.1:3190", "http://127.0.0.1:3191"] {
-            push_valid(&mut out, fallback);
-        }
-    }
-    if let Some(pub_url) = public_host_fallback {
-        push_valid(&mut out, pub_url);
-    }
-    out
+    candidate_auto_probes_with_sources(primary_url, explicit_daemon_url, public_host_fallback)
+        .into_iter()
+        .map(|c| c.url)
+        .collect()
 }
 
 pub fn resolve_home_dir() -> PathBuf {

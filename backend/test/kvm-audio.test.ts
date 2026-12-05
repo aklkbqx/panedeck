@@ -72,6 +72,11 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
     expect(mockAudio.events).toEqual(["audio:start", "audio:stop:manual"]);
 
     currentDisplay = makeDisplay({ pixelWidth: 5120, resolution: "5120 × 1440", pbpDetected: false });
+    // 1st non-PBP sample resists transient geometry flicker
+    await watcher.tick();
+    expect(mockKvm.controller.getManualOverride()).toBe("on");
+    expect(mockAudio.controller.getManualOverride()).toBe("off");
+    // 2nd consecutive non-PBP fullscreen sample confirms PBP exit & clears overrides
     await watcher.tick();
     expect(mockKvm.controller.getManualOverride()).toBeNull();
     expect(mockAudio.controller.getManualOverride()).toBeNull();

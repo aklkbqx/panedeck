@@ -66,10 +66,25 @@ export function createVcpRoutingHelpers(opts: {
     runtime.localDdcQuietUntil = 0;
   };
 
+  const syncAgentQuietIfPresent = (res: Record<string, unknown> | undefined): boolean => {
+    if (!res) return false;
+    const isQuiet = res.error === "local_ddc_quiet_window" || res.quietWindow === true;
+    if (!isQuiet) return false;
+    const remMs =
+      typeof res.ddcQuietRemainingMs === "number" && res.ddcQuietRemainingMs > 0
+        ? res.ddcQuietRemainingMs
+        : typeof res.ddcQuietUntilMs === "number"
+          ? Math.max(100, res.ddcQuietUntilMs - Date.now())
+          : 4000;
+    armLocalDdcQuietWindow(remMs);
+    return true;
+  };
+
   const isLocalDdcSilentFast = (cfg: MonitorConfig): boolean =>
     Date.now() < runtime.localDdcSilentUntil && isPeerRelayFastAvailable(cfg);
 
-  const markLocalDdcSilent = () => {
+  const markLocalDdcSilent = (reasonError?: unknown) => {
+    if (reasonError === "local_ddc_quiet_window") return;
     runtime.localDdcSilentUntil = Date.now() + LOCAL_DDC_SILENT_TTL_MS;
   };
 
@@ -166,7 +181,15 @@ export function createVcpRoutingHelpers(opts: {
       if (Object.keys(out).length > 0) return out;
     }
 
-    if (batchRes.status === 401 || batchRes.status === 403 || batchRes.status === 0) return null;
+    if (
+      batchRes.status === 401 ||
+      batchRes.status === 403 ||
+      batchRes.status === 0 ||
+      batchRes.status === 502 ||
+      batchRes.data?.error === "no_ddc_monitor_responded"
+    ) {
+      return null;
+    }
 
     const out: Record<string, VcpValueEntry> = {};
     for (let i = 0; i < normalized.length; i++) {
@@ -234,13 +257,18 @@ export function createVcpRoutingHelpers(opts: {
       if (codeHex.toUpperCase() !== "0X60") markLocalDdcAlive();
       return { ok: true, via: "local", current: local.current, max: typeof local.max === "number" ? local.max : undefined, raw: local };
     }
+    const isLocalQuietErr = syncAgentQuietIfPresent(local);
     if (!peerFirst && isPeerRelayFastAvailable(config)) {
       const pr = await readPeerVcp(config, codeHex, readOpts?.timeoutMs ?? 1100);
       if (pr) {
         const localErrStr = typeof local.error === "string" ? local.error : "";
         const localEndpointDead = /No responsive external DDC endpoint/i.test(localErrStr);
-        if (readOpts?.learnSilent === true || (readOpts?.learnSilent !== false && (codeHex.toUpperCase() !== "0X60" || localEndpointDead))) {
-          markLocalDdcSilent();
+        if (
+          !isLocalQuietErr &&
+          (readOpts?.learnSilent === true ||
+            (readOpts?.learnSilent !== false && (codeHex.toUpperCase() !== "0X60" || localEndpointDead)))
+        ) {
+          markLocalDdcSilent(localErrStr);
         }
         return { ok: true, via: "windows-relay", current: pr.current, max: pr.max };
       }
@@ -341,14 +369,19 @@ export function createVcpRoutingHelpers(opts: {
       if (codeHex.toUpperCase() !== "0X60" || !isLocalDdcSilentFast(config)) markLocalDdcAlive();
       return { ok: true, via: "local", durationMs: Date.now() - t0, peerError: peerErrOnFirst, peerDurationMs: peerDurOnFirst, raw: local };
     }
+    const isLocalQuietErr = syncAgentQuietIfPresent(local);
 
     if (!peerFirst && isPeerRelayFastAvailable(config)) {
       const pr = await writePeerVcpTracked(config, codeHex, value);
       if (pr.ok) {
         const localErrStr = typeof local.error === "string" ? local.error : "";
         const localEndpointDead = /No responsive external DDC endpoint/i.test(localErrStr);
-        if (writeOpts?.learnSilent !== false && (codeHex.toUpperCase() !== "0X60" || localEndpointDead)) {
-          markLocalDdcSilent();
+        if (
+          !isLocalQuietErr &&
+          writeOpts?.learnSilent !== false &&
+          (codeHex.toUpperCase() !== "0X60" || localEndpointDead)
+        ) {
+          markLocalDdcSilent(localErrStr);
         }
         return { ok: true, via: "windows-relay", durationMs: Date.now() - t0 };
       }
@@ -375,6 +408,7 @@ export function createVcpRoutingHelpers(opts: {
     isLocalDdcQuiet,
     armLocalDdcQuietWindow,
     clearLocalDdcQuietWindow,
+    syncAgentQuietIfPresent,
     isLocalDdcSilentFast,
     markLocalDdcSilent,
     markLocalDdcAlive,
@@ -447,7 +481,8 @@ export function createMonitorPowerSaveController(opts: {
     }
   }
 
-  const monitorKeyForHost = () => "primary";
+  const warnedOrphanKeys = new Set<string>();
+  const monitorKeyForHost = (hostId?: string) => hostId?.trim() || "primary";
 
   const handleMonitorPowerSave = async (ev: {
     action: "dim" | "restore";
@@ -458,7 +493,7 @@ export function createMonitorPowerSaveController(opts: {
     const cfg = opts.getConfig();
     const host = cfg.hosts.find((h) => h.id === ev.hostId);
     const preferPeer = host?.role === "peer";
-    const monKey = monitorKeyForHost();
+    const monKey = monitorKeyForHost(ev.hostId);
 
     if (ev.action === "dim") {
       const optIn = Boolean(host?.remote?.dimPhysicalMonitor) || process.env.PANEDECK_REMOTE_DIM_MONITOR === "1";
@@ -564,8 +599,38 @@ export function createMonitorPowerSaveController(opts: {
 
   const recoverPendingRestores = async (): Promise<void> => {
     if (savedMonitorBrightness.size === 0) return;
-    opts.logger.warn("remote", "remote.monitor_recover", "Detected un-restored monitor dim state from prior crash; restoring brightness");
-    await restoreAll();
+    const orphaned = Array.from(savedMonitorBrightness.entries()).filter(
+      ([monKey]) => (activeDimSessions.get(monKey)?.size ?? 0) === 0
+    );
+    if (orphaned.length === 0) return;
+    const unwarned = orphaned.filter(([monKey]) => !warnedOrphanKeys.has(monKey));
+    if (unwarned.length > 0) {
+      for (const [monKey] of unwarned) warnedOrphanKeys.add(monKey);
+      opts.logger.warn(
+        "remote",
+        "remote.monitor_recover",
+        "Detected un-restored monitor dim state from prior crash; restoring brightness"
+      );
+    }
+    const cfg = opts.getConfig();
+    let anyRestored = false;
+    for (const [monKey, prev] of orphaned) {
+      if ((activeDimSessions.get(monKey)?.size ?? 0) > 0) continue;
+      const meta = savedMeta.get(monKey);
+      const preferPeer =
+        meta?.preferPeer ?? (cfg.hosts.find((h) => h.id === (meta?.hostId ?? monKey))?.role === "peer");
+      const wr = await opts.writeBestVcp(cfg, "0x10", prev, { preferPeer }).catch(() => null);
+      if (wr?.ok && (activeDimSessions.get(monKey)?.size ?? 0) === 0) {
+        savedMonitorBrightness.delete(monKey);
+        savedMeta.delete(monKey);
+        warnedOrphanKeys.delete(monKey);
+        anyRestored = true;
+      }
+    }
+    if (anyRestored) {
+      persistDimState();
+      opts.invalidateDdcCache();
+    }
   };
 
   return { handleMonitorPowerSave, restoreAll, recoverPendingRestores, savedMonitorBrightness };

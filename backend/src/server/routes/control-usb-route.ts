@@ -45,6 +45,72 @@ async function routeUsbToMac(
 ) {
   const { sendVcpWithRelay, sendConfiguredUsbVcp } = createUsbVcpSender(ctx, config);
   const usbVcpSent = await sendConfiguredUsbVcp(config.modes.mac);
+  const explicitReturnInput = parseIntStrict(body.returnToInput, 0, 255);
+  const finalInput = explicitReturnInput ?? config.modes.mac.inputVcp;
+
+  if (usbVcpSent) {
+    let hubAttachedAfterUsbVcp = false;
+    await ctx.waitMs(200);
+    for (let i = 0; i < 6; i++) {
+      const hub = await ctx.checkUsb();
+      if (hub.hubAttachedToMac) {
+        hubAttachedAfterUsbVcp = true;
+        break;
+      }
+      if (i < 5) await ctx.waitMs(250);
+    }
+
+    if (hubAttachedAfterUsbVcp || config.modes.mac.usbBounceInputVcp === null) {
+      let returnFailed: string | undefined;
+      if (explicitReturnInput !== null) {
+        const rFinal = await sendVcpWithRelay("0x60", explicitReturnInput);
+        if (!rFinal.ok) returnFailed = String(rFinal.error ?? "return_input_failed");
+      }
+      const finalHub = await ctx.checkUsb();
+      const moved = hubAttachedAfterUsbVcp || finalHub.hubAttachedToMac;
+      const durationMs = Date.now() - startedAt;
+      if (returnFailed) {
+        ctx.logger.error("usb", "usb.route", `USB routed via VCP, but failed returning input to ${toHexByte(finalInput)}`, {
+          durationMs,
+          meta: { target: "mac", error: returnFailed, moved, finalInputHex: toHexByte(finalInput) },
+        });
+        set.status = 502;
+        return {
+          ok: false,
+          target: "mac" as const,
+          finalInputHex: toHexByte(finalInput),
+          hubAttachedToMac: finalHub.hubAttachedToMac,
+          usbVcpSent,
+          moved,
+          error: returnFailed,
+          usbHub: finalHub,
+          durationMs,
+        };
+      }
+      ctx.logger.record({
+        level: moved ? "info" : "warn",
+        category: "usb",
+        action: "usb.route",
+        ok: moved,
+        durationMs,
+        message: moved ? "USB hub routed to Primary Host" : "USB hub stayed on Peer Host (OSD KVM locked)",
+        meta: { target: "mac", usbVcpSent, moved, peripherals: finalHub.peripherals.length },
+      });
+      ctx.emitEvent("state_changed", { reason: "usb_route", target: "mac", moved });
+      return {
+        ok: true,
+        target: "mac" as const,
+        finalInputHex: toHexByte(finalInput),
+        hubAttachedToMac: finalHub.hubAttachedToMac,
+        usbVcpSent,
+        moved,
+        reason: moved ? undefined : "osd_kvm_locked_on_windows",
+        usbHub: finalHub,
+        durationMs,
+      };
+    }
+  }
+
   const inferredUsbcInput =
     config.inputs.find(
       (inp) => /usb-?c|type-?c/i.test(inp.id) || /usb-?c|type-?c/i.test(inp.portLabel)
@@ -53,7 +119,6 @@ async function routeUsbToMac(
     typeof config.modes.mac.usbBounceInputVcp === "number"
       ? config.modes.mac.usbBounceInputVcp
       : inferredUsbcInput;
-  const finalInput = parseIntStrict(body.returnToInput, 0, 255) ?? config.modes.mac.inputVcp;
   const firstInput = configuredBounce !== null ? configuredBounce : finalInput;
 
   ctx.armLocalDdcQuietWindow(5500);
@@ -249,19 +314,29 @@ export async function handlePostUsbRoute(
   body: UsbRouteBody,
   set: { status?: number | string }
 ) {
-  return withPhase1Lock(ctx.runtime, "svc:0", async () => {
-    const startedAt = Date.now();
-    ctx.invalidateDdcCache();
-    invalidateStateProbeCaches(ctx.runtime);
-    try {
-      const config = ctx.store.read();
-      ctx.emitProgress(`usb:${body.target}`, "routing_usb", startedAt);
-      return body.target === "mac"
-        ? await routeUsbToMac(ctx, config, body, startedAt, set)
-        : await routeUsbToWindows(ctx, config, body, startedAt, set);
-    } finally {
+  const modeHint = body.target === "mac" ? "mac" : "windows";
+  let routeSucceeded = false;
+  ctx.deps.onModeTransitionStart?.(modeHint);
+  try {
+    return await withPhase1Lock(ctx.runtime, "svc:0", async () => {
+      const startedAt = Date.now();
       ctx.invalidateDdcCache();
       invalidateStateProbeCaches(ctx.runtime);
-    }
-  });
+      try {
+        const config = ctx.store.read();
+        ctx.emitProgress(`usb:${body.target}`, "routing_usb", startedAt);
+        const result =
+          body.target === "mac"
+            ? await routeUsbToMac(ctx, config, body, startedAt, set)
+            : await routeUsbToWindows(ctx, config, body, startedAt, set);
+        routeSucceeded = Boolean((result as { ok?: boolean }).ok);
+        return result;
+      } finally {
+        ctx.invalidateDdcCache();
+        invalidateStateProbeCaches(ctx.runtime);
+      }
+    });
+  } finally {
+    ctx.deps.onModeTransitionEnd?.(modeHint, routeSucceeded);
+  }
 }

@@ -57,9 +57,16 @@ export function useRemoteViewport({
 
   const minimapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const adjustingClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initializedUltrawideRef = useRef(false);
   const lastResizeSigRef = useRef("");
   const wasVirtualEnabledRef = useRef(virtualDisplayEnabled);
+
+  useEffect(() => {
+    if (displayInfo.monitors.length > 0 && activeMonitorId >= displayInfo.monitors.length) {
+      setActiveMonitorId(0);
+    }
+  }, [activeMonitorId, displayInfo.monitors.length]);
 
   const flashMinimap = useCallback(() => {
     setMinimapVisible(true);
@@ -112,7 +119,10 @@ export function useRemoteViewport({
   useEffect(() => {
     const turnedOffVirtual = wasVirtualEnabledRef.current && !virtualDisplayEnabled;
     wasVirtualEnabledRef.current = virtualDisplayEnabled;
-    if (!active || keyboardOpen || containerWidth < 200 || containerHeight < 200) return;
+    if (!active || keyboardOpen || containerWidth < 200 || containerHeight < 200) {
+      setAdjustingDisplay(false);
+      return;
+    }
     if (!virtualDisplayEnabled && !turnedOffVirtual) return;
     const mode: "virtual-fit" | "native" = virtualDisplayEnabled ? "virtual-fit" : "native";
     const target = computeVirtualDisplayTarget(containerWidth, containerHeight);
@@ -120,15 +130,31 @@ export function useRemoteViewport({
     if (sig === lastResizeSigRef.current) return;
 
     if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+    if (adjustingClearTimerRef.current) {
+      clearTimeout(adjustingClearTimerRef.current);
+      adjustingClearTimerRef.current = null;
+    }
     setAdjustingDisplay(true);
     resizeTimerRef.current = setTimeout(() => {
+      resizeTimerRef.current = null;
       lastResizeSigRef.current = sig;
       onSendResize({ ...target, mode });
-      setTimeout(() => setAdjustingDisplay(false), 320);
+      adjustingClearTimerRef.current = setTimeout(() => {
+        adjustingClearTimerRef.current = null;
+        setAdjustingDisplay(false);
+      }, 320);
     }, RESIZE_DEBOUNCE_MS);
 
     return () => {
-      if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+      if (resizeTimerRef.current) {
+        clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+      if (adjustingClearTimerRef.current) {
+        clearTimeout(adjustingClearTimerRef.current);
+        adjustingClearTimerRef.current = null;
+      }
+      setAdjustingDisplay(false);
     };
   }, [active, containerHeight, containerWidth, keyboardOpen, onSendResize, virtualDisplayEnabled]);
 
@@ -136,6 +162,7 @@ export function useRemoteViewport({
     return () => {
       if (minimapTimerRef.current) clearTimeout(minimapTimerRef.current);
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+      if (adjustingClearTimerRef.current) clearTimeout(adjustingClearTimerRef.current);
     };
   }, []);
 

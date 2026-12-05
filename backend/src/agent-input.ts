@@ -1,4 +1,3 @@
-import { parseIntStrict } from "./config";
 import type { DdcRunner } from "./ddc";
 
 const AGENT_HID_MIN = 0x04;
@@ -6,6 +5,23 @@ const AGENT_HID_MAX = 0xe7;
 const AGENT_MAX_COMBO_KEYS = 6;
 const AGENT_MAX_TEXT_BYTES = 256;
 const AGENT_MAX_INPUT_QUEUE = 64;
+
+function parseStrictInt(raw: unknown, min: number, max: number): number | null {
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < min || raw > max) return null;
+  return raw;
+}
+
+function parseStrictFinite(raw: unknown): number | null {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+  return raw;
+}
+
+function parseStrictDownFlag(raw: unknown): "0" | "1" | null {
+  if (typeof raw === "boolean") return raw ? "1" : "0";
+  if (raw === 1) return "1";
+  if (raw === 0) return "0";
+  return null;
+}
 
 export function hasDisallowedControlChars(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
@@ -98,44 +114,59 @@ function decodeBinaryInputFrame(bytes: Uint8Array): string[][] | null {
     return expandComboHids(hids);
   }
   if (op === 0x14 && bytes.byteLength === 1) return [["input", "release-all"]];
-  if (op === 0x30) return [["input", "ping"]];
+  if (op === 0x30 && bytes.byteLength === 1) return [["input", "ping"]];
   return null;
 }
 
 function decodeJsonInputFrame(m: Record<string, unknown>): string[][] | null {
   if (m.type === "ping" || m.type === "keepalive") return [["input", "ping"]];
   if (m.type === "mouse_rel") {
-    const dx = Math.max(-4096, Math.min(4096, Math.round(Number(m.dx) || 0)));
-    const dy = Math.max(-4096, Math.min(4096, Math.round(Number(m.dy) || 0)));
+    const rawDx = parseStrictFinite(m.dx);
+    const rawDy = parseStrictFinite(m.dy);
+    if (rawDx === null || rawDy === null) return null;
+    const dx = Math.max(-4096, Math.min(4096, Math.round(rawDx)));
+    const dy = Math.max(-4096, Math.min(4096, Math.round(rawDy)));
     return [["input", "mouse-rel", String(dx), String(dy)]];
   }
   if (m.type === "mouse_abs") {
-    const x = Math.max(0, Math.min(65535, Math.round(Number(m.x) || 0)));
-    const y = Math.max(0, Math.min(65535, Math.round(Number(m.y) || 0)));
-    const disp =
-      typeof m.displayId === "string" && m.displayId.trim()
-        ? m.displayId.trim().slice(0, 32)
-        : Number.isInteger(Number(m.displayId)) && Number(m.displayId) >= 0 && Number(m.displayId) <= 65535
-          ? String(Number(m.displayId))
-          : "0";
+    const rawX = parseStrictFinite(m.x);
+    const rawY = parseStrictFinite(m.y);
+    if (rawX === null || rawY === null) return null;
+    const x = Math.max(0, Math.min(65535, Math.round(rawX)));
+    const y = Math.max(0, Math.min(65535, Math.round(rawY)));
+    let disp: string;
+    if (m.displayId === undefined) {
+      disp = "0";
+    } else if (typeof m.displayId === "string" && m.displayId.trim()) {
+      disp = m.displayId.trim().slice(0, 32);
+    } else {
+      const dispInt = parseStrictInt(m.displayId, 0, 65535);
+      if (dispInt === null) return null;
+      disp = String(dispInt);
+    }
     return [["input", "mouse-abs", String(x), String(y), disp]];
   }
   if (m.type === "wheel") {
-    const dx = Math.max(-2048, Math.min(2048, Math.round(Number(m.dx) || 0)));
-    const dy = Math.max(-2048, Math.min(2048, Math.round(Number(m.dy) || 0)));
+    const rawDx = parseStrictFinite(m.dx);
+    const rawDy = parseStrictFinite(m.dy);
+    if (rawDx === null || rawDy === null) return null;
+    const dx = Math.max(-2048, Math.min(2048, Math.round(rawDx)));
+    const dy = Math.max(-2048, Math.min(2048, Math.round(rawDy)));
     return [["input", "wheel", String(dx), String(dy)]];
   }
   if (m.type === "mouse_btn") {
-    const btn = parseIntStrict(m.button, 1, 5);
-    if (btn === null) return null;
-    const mods = parseIntStrict(m.mods ?? 0, 0, 255) ?? 0;
-    return [["input", "mouse-btn", String(btn), m.down ? "1" : "0", String(mods)]];
+    const btn = parseStrictInt(m.button, 1, 5);
+    const mods = m.mods === undefined ? 0 : parseStrictInt(m.mods, 0, 255);
+    const down = parseStrictDownFlag(m.down);
+    if (btn === null || mods === null || down === null) return null;
+    return [["input", "mouse-btn", String(btn), down, String(mods)]];
   }
   if (m.type === "key") {
-    const hid = parseIntStrict(m.hid, AGENT_HID_MIN, AGENT_HID_MAX);
-    const mods = parseIntStrict(m.mods ?? 0, 0, 255);
-    if (hid === null || mods === null) return null;
-    return [["input", "key", String(hid), String(mods), m.down ? "1" : "0"]];
+    const hid = parseStrictInt(m.hid, AGENT_HID_MIN, AGENT_HID_MAX);
+    const mods = m.mods === undefined ? 0 : parseStrictInt(m.mods, 0, 255);
+    const down = parseStrictDownFlag(m.down);
+    if (hid === null || mods === null || down === null) return null;
+    return [["input", "key", String(hid), String(mods), down]];
   }
   if (m.type === "text_utf8" && typeof m.text === "string") {
     const encoded = new TextEncoder().encode(m.text);
@@ -147,7 +178,7 @@ function decodeJsonInputFrame(m: Record<string, unknown>): string[][] | null {
     if (m.hids.length < 1 || m.hids.length > AGENT_MAX_COMBO_KEYS) return null;
     const hids: number[] = [];
     for (const item of m.hids) {
-      const hid = parseIntStrict(item, AGENT_HID_MIN, AGENT_HID_MAX);
+      const hid = parseStrictInt(item, AGENT_HID_MIN, AGENT_HID_MAX);
       if (hid === null) return null;
       hids.push(hid);
     }
@@ -216,10 +247,26 @@ function pushBoundedCommand(queue: string[][], cmd: string[]): void {
 
 export function createAgentInputStreamController(ddc: DdcRunner) {
   const deadmanTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
+  const heldInputs = new Set<string>();
   let activeWs: { key: object; close: () => void } | null = null;
   let pendingQueue: string[][] = [];
   let draining = false;
   let drainWaiters: Array<() => void> = [];
+
+  const updateHeldInputs = (cmd: string[]) => {
+    if (cmd[0] !== "input") return;
+    if (cmd[1] === "release-all") {
+      heldInputs.clear();
+    } else if (cmd[1] === "key" && cmd[2]) {
+      const k = `key:${cmd[2]}`;
+      if (cmd[4] === "1") heldInputs.add(k);
+      else heldInputs.delete(k);
+    } else if (cmd[1] === "mouse-btn" && cmd[2]) {
+      const k = `btn:${cmd[2]}`;
+      if (cmd[3] === "1") heldInputs.add(k);
+      else heldInputs.delete(k);
+    }
+  };
 
   const clearTimer = (key: object) => {
     const tmr = deadmanTimers.get(key);
@@ -234,6 +281,7 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
       setTimeout(() => {
         deadmanTimers.delete(key);
         if (activeWs?.key !== key) return;
+        heldInputs.clear();
         pendingQueue = [];
         pushBoundedCommand(pendingQueue, ["input", "release-all"]);
         void kickDrain();
@@ -270,6 +318,7 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
       if (activeWs && activeWs.key !== key) {
         clearTimer(activeWs.key);
         const prior = activeWs;
+        heldInputs.clear();
         activeWs = { key, close: closeFn };
         pendingQueue = [["input", "release-all"]];
         prior.close();
@@ -280,10 +329,11 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
     },
     async message(key: object, msg: unknown) {
       if (!activeWs || activeWs.key !== key) return;
-      clearTimer(key);
       const cmds = decodeAgentInputFrame(msg);
       if (!cmds || cmds.length === 0) return;
+      clearTimer(key);
       for (const cmd of cmds) {
+        updateHeldInputs(cmd);
         pushBoundedCommand(pendingQueue, cmd);
       }
       await kickDrain();
@@ -291,6 +341,7 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
     closeSocket(key: object) {
       clearTimer(key);
       if (activeWs?.key !== key) return;
+      heldInputs.clear();
       activeWs = null;
       pendingQueue = [["input", "release-all"]];
       void kickDrain();
@@ -299,9 +350,17 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
       if (!activeWs) return;
       clearTimer(activeWs.key);
       const prior = activeWs;
+      const needsRelease = heldInputs.size > 0 || pendingQueue.length > 0 || draining;
+      heldInputs.clear();
       activeWs = null;
-      pendingQueue = [];
-      prior.close();
+      if (needsRelease) {
+        pendingQueue = [["input", "release-all"]];
+        prior.close();
+        void kickDrain();
+      } else {
+        pendingQueue = [];
+        prior.close();
+      }
     },
   };
 }

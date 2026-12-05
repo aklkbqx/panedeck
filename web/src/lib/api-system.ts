@@ -27,14 +27,14 @@ export async function postResetPicture(opts?: {
   const { data } = await deckFetch<{
     ok: boolean;
     transport?: "ddc" | "software-gamma";
-    values?: {
+    values?: Partial<{
       brightness: number;
       contrast: number;
       volume: number;
       mute: number;
       smartImage: number;
       colorTemp: number;
-    };
+    }>;
     error?: string;
   }>("/api/display/reset-picture", {
     method: "POST",

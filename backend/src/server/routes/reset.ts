@@ -77,13 +77,31 @@ async function executePictureReset(
         if (disp.serviceIndex === targetSvcIdx && (typeof body.serviceIndex === "number" || !body.displayId)) continue;
         if (primaryExternalId && disp.id === primaryExternalId) continue;
         if (body.displayId && disp.id === body.displayId) continue;
-        if (disp.ddcSupported && disp.serviceIndex !== null) {
-          await ddc.run(["set", "0x10", String(SAFE_PICTURE_DEFAULTS.brightness), "--service", String(disp.serviceIndex)]);
+        if (disp.serviceIndex !== null && disp.ddcSupported !== false) {
+          const r = await ddc.run(["set", "0x10", String(SAFE_PICTURE_DEFAULTS.brightness), "--service", String(disp.serviceIndex)]);
+          if (r.ok === false && disp.ddcSupported === null) {
+            await ddc.run(["gamma-set", String(SAFE_PICTURE_DEFAULTS.brightness), "--display", disp.id]);
+          }
         } else {
           await ddc.run(["gamma-set", String(SAFE_PICTURE_DEFAULTS.brightness), "--display", disp.id]);
         }
       }
     }
+
+    const appliedValues: Partial<typeof SAFE_PICTURE_DEFAULTS> =
+      transport === "software-gamma"
+        ? { brightness: SAFE_PICTURE_DEFAULTS.brightness }
+        : {
+            ...(results.some((r) => r.code.toUpperCase() === "0X10" && r.ok)
+              ? { brightness: SAFE_PICTURE_DEFAULTS.brightness }
+              : {}),
+            ...(results.some((r) => r.code.toUpperCase() === "0X12" && r.ok)
+              ? { contrast: SAFE_PICTURE_DEFAULTS.contrast }
+              : {}),
+            ...(results.some((r) => r.code.toUpperCase() === "0X62" && r.ok)
+              ? { volume: SAFE_PICTURE_DEFAULTS.volume }
+              : {}),
+          };
 
     invalidateDdcCache();
     invalidateStateProbeCaches(ctx.runtime);
@@ -96,7 +114,7 @@ async function executePictureReset(
     return {
       ok: true as const,
       transport,
-      values: { ...SAFE_PICTURE_DEFAULTS },
+      values: appliedValues,
       results,
       durationMs,
     };

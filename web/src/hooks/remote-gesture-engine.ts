@@ -31,7 +31,10 @@ export class RemoteGestureEngine {
   private dragLock = false;
   private holdTimer: ReturnType<typeof setTimeout> | null = null;
   private loupeTimer: ReturnType<typeof setTimeout> | null = null;
+  private rippleTimer: ReturnType<typeof setTimeout> | null = null;
   private loupeEngaged = false;
+  private directCursorSent = false;
+  private rightClickFired = false;
   private lastTapTs = 0;
   private rippleId = 0;
 
@@ -55,15 +58,30 @@ export class RemoteGestureEngine {
   }
 
   updateOptions(opts: UseRemoteGesturesOptions): void {
+    const wasEnabled = this.opts.enabled;
     this.opts = opts;
+    if (wasEnabled && !opts.enabled) {
+      const hadActive =
+        this.pointers.size > 0 ||
+        this.dragLock ||
+        this.holdTimer !== null ||
+        this.loupeTimer !== null ||
+        this.loupeEngaged;
+      this.resetAllFsmState();
+      if (hadActive) {
+        this.opts.onReleaseAll();
+      }
+    }
   }
 
   dispose(): void {
     this.clearTimers();
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+    if (this.rippleTimer !== null) {
+      clearTimeout(this.rippleTimer);
+      this.rippleTimer = null;
     }
+    this.cancelScheduledFlush();
+    this.resetPendingDeltas();
   }
 
   pointerDown(pointerId: number, clientX: number, clientY: number, rect: DOMRect): void {
@@ -91,6 +109,9 @@ export class RemoteGestureEngine {
     this.movedExceedTap = false;
     this.pinchEngaged = false;
     this.threeFingerHandled = false;
+    this.loupeEngaged = false;
+    this.directCursorSent = false;
+    this.rightClickFired = false;
     this.clearTimers();
 
     if (this.opts.inputMode === "trackpad") {
@@ -122,7 +143,7 @@ export class RemoteGestureEngine {
     }
 
     if (this.pointers.size === 1) {
-      if (!this.multiTouchReleaseGuard) this.moveSingle(clientX, clientY, dx, dy, dt, rect);
+      if (!this.multiTouchReleaseGuard) this.moveSingle(tracked, clientX, clientY, dx, dy, dt, rect);
     } else if (this.pointers.size === 2) this.moveTwoFinger();
     else if (this.pointers.size === 3) this.moveThreeFinger();
   }
@@ -131,6 +152,8 @@ export class RemoteGestureEngine {
     if (!this.opts.enabled) return;
     const tracked = this.pointers.get(pointerId);
     this.pointers.delete(pointerId);
+    const wasLoupe = this.loupeEngaged;
+    const wasRightClick = this.rightClickFired;
     this.clearTimers();
     this.clearLoupe();
     if (this.pointers.size > 0) return;
@@ -138,9 +161,15 @@ export class RemoteGestureEngine {
     this.multiTouchReleaseGuard = false;
     const elapsed = performance.now() - this.gestureStartTs;
     const fingers = this.maxFingerCount;
+    const movedTooFar = this.movedExceedTap;
     this.maxFingerCount = 0;
+    this.movedExceedTap = false;
+    this.pinchEngaged = false;
+    this.threeFingerHandled = false;
     this.twoFingerLastMid = null;
     this.threeFingerStartMid = null;
+    this.directCursorSent = false;
+    this.rightClickFired = false;
 
     if (this.dragLock) {
       this.dragLock = false;
@@ -149,7 +178,11 @@ export class RemoteGestureEngine {
       return;
     }
 
-    if (!this.movedExceedTap && elapsed <= TAP_MAX_MS) {
+    const allowTap = !movedTooFar && elapsed <= TAP_MAX_MS;
+    const allowLoupeClick =
+      this.opts.inputMode === "direct" && fingers === 1 && wasLoupe && !wasRightClick;
+
+    if (allowTap || allowLoupeClick) {
       if (fingers === 1) {
         this.lastTapTs = performance.now();
         if (this.opts.inputMode === "direct" && tracked && this.opts.projectPoint) {
@@ -170,15 +203,38 @@ export class RemoteGestureEngine {
     }
   }
 
-  pointerCancel(): void {
+  pointerCancel(pointerId?: number): void {
     this.clearTimers();
     this.clearLoupe();
-    this.pointers.clear();
-    this.multiTouchReleaseGuard = false;
-    if (this.dragLock) {
-      this.dragLock = false;
-      this.sink.setDragActive(false);
+    if (pointerId !== undefined) {
+      if (!this.pointers.has(pointerId)) return;
+      this.pointers.delete(pointerId);
+    } else {
+      this.pointers.clear();
     }
+
+    if (this.pointers.size > 0) {
+      if (this.dragLock) {
+        this.dragLock = false;
+        this.sink.setDragActive(false);
+        this.opts.onMouseBtn(1, false);
+      }
+      this.multiTouchReleaseGuard = true;
+      this.pinchEngaged = false;
+      this.threeFingerHandled = false;
+      this.twoFingerStartDist = 0;
+      this.twoFingerLastDist = 0;
+      this.twoFingerLastMid = null;
+      this.threeFingerStartMid = null;
+      this.cancelScheduledFlush();
+      this.resetPendingDeltas();
+      if (this.pointers.size === 2) {
+        this.beginMultiFinger(2);
+      }
+      return;
+    }
+
+    this.resetAllFsmState();
     this.opts.onReleaseAll();
   }
 
@@ -188,7 +244,7 @@ export class RemoteGestureEngine {
    */
   pointerLostCapture(pointerId: number): void {
     if (!this.pointers.has(pointerId)) return;
-    this.pointerCancel();
+    this.pointerCancel(pointerId);
   }
 
   private beginTrackpadSingle(now: number): void {
@@ -211,24 +267,35 @@ export class RemoteGestureEngine {
 
   private beginDirectSingle(pointerId: number, clientX: number, clientY: number, rect: DOMRect): void {
     const initialPt = this.opts.projectPoint ? this.opts.projectPoint(clientX, clientY, rect) : { x: 0.5, y: 0.5 };
-    if (this.opts.projectPoint) this.opts.onMouseAbs(initialPt.x, initialPt.y);
 
     this.loupeTimer = setTimeout(() => {
       const cur = this.pointers.get(pointerId);
-      if (this.pointers.size === 1 && cur) {
+      if (this.pointers.size === 1 && cur && !this.multiTouchReleaseGuard) {
         this.loupeEngaged = true;
         const pt = this.opts.projectPoint ? this.opts.projectPoint(cur.lastX, cur.lastY, rect) : initialPt;
+        if (this.opts.projectPoint) {
+          this.opts.onMouseAbs(pt.x, pt.y);
+          this.directCursorSent = true;
+        }
         this.sink.setLoupePoint({ clientX: cur.lastX, clientY: cur.lastY, normX: pt.x, normY: pt.y });
       }
     }, DIRECT_LOUPE_MS);
 
     this.holdTimer = setTimeout(() => {
-      if (this.pointers.size === 1 && !this.movedExceedTap) {
+      const cur = this.pointers.get(pointerId);
+      if (this.pointers.size === 1 && cur && !this.movedExceedTap && !this.multiTouchReleaseGuard) {
+        this.rightClickFired = true;
         this.movedExceedTap = true;
+        this.clearLoupe();
+        const pt = this.opts.projectPoint ? this.opts.projectPoint(cur.lastX, cur.lastY, rect) : initialPt;
+        if (this.opts.projectPoint) {
+          this.opts.onMouseAbs(pt.x, pt.y);
+          this.directCursorSent = true;
+        }
         this.opts.onMouseBtn(3, true);
         this.opts.onMouseBtn(3, false);
         vibrateTick(12);
-        this.emitRipple(clientX - rect.left, clientY - rect.top);
+        this.emitRipple(cur.lastX - rect.left, cur.lastY - rect.top);
       }
     }, DIRECT_RCLICK_HOLD_MS);
   }
@@ -258,7 +325,15 @@ export class RemoteGestureEngine {
     }
   }
 
-  private moveSingle(clientX: number, clientY: number, dx: number, dy: number, dt: number, rect: DOMRect): void {
+  private moveSingle(
+    tracked: TrackedPointer,
+    clientX: number,
+    clientY: number,
+    dx: number,
+    dy: number,
+    dt: number,
+    rect: DOMRect
+  ): void {
     if (this.opts.inputMode === "trackpad") {
       const gain = computeTrackpadGain(Math.hypot(dx, dy) / dt, this.opts.sensitivity);
       this.pendingDx += dx * gain;
@@ -266,11 +341,22 @@ export class RemoteGestureEngine {
       this.scheduleFlush();
     } else if (this.opts.projectPoint) {
       const pt = this.opts.projectPoint(clientX, clientY, rect);
-      if (!this.dragLock && this.movedExceedTap) {
+      if (!this.loupeEngaged && !this.dragLock && this.movedExceedTap) {
+        if (this.loupeTimer) {
+          clearTimeout(this.loupeTimer);
+          this.loupeTimer = null;
+        }
+        if (!this.directCursorSent) {
+          const startPt = this.opts.projectPoint(tracked.startX, tracked.startY, rect);
+          this.opts.onMouseAbs(startPt.x, startPt.y);
+          this.directCursorSent = true;
+        }
         this.dragLock = true;
+        this.sink.setDragActive(true);
         this.opts.onMouseBtn(1, true);
       }
       this.opts.onMouseAbs(pt.x, pt.y);
+      this.directCursorSent = true;
       if (this.loupeEngaged) {
         this.sink.setLoupePoint({ clientX, clientY, normX: pt.x, normY: pt.y });
       }
@@ -290,11 +376,16 @@ export class RemoteGestureEngine {
     }
     if (this.pinchEngaged && this.opts.onPinchZoomPan && this.twoFingerLastDist > 1) {
       this.opts.onPinchZoomPan(dist / this.twoFingerLastDist, panDx, panDy);
-    } else if (this.opts.inputMode === "direct" && this.opts.zoom > 1.02 && this.opts.onPinchZoomPan) {
+    } else if (
+      this.opts.inputMode === "direct" &&
+      this.opts.twoFingerPan &&
+      this.opts.zoom > 1.02 &&
+      this.opts.onPinchZoomPan
+    ) {
       this.opts.onPinchZoomPan(1, panDx, panDy);
     } else {
-      const dir = (this.opts.naturalScroll ?? true) ? -1 : 1;
-      this.pendingWheelX += panDx * dir * 1.4;
+      const dir = (this.opts.naturalScroll ?? true) ? 1 : -1;
+      this.pendingWheelX += -panDx * dir * 1.4;
       this.pendingWheelY += panDy * dir * 1.8;
       this.scheduleFlush();
     }
@@ -322,21 +413,58 @@ export class RemoteGestureEngine {
     if (this.rafId !== null) return;
     this.rafId = requestAnimationFrame(() => {
       this.rafId = null;
-      if (this.pendingDx !== 0 || this.pendingDy !== 0) {
-        const dx = this.pendingDx;
-        const dy = this.pendingDy;
-        this.pendingDx = 0;
-        this.pendingDy = 0;
+      const dx = Math.round(this.pendingDx) || 0;
+      const dy = Math.round(this.pendingDy) || 0;
+      if (dx !== 0 || dy !== 0) {
+        this.pendingDx -= dx;
+        this.pendingDy -= dy;
         this.opts.onMouseRel(dx, dy);
       }
-      if (this.pendingWheelX !== 0 || this.pendingWheelY !== 0) {
-        const wx = this.pendingWheelX;
-        const wy = this.pendingWheelY;
-        this.pendingWheelX = 0;
-        this.pendingWheelY = 0;
+      const wx = Math.round(this.pendingWheelX) || 0;
+      const wy = Math.round(this.pendingWheelY) || 0;
+      if (wx !== 0 || wy !== 0) {
+        this.pendingWheelX -= wx;
+        this.pendingWheelY -= wy;
         this.opts.onWheel(wx, wy);
       }
     });
+  }
+
+  private cancelScheduledFlush(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private resetPendingDeltas(): void {
+    this.pendingDx = 0;
+    this.pendingDy = 0;
+    this.pendingWheelX = 0;
+    this.pendingWheelY = 0;
+  }
+
+  private resetAllFsmState(): void {
+    this.clearTimers();
+    this.clearLoupe();
+    this.pointers.clear();
+    this.multiTouchReleaseGuard = false;
+    this.maxFingerCount = 0;
+    this.movedExceedTap = false;
+    this.pinchEngaged = false;
+    this.threeFingerHandled = false;
+    this.twoFingerStartDist = 0;
+    this.twoFingerLastDist = 0;
+    this.twoFingerLastMid = null;
+    this.threeFingerStartMid = null;
+    this.directCursorSent = false;
+    this.rightClickFired = false;
+    this.cancelScheduledFlush();
+    this.resetPendingDeltas();
+    if (this.dragLock) {
+      this.dragLock = false;
+      this.sink.setDragActive(false);
+    }
   }
 
   private clearTimers(): void {
@@ -355,6 +483,10 @@ export class RemoteGestureEngine {
   private emitRipple(x: number, y: number): void {
     const id = ++this.rippleId;
     this.sink.setTapRipple({ id, x, y });
-    setTimeout(() => this.sink.setTapRipple((prev) => (prev?.id === id ? null : prev)), 200);
+    if (this.rippleTimer !== null) clearTimeout(this.rippleTimer);
+    this.rippleTimer = setTimeout(() => {
+      this.rippleTimer = null;
+      this.sink.setTapRipple((prev) => (prev?.id === id ? null : prev));
+    }, 200);
   }
 }

@@ -128,6 +128,13 @@ export function createRealtimeHub(opts?: {
     }
   };
 
+  const canonicalizeServiceIndex = (serviceIndex: number | null | undefined): number | null => {
+    if (typeof serviceIndex !== "number" || !Number.isFinite(serviceIndex) || serviceIndex <= 0) {
+      return null;
+    }
+    return serviceIndex;
+  };
+
   const emit = (
     eventType: string,
     payload: Record<string, unknown>,
@@ -137,9 +144,10 @@ export function createRealtimeHub(opts?: {
     const envelope = buildEnvelope(eventType, payload);
     if (wsClients.size > 0) {
       const serialized = JSON.stringify(envelope);
-      const targetSvc = emitOpts?.serviceIndex;
+      const targetSvc =
+        emitOpts?.serviceIndex !== undefined ? canonicalizeServiceIndex(emitOpts.serviceIndex) : undefined;
       for (const [sock, meta] of wsClients) {
-        if (targetSvc !== undefined && meta.serviceIndex !== targetSvc) continue;
+        if (targetSvc !== undefined && canonicalizeServiceIndex(meta.serviceIndex) !== targetSvc) continue;
         try {
           sock.send(serialized);
         } catch {
@@ -196,7 +204,7 @@ export function createRealtimeHub(opts?: {
       const sid = addOpts?.sid;
       wsClients.set(socket, {
         socket,
-        serviceIndex: addOpts?.serviceIndex ?? null,
+        serviceIndex: canonicalizeServiceIndex(addOpts?.serviceIndex),
         sid,
         sidPrefix: addOpts?.sidPrefix ?? (sid ? sid.slice(0, 8) : undefined),
         viaBearer: Boolean(addOpts?.viaBearer),
@@ -211,7 +219,7 @@ export function createRealtimeHub(opts?: {
     },
     setWsServiceIndex(socket, serviceIndex) {
       const meta = wsClients.get(socket);
-      if (meta) meta.serviceIndex = serviceIndex;
+      if (meta) meta.serviceIndex = canonicalizeServiceIndex(serviceIndex);
     },
     touchWsPong(socket) {
       const meta = wsClients.get(socket);
@@ -253,7 +261,7 @@ export function createRealtimeHub(opts?: {
     totalClients: () => wsClients.size + sseClients.size,
     activeServiceIndices() {
       const out = new Set<number | null>();
-      for (const meta of wsClients.values()) out.add(meta.serviceIndex);
+      for (const meta of wsClients.values()) out.add(canonicalizeServiceIndex(meta.serviceIndex));
       return Array.from(out);
     },
     sendToSocket,

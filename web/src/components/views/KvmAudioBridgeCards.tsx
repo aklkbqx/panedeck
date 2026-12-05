@@ -8,8 +8,11 @@ import {
 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import type { ModeSyncState, MonitorStatePayload } from "../../lib/api";
+import { buildSelectableAudioOutputs } from "../stage/stage-helpers";
 import { ActionButton } from "../ui/Button";
 import { SelectField } from "../ui/SelectField";
+
+export { buildSelectableAudioOutputs };
 
 export function KvmBridgeCard({
   state,
@@ -118,7 +121,7 @@ export function KvmBridgeCard({
                 : t("kvmLab.startKvm")}
           </span>
         </ActionButton>
-        {onSwapLayout && state?.config.modules?.pbp !== false && (
+        {onSwapLayout && state?.config.modules?.pbp !== false && state?.activeMode === "split" && (
           <ActionButton
             variant="bay"
             size="md"
@@ -169,13 +172,7 @@ export function AudioBridgeCard({
   const audioBusy = busyAction === "audio:toggle" || busyAction === "workflow:stop-all";
   const audioSyncing = Boolean(syncState?.active && syncState.targets.audio);
   const stopAllBusy = busyAction === "workflow:stop-all";
-  const rawOutputs = audio?.availableOutputs ?? [];
-  const selectedOutput = audio?.macDefaultOutput || audio?.outputDevice || "System Default";
-  const outputOptions = (
-    rawOutputs.length > 0 && selectedOutput && !rawOutputs.includes(selectedOutput)
-      ? [selectedOutput, ...rawOutputs]
-      : rawOutputs
-  ).map((name) => ({ value: name, label: name }));
+  const { selectedOutput, options: outputOptions } = buildSelectableAudioOutputs(state);
 
   return (
     <section className="flex flex-col gap-3 rounded-[14px] bg-well/85 p-4">

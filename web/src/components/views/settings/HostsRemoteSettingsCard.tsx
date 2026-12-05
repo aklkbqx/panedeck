@@ -11,6 +11,9 @@ import { SettingToggleRow } from "../../ui/ToggleSwitch";
 import { HostRemoteProfileSection } from "./HostRemoteProfileSection";
 import {
   isValidDirectedBroadcastIpv4,
+  isValidHostIpOrMdns,
+  isValidRelayUrl,
+  isValidWakeProbePortsRaw,
   normalizeMacOrNull,
   type HostDraft,
 } from "./settingsPayload";
@@ -123,6 +126,9 @@ function HostWolNetworkFields({
           options={relayOptions}
         />
       </div>
+      {!isValidWakeProbePortsRaw(host.wakeProbePortsRaw) && (
+        <AlertBanner tone="fault" title={t("hosts.invalidProbePorts")} />
+      )}
     </>
   );
 }
@@ -236,6 +242,10 @@ function HostDraftEditor({
             placeholder="http://192.168.1.50:3850"
           />
         </div>
+        {!isValidHostIpOrMdns(host.ip) && <AlertBanner tone="fault" title={t("hosts.invalidIp")} />}
+        {!isValidRelayUrl(host.peerUrl) && (
+          <AlertBanner tone="fault" title={t("hosts.invalidPeerUrl")} />
+        )}
 
         <HostWolNetworkFields host={host} allHosts={allHosts} form={form} patchHost={patchHost} />
 

@@ -1,6 +1,7 @@
 use clap::CommandFactory;
 use clap_complete::{generate, Shell};
 use serde_json::json;
+#[cfg(not(target_os = "windows"))]
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ use crate::ui::theme::StylePalette;
 struct ServiceTemplate {
     manager: &'static str,
     target_path: String,
+    #[cfg(not(target_os = "windows"))]
     legacy_path: Option<String>,
     content: String,
     #[cfg(target_os = "windows")]
@@ -184,7 +186,6 @@ fn build_service_template(require_workspace: bool) -> Result<ServiceTemplate, St
         Ok(ServiceTemplate {
             manager: "schtasks",
             target_path: "PaneDeck-Server".to_string(),
-            legacy_path: None,
             content: cmd,
             task_run_cmd: run_cmd,
         })

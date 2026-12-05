@@ -15,12 +15,21 @@ import {
 } from "./hosts/network-probes";
 import { execPlatformQuiet } from "./platform";
 
+function quietFields(getQuietUntilMs?: () => number) {
+  const until = getQuietUntilMs?.() ?? 0;
+  const remaining = Math.max(0, until - Date.now());
+  return remaining > 0
+    ? { ddcQuietUntilMs: until, ddcQuietRemainingMs: remaining }
+    : {};
+}
+
 export async function handleAgentRemoteHealth(opts: {
   ddc: DdcRunner;
   baseCapabilities: string[];
   allowPower: boolean;
   allowInput: boolean;
   platform?: NodeJS.Platform;
+  getQuietUntilMs?: () => number;
 }) {
   const osPlatform = opts.platform ?? process.platform;
   const inputSupported = opts.allowInput && osPlatform !== "linux";
@@ -44,6 +53,7 @@ export async function handleAgentRemoteHealth(opts: {
     openRemotePorts,
     remoteReady: streamDaemonOpen || inputSupported,
     lockScreenActive: null as boolean | null,
+    ...quietFields(opts.getQuietUntilMs),
     ...(display?.pixelWidth && display?.pixelHeight
       ? {
           activeDisplay: {
@@ -56,7 +66,11 @@ export async function handleAgentRemoteHealth(opts: {
   };
 }
 
-export async function handleAgentDisplayInspect(ddc: DdcRunner, armQuietWindow: (ms: number) => void) {
+export async function handleAgentDisplayInspect(
+  ddc: DdcRunner,
+  armQuietWindow: (ms: number) => void,
+  getQuietUntilMs?: () => number
+) {
   const summary = await inspectDisplaySummary(ddc);
   if (summary.physicalCount === 0 && !summary.edidMissing) {
     const list = await inspectConnectedDisplays(ddc, { skipDdcProbe: true }).catch(() => []);
@@ -81,11 +95,15 @@ export async function handleAgentDisplayInspect(ddc: DdcRunner, armQuietWindow: 
         pixelHeight: zeroVendor.pixelHeight ?? summary.pixelHeight,
         physicalCount: 0,
         edidMissing: true,
+        ...quietFields(getQuietUntilMs),
       };
     }
   }
   if (summary.edidMissing) armQuietWindow(4000);
-  return summary;
+  return {
+    ...summary,
+    ...quietFields(getQuietUntilMs),
+  };
 }
 
 export async function handleAgentRetrainDisplay(opts: {
@@ -94,6 +112,7 @@ export async function handleAgentRetrainDisplay(opts: {
   armQuietWindow: (ms: number) => void;
   clearWakeHold: () => void;
   acquireWakeHold: (seconds: number) => void;
+  getQuietUntilMs?: () => number;
 }) {
   const sleepMs =
     typeof opts.body?.sleepMs === "number"
@@ -115,7 +134,7 @@ export async function handleAgentRetrainDisplay(opts: {
     }
   }
   opts.acquireWakeHold(12);
-  return res;
+  return { ...res, ...quietFields(opts.getQuietUntilMs) };
 }
 
 export async function runDefaultPowerExec(cmd: string[]): Promise<void> {

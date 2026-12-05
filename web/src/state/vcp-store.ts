@@ -240,3 +240,13 @@ class VcpStoreImpl implements VcpStore {
 export function createVcpStore(): VcpStore {
   return new VcpStoreImpl();
 }
+
+export function shouldApplyVcpConfirmedEvent(
+  evServiceIndex: unknown,
+  selectedServiceIndex: number | null,
+  activeServiceIndex?: number | null
+): boolean {
+  if (typeof evServiceIndex !== "number") return true;
+  const effectiveCur = selectedServiceIndex ?? activeServiceIndex ?? 0;
+  return evServiceIndex === effectiveCur;
+}

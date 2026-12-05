@@ -64,8 +64,8 @@ export function useRemoteGestures(opts: UseRemoteGesturesOptions) {
       onPointerUp: (e: ReactPointerEvent<HTMLElement>) => {
         engineRef.current?.pointerUp(e.pointerId, e.currentTarget.getBoundingClientRect());
       },
-      onPointerCancel: () => {
-        engineRef.current?.pointerCancel();
+      onPointerCancel: (e: ReactPointerEvent<HTMLElement>) => {
+        engineRef.current?.pointerCancel(e.pointerId);
       },
       onLostPointerCapture: (e: ReactPointerEvent<HTMLElement>) => {
         engineRef.current?.pointerLostCapture(e.pointerId);

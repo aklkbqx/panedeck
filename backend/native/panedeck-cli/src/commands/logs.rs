@@ -109,6 +109,9 @@ pub fn cmd_logs(
                     disconnected_warned = true;
                 }
             }
+            SseMessage::FatalError(err) => {
+                return Err(format!("SSE stream failed: {err}"));
+            }
             SseMessage::Event { event, data } => {
                 if event == "log_entry" {
                     if let Some(entry) = parse_matching_log_entry(

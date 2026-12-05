@@ -146,14 +146,24 @@ export class RemotePeerConnectionBridge {
 
   sendRealtime(buf: ArrayBuffer): boolean {
     if (!this.ch1 || this.ch1.readyState !== "open") return false;
-    this.ch1.send(buf);
-    return true;
+    try {
+      this.ch1.send(buf);
+      return true;
+    } catch {
+      // DataChannel closed or send buffer saturated; caller treats false as dropped frame
+      return false;
+    }
   }
 
   sendReliable(data: string | ArrayBuffer): boolean {
     if (!this.ch2 || this.ch2.readyState !== "open") return false;
-    this.ch2.send(data as string);
-    return true;
+    try {
+      this.ch2.send(data as string);
+      return true;
+    } catch {
+      // DataChannel closed or send buffer saturated; caller treats false as dropped frame
+      return false;
+    }
   }
 
   teardown(): void {

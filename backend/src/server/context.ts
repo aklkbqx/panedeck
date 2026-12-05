@@ -130,7 +130,7 @@ export interface AppDeps {
   }) => void;
   webDistDir?: string;
   runtimeMode?: "local" | "hub";
-  primaryHealthInspector?: () => Promise<PeerHealth>;
+  primaryHealthInspector?: (opts?: { bypassBackoff?: boolean }) => Promise<PeerHealth>;
   revivePeerRelay?: (cfg: MonitorConfig) => Promise<{ ok: boolean; via: string; error?: string }>;
   powerManager?: HostPowerManager;
   remoteController?: RemoteController;
@@ -201,8 +201,31 @@ export function createAppContext(deps: AppDeps = {}) {
   };
   const checkDisplays = resolveDisplaysInspector(deps, ddc, checkDisplay);
   const discoverPeers = deps.peerDiscoverer ?? discoverLanPeers;
-  const holdWake =
+  const rawHoldWake =
     deps.holdDisplayWake ?? (deps.ddc ? () => () => {} : (secs?: number) => platform.holdDisplayWake(secs));
+  const activeWakeReleases = new Set<() => void>();
+  const holdWake = (seconds?: number): (() => void) => {
+    const rawRelease = rawHoldWake(seconds);
+    let released = false;
+    const ttlMs = (Math.max(2, Math.min(30, Math.round(seconds ?? 14))) + 2) * 1000;
+    const wrappedRelease = () => {
+      if (released) return;
+      released = true;
+      clearTimeout(expiryTimer);
+      activeWakeReleases.delete(wrappedRelease);
+      try {
+        rawRelease();
+      } catch {
+        // ignore wake release errors on shutdown
+      }
+    };
+    const expiryTimer = setTimeout(() => {
+      activeWakeReleases.delete(wrappedRelease);
+    }, ttlMs);
+    expiryTimer.unref?.();
+    activeWakeReleases.add(wrappedRelease);
+    return wrappedRelease;
+  };
   const waitMs = deps.sleepMs ?? ((ms: number) => Bun.sleep(ms));
   const isDraining = deps.isDraining ?? (() => false);
   const distDir = deps.webDistDir ?? WEB_DIST_DIR;
@@ -298,12 +321,15 @@ export function createAppContext(deps: AppDeps = {}) {
         await powerManager.powerHost(hostId, "lock", { reason: "remote_idle_lock" });
       },
       onMonitorPowerSave: monitorPowerSave.handleMonitorPowerSave,
+      onRecoverPendingMonitorRestores: () => monitorPowerSave.recoverPendingRestores(),
       onAudit: (entry) => auth.audit.record(entry),
     });
 
   const remoteController: RemoteController = {
     ...baseRemoteController,
     close: async () => {
+      for (const rel of Array.from(activeWakeReleases)) rel();
+      activeWakeReleases.clear();
       await Promise.resolve(baseRemoteController.close());
       await monitorPowerSave.restoreAll();
     },

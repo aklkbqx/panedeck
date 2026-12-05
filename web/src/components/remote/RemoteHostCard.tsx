@@ -63,6 +63,7 @@ const GATEWAY_VIDEO_PROVIDERS = new Set<RemoteProvider>([
   "sunshine-webrtc",
   "guacd-rdp-vnc",
   "ironrdp-sidecar",
+  "ipkvm",
 ]);
 
 export function RemoteHostCard({
@@ -93,10 +94,10 @@ export function RemoteHostCard({
   const isTouchpadBlocked = isOnline && runtime?.touchpadReady === false;
   const isStreamReady = isOnline && !gatewayMissing && !remoteNotReady;
   const promoteTouchpad = gatewayMissing && isTouchpadReady;
-  const readinessHintKey: MessageKey | null = !isOnline
-    ? null
-    : gatewayMissing
-      ? "remote.gatewayNotConfiguredHint"
+  const readinessHintKey: MessageKey | null = gatewayMissing
+    ? "remote.gatewayNotConfiguredHint"
+    : !isOnline
+      ? null
       : remoteNotReady
         ? provider === "touchpad-only"
           ? "remote.touchpadNotReadyHint"
@@ -187,9 +188,10 @@ export function RemoteHostCard({
       <div className="flex flex-wrap items-center gap-2">
         {!isOnline && hasWol ? (
           <ActionButton
-            variant="signal"
+            variant={gatewayMissing ? "bay" : "signal"}
             size="md"
             loading={isWaking || isConnecting}
+            disabled={gatewayMissing || isWaking || isConnecting}
             onClick={() =>
               void requestConfirm({
                 tone: "primary",

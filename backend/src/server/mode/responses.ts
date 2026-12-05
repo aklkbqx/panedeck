@@ -48,11 +48,11 @@ export async function buildSplitFailureResponse(opts: {
   opts.set.status = 502;
   const [finalUsb, windowsReachable, kvmStatus, audioStatus] = await Promise.all([
     opts.ctx.checkUsb(),
-    opts.ctx.kvm.probeWindows(opts.activeSplit),
+    opts.ctx.kvm.probeWindows(opts.activeSplit, opts.config.peerRelay),
     opts.config.modules.kvmProvider !== "deskflow"
-      ? opts.ctx.kvm.getStatus(opts.activeSplit, opts.config.modules.kvmProvider)
-      : opts.ctx.kvm.getStatus(opts.activeSplit),
-    opts.ctx.audio.getStatus(opts.config.audio),
+      ? opts.ctx.kvm.getStatus(opts.activeSplit, opts.config.modules.kvmProvider, opts.config.peerRelay)
+      : opts.ctx.kvm.getStatus(opts.activeSplit, undefined, opts.config.peerRelay),
+    opts.ctx.audio.getStatus(opts.config.audio, opts.config.peerRelay),
   ]);
   opts.ctx.emitEvent("state_changed", { reason: "mode_switch", mode: "split", ok: false });
   return {
@@ -73,7 +73,7 @@ export async function buildSplitFailureResponse(opts: {
     audioActive: audioStatus.active,
     audioState: audioStatus.state,
     pbpDetected: opts.displayAfterPhase1.pbpDetected,
-    manualPbpHint: !opts.pbpVcpSent && !opts.displayAfterPhase1.pbpDetected,
+    manualPbpHint: !opts.displayAfterPhase1.pbpDetected,
     windowsReachable,
     layout: opts.activeSplit.layout,
     kvm: kvmStatus,
@@ -104,7 +104,7 @@ export function buildSplitPhase1FastResponse(
     pbpVcpSent: p1.pbpVcpSent,
     mirroredFixed: p1.mirroredFixed,
     pbpDetected: p1.displayAfterPhase1.pbpDetected,
-    manualPbpHint: !p1.pbpVcpSent && !p1.displayAfterPhase1.pbpDetected,
+    manualPbpHint: !p1.displayAfterPhase1.pbpDetected,
     layout: p1.activeSplit.layout,
     display: p1.displayAfterPhase1,
     durationMs: p1.phase1DisplayMs,
@@ -140,7 +140,7 @@ export function buildSplitSyncResponse(
     audioState: p2?.audioState ?? ("stopped" as const),
     audioError: p2?.audioError,
     pbpDetected: finalDisplay.pbpDetected,
-    manualPbpHint: !p1.pbpVcpSent && !finalDisplay.pbpDetected,
+    manualPbpHint: !finalDisplay.pbpDetected,
     windowsReachable: p2?.windowsReachable ?? false,
     layout: p1.activeSplit.layout,
     kvm: p2?.kvmStatus,
@@ -173,9 +173,9 @@ export async function buildSingleFailureResponse(opts: {
   const [finalUsb, kvmStatus, audioStatus] = await Promise.all([
     opts.ctx.checkUsb(),
     opts.config.modules.kvmProvider !== "deskflow"
-      ? opts.ctx.kvm.getStatus(opts.config.split, opts.config.modules.kvmProvider)
-      : opts.ctx.kvm.getStatus(opts.config.split),
-    opts.ctx.audio.getStatus(opts.config.audio),
+      ? opts.ctx.kvm.getStatus(opts.config.split, opts.config.modules.kvmProvider, opts.config.peerRelay)
+      : opts.ctx.kvm.getStatus(opts.config.split, undefined, opts.config.peerRelay),
+    opts.ctx.audio.getStatus(opts.config.audio, opts.config.peerRelay),
   ]);
   const failedDiagnostics =
     opts.modeId === "windows"

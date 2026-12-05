@@ -1,4 +1,5 @@
 import {
+  BLOCKED_WAKE_PROBE_PORTS,
   DANGEROUS_VCP_CODES,
   sanitizeWindowsToolsDir,
   type AudioShareConfig,
@@ -91,8 +92,21 @@ export function isPrivateLanHost(rawHost: string): boolean {
   return false;
 }
 
+function isLoopbackLanHostname(rawHost: string): boolean {
+  const host = rawHost.trim().replace(/^\[|\]$/g, "").split("%")[0]!.toLowerCase();
+  if (!host) return false;
+  return (
+    host === "localhost" ||
+    host === "localhost.local" ||
+    host === "::1" ||
+    /^127\./.test(host) ||
+    /^::ffff:127\./.test(host)
+  );
+}
+
 /**
- * Restrict peer relay URLs to private LAN / VPN / mDNS / localhost endpoints to prevent SSRF.
+ * Restrict peer relay URLs to non-loopback private LAN / VPN / mDNS endpoints,
+ * excluding blocked admin/DB/Docker/CDP ports, to prevent SSRF.
  */
 export function normalizeAllowedPeerUrl(raw: string): string | null {
   const trimmed = raw.trim().replace(/\/+$/, "");
@@ -100,7 +114,13 @@ export function normalizeAllowedPeerUrl(raw: string): string | null {
   try {
     const u = new URL(trimmed);
     if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    if (u.username || u.password) return null;
+    if (isLoopbackLanHostname(u.hostname)) return null;
     if (!isPrivateLanHost(u.hostname)) return null;
+    if (u.port) {
+      const portNum = Number.parseInt(u.port, 10);
+      if (BLOCKED_WAKE_PROBE_PORTS.has(portNum)) return null;
+    }
     return u.origin;
   } catch {
     return null;

@@ -172,7 +172,9 @@ export function scheduleSliderChange(
       if (!isStillSameDisplay()) return;
       const writeSeq = vcpStore.beginWrite(vcp);
       if (vcp === "0x10" && !target.ddcSupported) {
-        const gRes = await postDisplayGamma(clamped, target.id);
+        const gRes = await postDisplayGamma(clamped, target.id, {
+          syncAllDisplays: syncAllBrightnessRef.current,
+        });
         if (!isStillSameDisplay()) return;
         const confirmed = gRes.ok
           ? (typeof gRes.brightness === "number" ? gRes.brightness : clamped)
@@ -331,9 +333,9 @@ export async function runResetPicture(cs: ConsoleActionDeps) {
     setBusyAction(null);
   }
   if (res.ok && res.values) {
-    setLiveBrightness(res.values.brightness);
-    setLiveContrast(res.values.contrast);
-    setLiveVolume(res.values.volume);
+    if (typeof res.values.brightness === "number") setLiveBrightness(res.values.brightness);
+    if (typeof res.values.contrast === "number") setLiveContrast(res.values.contrast);
+    if (typeof res.values.volume === "number") setLiveVolume(res.values.volume);
     toast.success(t("appToast.resetPictureDone"), { id: toastId });
     scheduleQuietRefresh(350);
   } else {

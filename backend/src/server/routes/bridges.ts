@@ -28,8 +28,8 @@ async function handleKvmStart(ctx: AppContext, set: { status?: number | string }
   }
   const status =
     config.modules.kvmProvider !== "deskflow"
-      ? await kvm.getStatus(config.split, config.modules.kvmProvider)
-      : await kvm.getStatus(config.split);
+      ? await kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
+      : await kvm.getStatus(config.split, undefined, config.peerRelay);
   const durationMs = Date.now() - startedAt;
   logger.record({
     level: res.ok ? "info" : "error",
@@ -78,8 +78,8 @@ async function handleKvmStop(ctx: AppContext, set: { status?: number | string })
   }
   const status =
     config.modules.kvmProvider !== "deskflow"
-      ? await kvm.getStatus(config.split, config.modules.kvmProvider)
-      : await kvm.getStatus(config.split);
+      ? await kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
+      : await kvm.getStatus(config.split, undefined, config.peerRelay);
   const durationMs = Date.now() - startedAt;
   logger.record({
     level: res.ok ? "info" : "warn",
@@ -112,7 +112,7 @@ async function handleAudioStart(ctx: AppContext, set: { status?: number | string
       meta: { action: "start", direction: res.direction, relayError: res.relayError, via: res.windowsVia },
     });
   }
-  const status = await audio.getStatus(config.audio);
+  const status = await audio.getStatus(config.audio, config.peerRelay);
   const durationMs = Date.now() - startedAt;
   logger.record({
     level: res.ok ? "info" : "error",
@@ -150,7 +150,7 @@ async function handleAudioStop(ctx: AppContext, set: { status?: number | string 
       meta: { action: "stop", relayError: res.relayError, via: res.windowsVia },
     });
   }
-  const status = await audio.getStatus(config.audio);
+  const status = await audio.getStatus(config.audio, config.peerRelay);
   const durationMs = Date.now() - startedAt;
   logger.record({
     level: res.ok ? "info" : "warn",
@@ -191,9 +191,9 @@ async function handleWorkflowStopAll(ctx: AppContext, set: { status?: number | s
   ]);
   const [kvmStatus, audioStatus] = await Promise.all([
     config.modules.kvmProvider !== "deskflow"
-      ? kvm.getStatus(config.split, config.modules.kvmProvider)
-      : kvm.getStatus(config.split),
-    audio.getStatus(config.audio),
+      ? kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
+      : kvm.getStatus(config.split, undefined, config.peerRelay),
+    audio.getStatus(config.audio, config.peerRelay),
   ]);
   const durationMs = Date.now() - startedAt;
   const ok = kvmRes.ok && audioRes.ok;
@@ -297,17 +297,20 @@ export function createBridgeRoutes(ctx: BridgeRouteContext) {
       const config = store.read();
       const st =
         config.modules.kvmProvider !== "deskflow"
-          ? await kvm.getStatus(config.split, config.modules.kvmProvider)
-          : await kvm.getStatus(config.split);
+          ? await kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
+          : await kvm.getStatus(config.split, undefined, config.peerRelay);
       return { ok: true as const, kvm: { ...st, provider: st.provider ?? config.modules.kvmProvider } };
     })
     .post("/kvm/start", ({ set }) => handleKvmStart(ctx, set))
     .post("/kvm/stop", ({ set }) => handleKvmStop(ctx, set))
-    .get("/audio/status", async () => ({ ok: true as const, audio: await audio.getStatus(store.read().audio) }))
+    .get("/audio/status", async () => {
+      const config = store.read();
+      return { ok: true as const, audio: await audio.getStatus(config.audio, config.peerRelay) };
+    })
     .post("/audio/start", ({ set }) => handleAudioStart(ctx, set))
     .post("/audio/stop", ({ set }) => handleAudioStop(ctx, set))
     .post("/workflow/stop-all", ({ set }) => handleWorkflowStopAll(ctx, set))
-    .post("/kvm/swap-layout", () => handleKvmSwapLayout(ctx))
+    .post("/kvm/swap-layout", ({ set }) => handleKvmSwapLayout(ctx, set))
     .post("/windows/wake", ({ request, server, set }) => handleWindowsWake(ctx, request, server, set))
     .post("/primary/wake", ({ request, server, set }) => handlePrimaryWake(ctx, request, server, set));
 }

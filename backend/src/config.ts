@@ -122,14 +122,42 @@ export function getAudioPaths() {
   };
 }
 
-export function getDeskflowPaths() {
-  const dir = join(homedir(), "Library", "Deskflow");
+export function getDeskflowPaths(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir()
+) {
+  let dir: string;
+  if (platform === "darwin") {
+    dir = join(home, "Library", "Deskflow");
+  } else if (platform === "win32") {
+    const appData = env.APPDATA?.trim() || join(home, "AppData", "Roaming");
+    dir = join(appData, "Deskflow");
+  } else {
+    const xdgConfig = env.XDG_CONFIG_HOME?.trim() || join(home, ".config");
+    dir = join(xdgConfig, "Deskflow");
+  }
   return {
     dir,
     settingsFile: join(dir, "Deskflow.conf"),
     layoutFile: join(dir, "deskflow-server.conf"),
-    plistPath: join(homedir(), "Library", "LaunchAgents", "org.deskflow.server.plist"),
+    plistPath:
+      platform === "darwin" ? join(home, "Library", "LaunchAgents", "org.deskflow.server.plist") : "",
   };
+}
+
+function normalizePublicHostUrl(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim().slice(0, 128);
+  if (!trimmed) return fallback;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return fallback;
+    if (!u.hostname || u.username || u.password) return fallback;
+    return u.origin;
+  } catch {
+    return fallback;
+  }
 }
 
 export function defaultAuthAccessConfig(): AuthAccessConfig {
@@ -218,10 +246,7 @@ export function migrateConfigV1ToV2(
   return {
     schemaVersion: 2,
     monitorName,
-    publicHost:
-      typeof raw.publicHost === "string" && raw.publicHost.trim()
-        ? raw.publicHost.trim()
-        : base.publicHost,
+    publicHost: normalizePublicHostUrl(raw.publicHost, base.publicHost),
     securityTier:
       raw.securityTier === "localhost" || raw.securityTier === "lan" || raw.securityTier === "tunnel"
         ? raw.securityTier
@@ -376,7 +401,7 @@ function patchMonitorConfig(cur: MonitorConfig, body: Partial<MonitorConfig>): M
   return {
     schemaVersion: 2,
     monitorName: nextMonitorName,
-    publicHost: typeof body.publicHost === "string" && body.publicHost.trim() ? body.publicHost.trim().slice(0, 128) : cur.publicHost,
+    publicHost: normalizePublicHostUrl(body.publicHost, cur.publicHost),
     securityTier: body.securityTier === "localhost" || body.securityTier === "lan" || body.securityTier === "tunnel" ? body.securityTier : cur.securityTier,
     profileId: nextProfileId,
     setupCompleted: typeof body.setupCompleted === "boolean" ? body.setupCompleted : cur.setupCompleted,

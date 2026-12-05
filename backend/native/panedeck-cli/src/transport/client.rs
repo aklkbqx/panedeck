@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::config::candidate_auto_urls;
+use crate::config::{candidate_auto_probes, AutoCandidate};
 use crate::http::{self, HttpResponse};
 
 use super::decode::check_hw_ok;
@@ -13,8 +13,8 @@ use super::models::{
     StateTimings, TransportMode, UsbHubInfo, VcpReading,
 };
 use super::probe::{
-    hydrate_display_summary, infer_direct_mode, probe_daemon_candidate, select_target_display,
-    ProbeOutcome,
+    effective_probe_token, hydrate_display_summary, infer_direct_mode, probe_daemon_candidate,
+    select_target_display, ProbeOutcome,
 };
 
 #[derive(Debug, Deserialize)]
@@ -55,6 +55,25 @@ impl PaneDeckClient {
         sim: bool,
     ) -> Self {
         let clean_url = base_url.trim_end_matches('/').to_string();
+        let candidates = if explicit_url {
+            vec![AutoCandidate {
+                url: clean_url.clone(),
+                is_public_host_fallback: false,
+            }]
+        } else {
+            candidate_auto_probes(&clean_url)
+        };
+        Self::connect_with_candidates(clean_url, explicit_url, candidates, token, force_direct, sim)
+    }
+
+    pub(crate) fn connect_with_candidates(
+        clean_url: String,
+        explicit_url: bool,
+        candidates: Vec<AutoCandidate>,
+        token: Option<String>,
+        force_direct: bool,
+        sim: bool,
+    ) -> Self {
         if sim {
             return Self {
                 mode: TransportMode::Sim,
@@ -77,30 +96,29 @@ impl PaneDeckClient {
                 sim_bus: None,
             };
         }
-        let candidates = if explicit_url {
-            vec![clean_url.clone()]
-        } else {
-            candidate_auto_urls(&clean_url)
-        };
         let mut first_auth_err: Option<(String, String)> = None;
         for cand in candidates {
-            match probe_daemon_candidate(&cand, token.as_deref()) {
+            let probe_tok =
+                effective_probe_token(&cand.url, cand.is_public_host_fallback, token.as_deref());
+            match probe_daemon_candidate(&cand.url, probe_tok) {
                 ProbeOutcome::Authenticated => {
                     return Self {
                         mode: TransportMode::Daemon {
-                            base_url: cand.clone(),
+                            base_url: cand.url.clone(),
                         },
-                        configured_url: cand,
+                        configured_url: cand.url,
                         explicit_url,
                         daemon_reachable: true,
                         auth_error: None,
-                        token,
+                        token: probe_tok.map(ToString::to_string),
                         sim_bus: None,
                     };
                 }
                 ProbeOutcome::AuthError(err) => {
-                    if first_auth_err.is_none() {
-                        first_auth_err = Some((cand, err));
+                    // Never let a `publicHost` auto-discovery auth failure abort Direct hardware
+                    // fallback when no local daemon is running.
+                    if !cand.is_public_host_fallback && first_auth_err.is_none() {
+                        first_auth_err = Some((cand.url, err));
                     }
                 }
                 ProbeOutcome::Unreachable => {}
@@ -278,7 +296,9 @@ impl PaneDeckClient {
             let val = self.daemon_get(&path, timeout)?;
             let mut snap: StateSnapshot =
                 serde_json::from_value(val).map_err(|e| format!("state_decode_failed: {e}"))?;
-            snap.transport_mode = "daemon".to_string();
+            if snap.transport_mode.is_empty() {
+                snap.transport_mode = "daemon".to_string();
+            }
             return Ok(snap);
         }
 
@@ -346,9 +366,12 @@ impl PaneDeckClient {
             timestamp: String::new(),
             host: std::env::consts::OS.to_string(),
             transport_mode: self.mode.label().to_string(),
+            urls: None,
             active_mode,
+            sync_state: None,
             matched_profile: None,
             peer_health: PeerHealthInfo::default(),
+            primary_health: None,
             display,
             displays: disps,
             selected_service_index: target_svc,
@@ -358,6 +381,7 @@ impl PaneDeckClient {
             ddc,
             hosts_status: BTreeMap::new(),
             timings: StateTimings::default(),
+            config: None,
         })
     }
 

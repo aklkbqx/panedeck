@@ -36,6 +36,7 @@ export interface RemoteSignalHandlers {
     description?: ArrayBuffer;
   }) => void;
   onVideoChunk: (timestampUs: number, isKey: boolean, payload: ArrayBuffer) => void;
+  onAudioChunk?: (timestampUs: number, payload: ArrayBuffer) => void;
   onDisplayInfo: (info: RemoteDisplayInfo) => void;
   onClipboardData: (text: string) => void;
   onPong: () => void;
@@ -189,12 +190,18 @@ export class RemoteSignalTransport {
   }
 
   private handleBinaryFrame(buf: ArrayBuffer): void {
-    if (buf.byteLength < 10) return;
+    if (buf.byteLength <= 10) return;
     const dv = new DataView(buf);
-    if (dv.getUint8(0) !== REMOTE_OPCODE.VIDEO_CHUNK) return;
+    const opcode = dv.getUint8(0);
     const tsMs = dv.getUint32(1, true);
-    const isKey = dv.getUint8(5) === 1;
-    this.handlers.onVideoChunk(tsMs * 1000, isKey, buf.slice(10));
+    if (opcode === REMOTE_OPCODE.VIDEO_CHUNK) {
+      const isKey = dv.getUint8(5) === 1;
+      this.handlers.onVideoChunk(tsMs * 1000, isKey, buf.slice(10));
+      return;
+    }
+    if (opcode === REMOTE_OPCODE.AUDIO_CHUNK) {
+      this.handlers.onAudioChunk?.(tsMs * 1000, buf.slice(10));
+    }
   }
 
   private handleTextMessage(raw: string, isResume: boolean): void {

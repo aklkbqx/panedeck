@@ -199,7 +199,7 @@ describe("Hardware/DDC/Agent/PBP remediation regressions", () => {
     expect(mirrorAttempts).toBe(1);
     expect(stateEvents.includes("display_auto_mirror")).toBe(false);
 
-    // Exit PBP to 7680x2160 (non-5120 monitor!) -> must stop Deskflow and emit pbp_exited
+    // Exit PBP to 7680x2160 (non-5120 monitor!) -> 1st sample resists transient flicker; 2nd consecutive sample stops Deskflow and emits pbp_exited
     currentDisplay = {
       ...currentDisplay,
       pixelWidth: 7680,
@@ -207,6 +207,9 @@ describe("Hardware/DDC/Agent/PBP remediation regressions", () => {
       ghostExtendedRisk: false,
       pbpDetected: false,
     };
+    await watcher.tick();
+    expect(stubKvm.events).not.toContain("stop");
+    expect(stateEvents).not.toContain("pbp_exited");
     await watcher.tick();
     expect(stubKvm.events).toContain("stop");
     expect(stateEvents).toContain("pbp_exited");
