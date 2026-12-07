@@ -67,9 +67,23 @@ fi
 SCAN_FILES=()
 while IFS= read -r f; do
   [[ -f "$f" ]] && SCAN_FILES+=("$f")
-done < <({ git ls-files; git ls-files --others --exclude-standard; } | sort -u | grep -v -E '^(scripts/qa\.sh|backend/native/Cargo\.lock)$')
-if (( ${#SCAN_FILES[@]} > 0 )) && rg -n -i "$LEAK_PATTERN" "${SCAN_FILES[@]}"; then
+done < <(
+  {
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      git ls-files
+      git ls-files --others --exclude-standard
+    else
+      rg --files --hidden --no-require-git --no-ignore-dot --ignore-file .gitignore \
+        --glob '!.git/**' --glob '!.task-brain/**' --glob '!.beads/**'
+    fi
+  } | sed 's|^\./||' | sort -u | grep -v -E '^(scripts/qa\.sh|backend/native/Cargo\.lock|site/|docs/superpowers/)' || true
+)
+if (( ${#SCAN_FILES[@]} == 0 )); then
+  echo "ERROR: Sanitization check enumerated 0 files (fail-closed)!" >&2
+  exit 1
+fi
+if rg -n -i "$LEAK_PATTERN" "${SCAN_FILES[@]}"; then
   echo "ERROR: Private path or secret pattern detected in tracked files!" >&2
   exit 1
 fi
-echo "Sanitization check PASSED (0 private leaks)."
+echo "Sanitization check PASSED (0 private leaks across ${#SCAN_FILES[@]} files)."

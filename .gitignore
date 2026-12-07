@@ -34,6 +34,7 @@ backend/data/config.json
 .serena/
 graft/
 /.superpowers/
+/docs/superpowers/
 /.worktrees/
 .DS_Store
 *.log

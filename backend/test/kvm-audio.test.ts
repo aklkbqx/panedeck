@@ -7,6 +7,7 @@ import { createAudioController, type AudioController } from "../src/audio";
 import { extractEdenError } from "../../web/src/lib/api";
 import {
   defaultAudioConfig,
+  defaultModulesConfig,
   defaultSplitConfig,
   type AudioShareConfig,
   type SplitModeConfig,
@@ -1227,5 +1228,36 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
     expect(extractEdenError({ message: "timeout" }, "fallback")).toBe("timeout");
     expect(extractEdenError("raw_error", "fallback")).toBe("raw_error");
     expect(extractEdenError({}, "fallback")).toBe("fallback");
+  });
+
+  it("probes Windows and resyncs LAN audio when peer comes online even with software KVM disabled", async () => {
+    const mockKvm = makeMockKvm(false);
+    const mockAudio = makeMockAudio(true);
+    mockKvm.setWindowsReachable(false);
+    mockAudio.setWindowsReachable(false);
+
+    const watcher = createPbpWatcher({
+      getSplitConfig: () => defaultSplitConfig(),
+      getAudioConfig: () => ({ ...defaultAudioConfig(), autoManageWithMode: true }),
+      getModulesConfig: () => ({
+        ...defaultModulesConfig(),
+        kvm: false,
+        kvmProvider: "hardware-usb",
+        audio: true,
+        audioProvider: "sonobus-aoo",
+      }),
+      inspectDisplay: async () =>
+        makeDisplay({ pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true }),
+      kvm: mockKvm.controller,
+      audio: mockAudio.controller,
+    });
+
+    await watcher.tick();
+    expect(mockAudio.events).not.toContain("audio:sync-win");
+
+    mockKvm.setWindowsReachable(true);
+    mockAudio.setWindowsReachable(true);
+    await watcher.tick();
+    expect(mockAudio.events).toContain("audio:sync-win");
   });
 });

@@ -1619,6 +1619,27 @@ static uint64_t g_last_click_ms = 0;
 static int g_last_click_btn = 0;
 static CGPoint g_last_click_pt = {0, 0};
 static int64_t g_click_state = 0;
+#define MAX_HELD_KEYCODES 32
+static CGKeyCode g_held_keycodes[MAX_HELD_KEYCODES];
+static size_t g_held_keycode_count = 0;
+
+static void track_held_keycode(CGKeyCode vk, bool down) {
+    if (down) {
+        for (size_t i = 0; i < g_held_keycode_count; i++) {
+            if (g_held_keycodes[i] == vk) return;
+        }
+        if (g_held_keycode_count < MAX_HELD_KEYCODES) {
+            g_held_keycodes[g_held_keycode_count++] = vk;
+        }
+    } else {
+        for (size_t i = 0; i < g_held_keycode_count; i++) {
+            if (g_held_keycodes[i] == vk) {
+                g_held_keycodes[i] = g_held_keycodes[--g_held_keycode_count];
+                return;
+            }
+        }
+    }
+}
 
 static uint64_t monotonic_ms(void) {
     struct timespec ts;
@@ -1889,6 +1910,8 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
         if (is_mod_hid) {
             if (down) g_held_mod_mask |= mbit;
             else g_held_mod_mask &= (uint8_t)~mbit;
+        } else {
+            track_held_keycode((CGKeyCode)vk, down);
         }
         CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)vk, down);
         if (ev) {
@@ -1938,10 +1961,20 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
         g_held_mod_mask = 0;
         g_click_state = 0;
         g_last_click_ms = 0;
+        for (size_t i = 0; i < g_held_keycode_count; i++) {
+            CGEventRef ev = CGEventCreateKeyboardEvent(NULL, g_held_keycodes[i], false);
+            if (ev) {
+                CGEventSetFlags(ev, 0);
+                CGEventPost(kCGHIDEventTap, ev);
+                CFRelease(ev);
+            }
+        }
+        g_held_keycode_count = 0;
         static const CGKeyCode mod_keys[] = {56, 59, 58, 55, 60, 62, 61, 54};
         for (size_t i = 0; i < sizeof(mod_keys) / sizeof(mod_keys[0]); i++) {
             CGEventRef ev = CGEventCreateKeyboardEvent(NULL, mod_keys[i], false);
             if (ev) {
+                CGEventSetType(ev, kCGEventFlagsChanged);
                 CGEventSetFlags(ev, 0);
                 CGEventPost(kCGHIDEventTap, ev);
                 CFRelease(ev);

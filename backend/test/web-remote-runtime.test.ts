@@ -308,4 +308,216 @@ describe("RemoteWebRtcClient Touchpad Session & Non-Fatal Clipboard Handling", (
       client.close();
     }
   });
+
+  it("resumes dead signaling socket on foreground visibilitychange", async () => {
+    installFakeWebSocket();
+    const gObj = globalThis as unknown as Record<string, unknown>;
+    const hadDoc = "document" in gObj;
+    const origDoc = gObj.document;
+    const hadWin = "window" in gObj;
+    const origWin = gObj.window;
+    const origFetch = globalThis.fetch;
+
+    const docListeners = new Map<string, Set<() => void>>();
+    const mockDoc = {
+      visibilityState: "visible",
+      cookie: "",
+      addEventListener(type: string, fn: () => void) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      emit(type: string) {
+        for (const fn of docListeners.get(type) ?? []) fn();
+      },
+    };
+    const mockWin = {
+      location: { pathname: "/", search: "", origin: "http://127.0.0.1:3190" },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const fetchCalls: string[] = [];
+    gObj.document = mockDoc;
+    gObj.window = mockWin;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      fetchCalls.push(url);
+      return {
+        status: 200,
+        text: async () =>
+          JSON.stringify({ ok: true, sessionId: "rsess_vis_1", ticket: "tkt_vis_resume", iceServers: [] }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    const states: Array<{ state: RemoteClientConnectionState; reason?: string }> = [];
+    const client = new RemoteWebRtcClient({
+      sessionId: "rsess_vis_1",
+      ticket: "tkt_vis_1",
+      provider: "touchpad-only",
+      iceServers: [],
+      audioMuted: true,
+      callbacks: {
+        onStateChange: (state, reason) => states.push({ state, reason }),
+        onDisplayInfo: () => undefined,
+        onTelemetry: () => undefined,
+      },
+    });
+
+    try {
+      client.connect();
+      const ws0 = FakeWebSocket.instances[0]!;
+      ws0.emitOpen();
+      ws0.emitJson({ type: "authenticated" });
+      expect(states.at(-1)?.state).toBe("connected");
+
+      // Background and simulate silent socket drop while hidden (no onclose delivered)
+      mockDoc.visibilityState = "hidden";
+      mockDoc.emit("visibilitychange");
+      ws0.readyState = FakeWebSocket.CLOSED;
+
+      // Return to foreground: sendJson("stream_resume") fails so client must resume session
+      mockDoc.visibilityState = "visible";
+      mockDoc.emit("visibilitychange");
+
+      for (let i = 0; i < 20 && FakeWebSocket.instances.length < 2; i++) {
+        await Promise.resolve();
+      }
+      expect(fetchCalls.some((u) => u.endsWith("/api/remote/sessions/rsess_vis_1/resume"))).toBe(true);
+      expect(FakeWebSocket.instances.length).toBe(2);
+
+      const ws1 = FakeWebSocket.instances[1]!;
+      ws1.emitOpen();
+      expect(JSON.parse(String(ws1.sent[0]))).toEqual({ type: "auth", ticket: "tkt_vis_resume" });
+    } finally {
+      client.close();
+      globalThis.fetch = origFetch;
+      if (hadDoc) gObj.document = origDoc;
+      else delete gObj.document;
+      if (hadWin) gObj.window = origWin;
+      else delete gObj.window;
+    }
+  });
+});
+
+describe("remote-decode.worker async init / close race", () => {
+  it("disposes late WebGPU renderer and suppresses ready when closed before init resolves", async () => {
+    const gObj = globalThis as unknown as Record<string, unknown>;
+    const origSelfDesc = Object.getOwnPropertyDescriptor(globalThis, "self");
+    const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const origPostMessage = gObj.postMessage;
+    const origOnMessage = gObj.onmessage;
+
+    const posted: Array<Record<string, unknown>> = [];
+    const workerSelf: Record<string, unknown> = {
+      postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+      onmessage: null,
+    };
+
+    let selfReplaced = false;
+    try {
+      Object.defineProperty(globalThis, "self", { value: workerSelf, configurable: true, writable: true });
+      selfReplaced = true;
+    } catch {
+      gObj.postMessage = workerSelf.postMessage;
+    }
+
+    let destroyed = false;
+    const deferred: {
+      resolve?: (adapter: { requestDevice: () => Promise<Record<string, unknown>> } | null) => void;
+    } = {};
+    const adapterPromise = new Promise<{ requestDevice: () => Promise<Record<string, unknown>> } | null>((resolve) => {
+      deferred.resolve = resolve;
+    });
+    const fakeDevice = {
+      lost: new Promise(() => {}),
+      queue: { writeBuffer() {}, submit() {} },
+      createShaderModule: () => ({}),
+      createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      importExternalTexture: () => ({}),
+      createBindGroup: () => ({}),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+        finish: () => ({}),
+      }),
+      destroy: () => {
+        destroyed = true;
+      },
+    };
+    const fakeGpu = {
+      requestAdapter: () => adapterPromise,
+      getPreferredCanvasFormat: () => "bgra8unorm",
+    };
+
+    let navReplaced = false;
+    let origGpuDesc: PropertyDescriptor | undefined;
+    try {
+      Object.defineProperty(globalThis, "navigator", {
+        value: { gpu: fakeGpu },
+        configurable: true,
+        writable: true,
+      });
+      navReplaced = true;
+    } catch {
+      const navObj = globalThis.navigator as unknown as Record<string, unknown>;
+      origGpuDesc = Object.getOwnPropertyDescriptor(navObj, "gpu");
+      Object.defineProperty(navObj, "gpu", { value: fakeGpu, configurable: true, writable: true });
+    }
+
+    try {
+      await import("../../web/src/lib/remote/remote-decode.worker");
+      const targetSelf = selfReplaced ? workerSelf : gObj;
+      const handler = targetSelf.onmessage as ((ev: { data: Record<string, unknown> }) => void) | null;
+      expect(typeof handler).toBe("function");
+
+      const fakeCanvas = {
+        width: 1280,
+        height: 720,
+        getContext: (kind: string) =>
+          kind === "webgpu"
+            ? {
+                configure() {},
+                unconfigure() {},
+                getCurrentTexture: () => ({ createView: () => ({}) }),
+              }
+            : null,
+      };
+
+      handler!({ data: { type: "init", canvas: fakeCanvas } });
+      handler!({ data: { type: "close" } });
+
+      deferred.resolve?.({ requestDevice: async () => fakeDevice });
+      for (let i = 0; i < 20 && !destroyed; i++) {
+        await Promise.resolve();
+      }
+
+      expect(destroyed).toBe(true);
+      expect(posted.some((m) => m.type === "ready")).toBe(false);
+    } finally {
+      if (selfReplaced) {
+        if (origSelfDesc) Object.defineProperty(globalThis, "self", origSelfDesc);
+        else delete gObj.self;
+      } else {
+        if (origPostMessage === undefined) delete gObj.postMessage;
+        else gObj.postMessage = origPostMessage;
+        if (origOnMessage === undefined) delete gObj.onmessage;
+        else gObj.onmessage = origOnMessage;
+      }
+      if (navReplaced) {
+        if (origNavDesc) Object.defineProperty(globalThis, "navigator", origNavDesc);
+        else delete gObj.navigator;
+      } else {
+        const navObj = globalThis.navigator as unknown as Record<string, unknown>;
+        if (origGpuDesc) Object.defineProperty(navObj, "gpu", origGpuDesc);
+        else delete navObj.gpu;
+      }
+    }
+  });
 });

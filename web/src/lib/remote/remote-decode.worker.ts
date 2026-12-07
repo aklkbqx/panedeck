@@ -127,6 +127,8 @@ let lastMetricsTs = performance.now();
 let lastFrameW = 0;
 let lastFrameH = 0;
 let rafScheduled = false;
+let initEpoch = 0;
+let workerClosed = false;
 
 function releasePendingFrame() {
   if (latestFrame) {
@@ -292,14 +294,23 @@ function ensureDecoder() {
 }
 
 async function handleInit(canvas: OffscreenCanvas) {
+  workerClosed = false;
+  const myEpoch = ++initEpoch;
   renderer?.dispose();
-  renderer = await createWorkerFrameRenderer(canvas, {
+  renderer = null;
+  const nextRenderer = await createWorkerFrameRenderer(canvas, {
     onDeviceLost: () => {
+      if (workerClosed || myEpoch !== initEpoch) return;
       renderer = null;
       releasePendingFrame();
       g.postMessage({ type: "renderer_lost" });
     },
   });
+  if (workerClosed || myEpoch !== initEpoch) {
+    nextRenderer?.dispose();
+    return;
+  }
+  renderer = nextRenderer;
   if (renderer && pendingSize) {
     renderer.resize(pendingSize.width, pendingSize.height);
     canvasW = pendingSize.width;
@@ -418,6 +429,8 @@ g.onmessage = (ev: MessageEvent<RemoteDecodeWorkerInMessage>) => {
       // ignore reset errors
     }
   } else if (msg.type === "close") {
+    workerClosed = true;
+    initEpoch++;
     pendingLoupe = null;
     lastConfig = null;
     releasePendingFrame();

@@ -115,6 +115,30 @@ describe("Windows Relay & Bridge Script Contracts", () => {
     expect(absFn).toContain("SM_XVIRTUALSCREEN");
     expect(absFn).toContain("SM_CXVIRTUALSCREEN");
     expect(absFn).toContain("MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK");
+
+    const enumFn = extractBetween(nativeBlock, "private static List<MonitorEntry> EnumerateMonitors()", "public static bool TryGetMonitorRect");
+    expect(enumFn).toContain("(mi.dwFlags & 1u) != 0");
+    expect(enumFn).toContain("primary.AddRange(secondary);");
+  });
+
+  it("returns HTTP 500 on failed POST /kvm/start and reports activeDisplay on /remote/health", () => {
+    const kvmStartRoute = extractBetween(
+      monitorRelay,
+      'if ($method -eq "POST" -and $path -eq "/kvm/start")',
+      'if ($method -eq "POST" -and $path -eq "/kvm/stop")'
+    );
+    expect(kvmStartRoute).toContain("if (-not $snap.running)");
+    expect(kvmStartRoute).toContain('$snap.error = "deskflow_failed_to_start"');
+    expect(kvmStartRoute).toContain("Write-Json $resp 500 $snap");
+
+    const remoteHealthRoute = extractBetween(
+      monitorRelay,
+      'if ($method -eq "GET" -and $path -eq "/remote/health")',
+      'if ($path -eq "/input/stream")'
+    );
+    expect(remoteHealthRoute).toContain("TryGetMonitorRect(0, [ref]$monRc)");
+    expect(remoteHealthRoute).toContain("$healthPayload.activeDisplay");
+    expect(remoteHealthRoute).toContain("aspectRatio");
   });
 
   it("keeps embedded Add-Type C# compatible with Windows PowerShell 5.1 (C# 5 compiler)", () => {

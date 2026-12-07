@@ -199,6 +199,10 @@ export function createIpKvmProvider(deps: IpKvmProviderDeps = {}): RemoteProvide
       if (!normalizeCertPin(host.remote?.certFingerprintSha256)) {
         return { ok: false as const, status: 400 as const, error: "ipkvm_cert_pin_required" };
       }
+      const streamPort = validateRemoteStreamPort(host.remote?.port, DEFAULT_IPKVM_PORT);
+      if (streamPort === null) {
+        return { ok: false as const, status: 400 as const, error: "blocked_or_invalid_stream_port" };
+      }
       return { ok: true as const };
     },
 

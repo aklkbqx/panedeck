@@ -225,8 +225,9 @@ class RealtimeWsSession implements RealtimeHandle {
   }
 
   private handleClose(socket: WebSocket, ev: CloseEvent): void {
+    if (this.ws !== socket) return;
+    this.ws = null;
     this.clearTimers();
-    if (this.ws === socket) this.ws = null;
     if (this.closed) return;
     if (ev.code === WS_CLOSE_SESSION_REVOKED) {
       this.closed = true;
@@ -263,7 +264,7 @@ class RealtimeWsSession implements RealtimeHandle {
     this.ws = socket;
 
     socket.onopen = () => {
-      if (this.closed) {
+      if (this.closed || this.ws !== socket) {
         socket.close();
         return;
       }

@@ -366,9 +366,10 @@ export function createPbpWatcher(opts: PbpWatcherOptions) {
         autoMirrorCooldownUntil = 0;
       }
 
-      const windowsOnline = policy.kvmActive
-        ? await opts.kvm.probeWindows(split, peerRelay)
-        : false;
+      const windowsOnline =
+        policy.kvmActive || policy.audioActive
+          ? await opts.kvm.probeWindows(split, peerRelay)
+          : false;
       if (aborted()) return;
 
       if (display.pbpDetected) {

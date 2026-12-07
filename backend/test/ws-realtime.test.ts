@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildWsUrl, nextBackoffMs } from "../../web/src/lib/realtime-client";
+import { buildWsUrl, nextBackoffMs, subscribeRealtime, type RealtimeStatus } from "../../web/src/lib/realtime-client";
 import { createApp } from "../src/app";
 import { createAuthManager } from "../src/auth";
 import { createRealtimeHub, type WsSocketLike } from "../src/server/realtime-hub";
@@ -320,5 +320,114 @@ describe("Web RealtimeClient helpers", () => {
     expect(nextBackoffMs(1)).toBe(2000);
     expect(nextBackoffMs(2)).toBe(4000);
     expect(nextBackoffMs(10)).toBe(15000);
+  });
+
+  it("ignores stale socket close and late open events from superseded WebSocket instances", () => {
+    const gObj = globalThis as unknown as Record<string, unknown>;
+    const hadDoc = "document" in gObj;
+    const origDoc = gObj.document;
+    const hadWin = "window" in gObj;
+    const origWin = gObj.window;
+    const origWs = globalThis.WebSocket;
+
+    class FakeRealtimeWs {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      static instances: FakeRealtimeWs[] = [];
+
+      readyState = FakeRealtimeWs.CONNECTING;
+      onopen: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      sent: string[] = [];
+
+      constructor(readonly url: string) {
+        FakeRealtimeWs.instances.push(this);
+      }
+
+      send(data: string) {
+        this.sent.push(data);
+      }
+
+      close() {
+        this.readyState = FakeRealtimeWs.CLOSED;
+      }
+    }
+
+    const docListeners = new Map<string, Set<() => void>>();
+    const mockDoc = {
+      visibilityState: "visible",
+      cookie: "",
+      addEventListener(type: string, fn: () => void) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      emit(type: string) {
+        for (const fn of docListeners.get(type) ?? []) fn();
+      },
+    };
+    const mockWin = {
+      location: { pathname: "/", search: "", origin: "http://127.0.0.1:3190" },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    gObj.document = mockDoc;
+    gObj.window = mockWin;
+    (globalThis as unknown as { WebSocket: typeof FakeRealtimeWs }).WebSocket = FakeRealtimeWs;
+
+    const statuses: RealtimeStatus[] = [];
+    const handle = subscribeRealtime({
+      onEvent: () => {},
+      onStatusChange: (s) => statuses.push(s),
+    });
+
+    try {
+      const ws1 = FakeRealtimeWs.instances[0]!;
+      ws1.readyState = FakeRealtimeWs.OPEN;
+      ws1.onopen?.(new Event("open"));
+      expect(statuses.at(-1)).toBe("connected");
+
+      // Simulate unexpected drop of ws1
+      ws1.readyState = FakeRealtimeWs.CLOSED;
+      ws1.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+      expect(statuses.at(-1)).toBe("reconnecting");
+
+      // Foreground visibilitychange triggers immediate ws2 reconnect
+      mockDoc.visibilityState = "visible";
+      mockDoc.emit("visibilitychange");
+      expect(FakeRealtimeWs.instances.length).toBe(2);
+
+      const ws2 = FakeRealtimeWs.instances[1]!;
+      ws2.readyState = FakeRealtimeWs.OPEN;
+      ws2.onopen?.(new Event("open"));
+      expect(statuses.at(-1)).toBe("connected");
+
+      const countBeforeStale = statuses.length;
+      // Stale ws1 events must be completely ignored without clearing timers or touching ws2
+      ws1.onclose?.({ code: 1006, reason: "late_close" } as CloseEvent);
+      ws1.onopen?.(new Event("open"));
+
+      expect(statuses.length).toBe(countBeforeStale);
+      expect(statuses.at(-1)).toBe("connected");
+      expect(ws1.readyState).toBe(FakeRealtimeWs.CLOSED);
+      expect(ws2.readyState).toBe(FakeRealtimeWs.OPEN);
+    } finally {
+      handle.close();
+      (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = origWs;
+      if (hadDoc) gObj.document = origDoc;
+      else delete gObj.document;
+      if (hadWin) gObj.window = origWin;
+      else delete gObj.window;
+    }
   });
 });

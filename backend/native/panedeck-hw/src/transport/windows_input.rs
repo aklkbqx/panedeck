@@ -171,7 +171,7 @@ impl WheelAccumulator {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct WinInputState {
     explicit_mods: u8,
     key_synth: Vec<(u16, u8)>,
@@ -302,10 +302,21 @@ pub(crate) fn map_mouse_abs_to_virtual_desktop(
     if monitors.is_empty() {
         return (x as i32, y as i32);
     }
-    let target = monitors
+    let mut ordered: Vec<&MonitorBounds> = Vec::with_capacity(monitors.len());
+    for m in monitors {
+        if m.is_primary {
+            ordered.push(m);
+        }
+    }
+    for m in monitors {
+        if !m.is_primary {
+            ordered.push(m);
+        }
+    }
+    let target = ordered
         .get(display_id as usize)
-        .or_else(|| monitors.iter().find(|m| m.is_primary))
-        .unwrap_or(&monitors[0]);
+        .copied()
+        .unwrap_or(ordered[0]);
 
     let vrect = virtual_rect
         .filter(|r| r.right > r.left && r.bottom > r.top)
@@ -586,6 +597,36 @@ fn build_mouse_btn_inputs(
     Ok(("mouse-btn", list))
 }
 
+fn apply_input_with_sender<F>(
+    state: &mut WinInputState,
+    parsed: &InputCommand,
+    monitors: &[MonitorBounds],
+    virtual_rect: Option<WinRect>,
+    oneshot: bool,
+    send_fn: F,
+) -> Result<&'static str, &'static str>
+where
+    F: FnOnce(&[WinInput]) -> bool,
+{
+    let mut next_state = state.clone();
+    let (action, list) = build_win_inputs_for_cmd(
+        &mut next_state,
+        parsed,
+        monitors,
+        virtual_rect,
+        oneshot,
+    )?;
+    if !matches!(parsed, InputCommand::ReleaseAll) {
+        if !send_fn(&list) {
+            return Err("sendinput_blocked");
+        }
+    } else {
+        let _ = send_fn(&list);
+    }
+    *state = next_state;
+    Ok(action)
+}
+
 pub(crate) fn handle_input(args: &[String]) -> String {
     let parsed = match parse_input_args(args) {
         Ok(c) => c,
@@ -600,24 +641,17 @@ pub(crate) fn handle_input(args: &[String]) -> String {
     let Ok(mut state) = global_win_input_state().lock() else {
         return "{\"ok\":false,\"error\":\"input_state_locked\"}".to_string();
     };
-    let (action, list) = match build_win_inputs_for_cmd(
+    match apply_input_with_sender(
         &mut state,
         &parsed,
         &monitors,
         virtual_rect,
         oneshot,
+        send_win_inputs,
     ) {
-        Ok(res) => res,
-        Err(err) => return format!("{{\"ok\":false,\"error\":{}}}", json_escape(err)),
-    };
-    if !matches!(parsed, InputCommand::ReleaseAll) {
-        if !send_win_inputs(&list) {
-            return "{\"ok\":false,\"error\":\"sendinput_blocked\"}".to_string();
-        }
-    } else {
-        let _ = send_win_inputs(&list);
+        Ok(action) => format!("{{\"ok\":true,\"via\":\"windows-sendinput\",\"action\":\"{action}\"}}"),
+        Err(err) => format!("{{\"ok\":false,\"error\":{}}}", json_escape(err)),
     }
-    format!("{{\"ok\":true,\"via\":\"windows-sendinput\",\"action\":\"{action}\"}}")
 }
 
 fn read_live_gdi_gamma_pct(dev_name: &str) -> Option<i32> {
@@ -1028,5 +1062,49 @@ mod tests {
         let (nx_p, _) = map_mouse_abs_to_virtual_desktop(65535, 0, 0, &neg_monitors, None);
         assert_eq!(nx_l, 0);
         assert_eq!(nx_p, 65535);
+
+        // Secondary monitor enumerated before primary: display_id=0 still selects primary, display_id=1 selects secondary
+        let reordered = vec![
+            MonitorBounds {
+                rect: WinRect { left: -1920, top: 0, right: 0, bottom: 1080 },
+                is_primary: false,
+            },
+            MonitorBounds {
+                rect: WinRect { left: 0, top: 0, right: 1920, bottom: 1080 },
+                is_primary: true,
+            },
+        ];
+        let (rx_p, _) = map_mouse_abs_to_virtual_desktop(0, 0, 0, &reordered, None);
+        let (rx_s, _) = map_mouse_abs_to_virtual_desktop(0, 0, 1, &reordered, None);
+        assert!(rx_p > 32768, "expected primary at rx_p > 32768, got {rx_p}");
+        assert_eq!(rx_s, 0);
+    }
+
+    #[test]
+    fn failed_sendinput_does_not_mutate_win_input_state() {
+        let mut st = WinInputState::default();
+        let err = apply_input_with_sender(
+            &mut st,
+            &InputCommand::Key { hid: 0x06, mods: 0x01, down: true },
+            &[],
+            None,
+            false,
+            |_| false,
+        );
+        assert_eq!(err, Err("sendinput_blocked"));
+        assert_eq!(st.explicit_mods, 0);
+        assert_eq!(st.active_synth_mods(), 0);
+        assert!(st.key_synth.is_empty());
+
+        let mod_err = apply_input_with_sender(
+            &mut st,
+            &InputCommand::Key { hid: 0xE1, mods: 0, down: true },
+            &[],
+            None,
+            false,
+            |_| false,
+        );
+        assert_eq!(mod_err, Err("sendinput_blocked"));
+        assert_eq!(st.explicit_mods, 0);
     }
 }

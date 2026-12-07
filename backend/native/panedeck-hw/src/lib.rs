@@ -105,9 +105,14 @@ pub fn dispatch_native(args: &[String]) -> String {
             return "{\"ok\":false,\"error\":\"invalid_vcp_value\"}".to_string();
         }
     }
+    let is_release_all = matches!(parsed_input, Some(input::InputCommand::ReleaseAll));
     let output = {
         let _guard = native_dispatch_lock().lock().unwrap_or_else(|e| e.into_inner());
-        transport::dispatch(args)
+        if is_release_all {
+            dispatch_release_all_with(transport::dispatch)
+        } else {
+            transport::dispatch(args)
+        }
     };
     if let Some(output) = output {
         if let Some(parsed) = parsed_input {
@@ -131,10 +136,12 @@ pub fn dispatch_once(args: &[String], sim: bool) -> String {
     }
 }
 
-fn release_expired_deadman_inputs(keys: &[u16], buttons: &[u8]) {
-    let _guard = native_dispatch_lock().lock().unwrap_or_else(|e| e.into_inner());
+fn release_deadman_inputs_with<F>(keys: &[u16], buttons: &[u8], mut run_cmd: F) -> Option<String>
+where
+    F: FnMut(&[String]) -> Option<String>,
+{
     for &hid in keys {
-        let _ = transport::dispatch(&[
+        let _ = run_cmd(&[
             "input".into(),
             "key".into(),
             hid.to_string(),
@@ -143,14 +150,31 @@ fn release_expired_deadman_inputs(keys: &[u16], buttons: &[u8]) {
         ]);
     }
     for &btn in buttons {
-        let _ = transport::dispatch(&[
+        let _ = run_cmd(&[
             "input".into(),
             "mouse-btn".into(),
             btn.to_string(),
             "0".into(),
         ]);
     }
-    let _ = transport::dispatch(&["input".into(), "release-all".into()]);
+    run_cmd(&["input".into(), "release-all".into()])
+}
+
+fn dispatch_release_all_with<F>(run_cmd: F) -> Option<String>
+where
+    F: FnMut(&[String]) -> Option<String>,
+{
+    let (keys, buttons) = input::global_deadman()
+        .lock()
+        .ok()
+        .map(|mut st| st.take_release_all())
+        .unwrap_or_default();
+    release_deadman_inputs_with(&keys, &buttons, run_cmd)
+}
+
+fn release_expired_deadman_inputs(keys: &[u16], buttons: &[u8]) {
+    let _guard = native_dispatch_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _ = release_deadman_inputs_with(keys, buttons, transport::dispatch);
 }
 
 pub fn run_stdio_daemon(sim: bool) {
@@ -245,5 +269,34 @@ mod tests {
             assert!(!guard.is_expired(Instant::now() + Duration::from_millis(200)));
             let _ = guard.take_release_all();
         }
+    }
+
+    #[test]
+    fn explicit_release_all_flushes_held_non_modifier_keys_and_buttons() {
+        {
+            let mut guard = input::global_deadman().lock().unwrap();
+            let _ = guard.take_release_all();
+            let now = Instant::now();
+            guard.record(&input::InputCommand::Key { hid: 0x1A, mods: 0, down: true }, now);
+            guard.record(&input::InputCommand::Key { hid: 0xE1, mods: 0, down: true }, now);
+            guard.record(&input::InputCommand::MouseBtn { button: 1, down: true }, now);
+        }
+        let mut recorded: Vec<Vec<String>> = Vec::new();
+        let res = dispatch_release_all_with(|cmd| {
+            recorded.push(cmd.to_vec());
+            Some("{\"ok\":true}".to_string())
+        });
+        assert!(res.as_deref() == Some("{\"ok\":true}"));
+        assert_eq!(
+            recorded,
+            vec![
+                vec!["input".to_string(), "key".to_string(), "26".to_string(), "0".to_string(), "0".to_string()],
+                vec!["input".to_string(), "key".to_string(), "225".to_string(), "0".to_string(), "0".to_string()],
+                vec!["input".to_string(), "mouse-btn".to_string(), "1".to_string(), "0".to_string()],
+                vec!["input".to_string(), "release-all".to_string()],
+            ]
+        );
+        let guard = input::global_deadman().lock().unwrap();
+        assert!(!guard.has_held());
     }
 }

@@ -147,7 +147,8 @@ public static class PaneDeckWinNative {
             raw.Add(hMon);
             return true;
         }, IntPtr.Zero);
-        var list = new List<MonitorEntry>(raw.Count);
+        var primary = new List<MonitorEntry>(raw.Count);
+        var secondary = new List<MonitorEntry>(raw.Count);
         foreach (var hMon in raw) {
             MONITORINFO mi = new MONITORINFO();
             mi.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO));
@@ -156,9 +157,14 @@ public static class PaneDeckWinNative {
             entry.hMonitor = hMon;
             entry.rcMonitor = mi.rcMonitor;
             entry.dwFlags = mi.dwFlags;
-            list.Add(entry);
+            if ((mi.dwFlags & 1u) != 0) {
+                primary.Add(entry);
+            } else {
+                secondary.Add(entry);
+            }
         }
-        return list;
+        primary.AddRange(secondary);
+        return primary;
     }
 
     public static bool TryGetMonitorRect(int displayId, out RECT rect) {
@@ -2321,7 +2327,13 @@ function Invoke-SlowRelayRoute($ctx) {
       $snap.action = "start"
       $snap.alreadyRunning = $alreadyRunning
       $snap.restarted = [bool]($forceRestart -and $existing.Count -gt 0)
-      Write-Json $resp 200 $snap
+      if (-not $snap.running) {
+        $snap.ok = $false
+        $snap.error = "deskflow_failed_to_start"
+        Write-Json $resp 500 $snap
+      } else {
+        Write-Json $resp 200 $snap
+      }
       return
     }
 
@@ -2726,7 +2738,7 @@ try {
         $openPorts = @(Get-OpenRemotePorts)
         $streamUp = ($openPorts.Count -gt 0) -or [bool]$AllowInput
         $logonUi = Get-Process -Name "LogonUI" -ErrorAction SilentlyContinue | Select-Object -First 1
-        Write-Json $resp 200 @{
+        $healthPayload = @{
           ok                = $true
           host              = $env:COMPUTERNAME
           os                = "windows"
@@ -2739,6 +2751,21 @@ try {
           remoteReady       = [bool]$streamUp
           lockScreenActive  = ($null -ne $logonUi)
         }
+        $monRc = New-Object PaneDeckWinNative+RECT
+        if ([PaneDeckWinNative]::TryGetMonitorRect(0, [ref]$monRc)) {
+          $dispW = $monRc.right - $monRc.left
+          $dispH = $monRc.bottom - $monRc.top
+          if ($dispW -gt 0 -and $dispH -gt 0) {
+            $ratioVal = [double]$dispW / [double]$dispH
+            $aspect = if ($ratioVal -ge 3.1) { "32:9" } elseif ($ratioVal -ge 2.1) { "21:9" } elseif ($ratioVal -ge 1.55) { "16:9" } else { "16:10" }
+            $healthPayload.activeDisplay = @{
+              width       = $dispW
+              height      = $dispH
+              aspectRatio = $aspect
+            }
+          }
+        }
+        Write-Json $resp 200 $healthPayload
         continue
       }
 

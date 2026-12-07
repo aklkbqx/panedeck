@@ -7,7 +7,7 @@ import { createAuthManager } from "../src/auth";
 import { createConfigStore } from "../src/config";
 import { probeSingleHostStatus, type StatusProbeContext } from "../src/hosts/status-probe";
 import { SystemLogger } from "../src/logger";
-import { createRemoteController } from "../src/remote";
+import { createIpKvmProvider, createRemoteController } from "../src/remote";
 import { makeDisplay, makeMockAudio, makeMockKvm, tempCfg } from "./helpers";
 
 function cookieJarFromSetCookies(setCookies: string[]): string {
@@ -301,5 +301,49 @@ describe("Remote Preflight Fail-Fast, Touchpad Readiness & Windows Input Relay",
     expect(relayScript).toContain("SendInput");
     expect(relayScript).toContain("ReleaseAll");
     expect(setupScript).toContain("[switch]$AllowInput");
+  });
+
+  it("fails fast in ipkvm preflight when host remote stream port is blocked or invalid", () => {
+    const cfgPath = tempCfg();
+    const store = seedHosts(cfgPath);
+    const cfg = store.read();
+    const ipkvm = createIpKvmProvider({ gatewayUrl: "http://127.0.0.1:3860", gatewayToken: "tok" });
+    const baseHost = cfg.hosts.find((h) => h.id === "peer")!;
+
+    try {
+      const blockedPortRes = ipkvm.preflight!(
+        {
+          ...baseHost,
+          remote: {
+            enabled: true,
+            provider: "ipkvm",
+            port: 5432,
+            certFingerprintSha256: "a".repeat(64),
+          },
+        },
+        cfg
+      );
+      expect(blockedPortRes).toEqual({
+        ok: false,
+        status: 400,
+        error: "blocked_or_invalid_stream_port",
+      });
+
+      const validPortRes = ipkvm.preflight!(
+        {
+          ...baseHost,
+          remote: {
+            enabled: true,
+            provider: "ipkvm",
+            port: 443,
+            certFingerprintSha256: "a".repeat(64),
+          },
+        },
+        cfg
+      );
+      expect(validPortRes).toEqual({ ok: true });
+    } finally {
+      rmSync(cfgPath, { force: true });
+    }
   });
 });

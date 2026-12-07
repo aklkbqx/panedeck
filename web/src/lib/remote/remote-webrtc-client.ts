@@ -210,8 +210,20 @@ export class RemoteWebRtcClient {
       },
       onVisible: () => {
         if (this.closed) return;
-        this.signal.sendJson({ type: "stream_resume" });
+        const resumed = this.signal.sendJson({ type: "stream_resume" });
         const st = this.rtc.iceState;
+        if (!resumed) {
+          const keepP2pAlive =
+            this.opts.provider !== "touchpad-only" &&
+            !this.wssFallbackActive &&
+            (st === "connected" || st === "completed");
+          if (keepP2pAlive) {
+            void this.reconnectSignalOnly();
+          } else {
+            void this.triggerIceRestart();
+          }
+          return;
+        }
         if (st === "disconnected" || st === "failed") void this.triggerIceRestart();
         else this.signal.sendJson({ type: "request_pli", reason: "foreground_resume" });
       },
@@ -412,7 +424,9 @@ export class RemoteWebRtcClient {
         this.signalOnlyReconnect &&
         (this.rtc.iceState === "connected" || this.rtc.iceState === "completed");
       this.signalOnlyReconnect = false;
-      if (!keepLiveP2p) {
+      if (keepLiveP2p) {
+        this.signal.sendJson({ type: "request_pli", reason: "signal_resume" });
+      } else {
         void this.rtc.restartOffer(this.opts.iceServers);
       }
     } else {
