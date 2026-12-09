@@ -117,7 +117,7 @@ export function buildWakeHostConfirm(d: ConsoleActionDeps, hostId: string): Conf
 
 export function buildSimpleActionConfirm(
   d: ConsoleActionDeps,
-  kind: "logout" | "swapLayout" | "fixMirror" | "toggleMute" | "wakeWindows"
+  kind: "logout" | "swapLayout" | "repairSplitSources" | "fixMirror" | "toggleMute" | "wakeWindows"
 ): ConfirmModalOptions {
   if (kind === "wakeWindows") {
     const peerLabel = d.state?.config.modes.windows.label || "Windows PC";

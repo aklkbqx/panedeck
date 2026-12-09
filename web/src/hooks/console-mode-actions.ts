@@ -139,7 +139,11 @@ function notifyModeSwitchResult(
   );
 }
 
-export async function runActivateMode(cs: ConsoleActionDeps, modeId: "mac" | "split" | "windows") {
+export async function runActivateMode(
+  cs: ConsoleActionDeps,
+  modeId: "mac" | "split" | "windows",
+  opts?: { repairSources?: boolean }
+) {
   const { t, busyAction, busyActionRef, setBusyAction, setProgressPhase, setWinDiagnostic, scheduleQuietRefresh } = cs;
   if (busyAction || busyActionRef.current) return;
   setBusyAction(`mode:${modeId}`);
@@ -157,7 +161,14 @@ export async function runActivateMode(cs: ConsoleActionDeps, modeId: "mac" | "sp
   let res: ModeSwitchRes;
   try {
     const svc = cs.activeDisplayRef.current.serviceIndex;
-    res = await postMode(modeId, typeof svc === "number" ? { serviceIndex: svc } : undefined);
+    const reqOpts =
+      typeof svc === "number" || opts?.repairSources
+        ? {
+            ...(typeof svc === "number" ? { serviceIndex: svc } : {}),
+            ...(opts?.repairSources ? { repairSources: true } : {}),
+          }
+        : undefined;
+    res = await postMode(modeId, reqOpts);
   } catch {
     res = { ok: false, error: "network_error" };
   } finally {

@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { createApp } from "../src/app";
 import { createAudioController, type AudioController } from "../src/audio";
-import { defaultAudioConfig, defaultSplitConfig } from "../src/config";
+import { defaultAudioConfig, defaultSplitConfig, sanitizeSplit } from "../src/config";
 import { type DdcRunner, type DisplaySummary } from "../src/ddc";
 import { createPbpWatcher } from "../src/kvm";
 import { makeDisplay, makeMockAudio, makeMockKvm, tempCfg } from "./helpers";
@@ -1385,6 +1385,177 @@ describe("PaneDeck Mode Orchestration & USB-C KVM Workflows", () => {
       };
       expect(st.display.pbpDetected).toBe(false);
       expect(st.activeMode).toBe("mac");
+    } finally {
+      rmSync(cfg, { force: true });
+    }
+  });
+
+  it("prevents Main==SavedSub PBP collisions across mac-right exit, mac-right Split entry, repairSources, and dispatches pbpSubInputVcp", async () => {
+    const cfg = tempCfg();
+    const writes: Array<{ code: string; value: number }> = [];
+    let pbpActive = true;
+    let mainInput = 17;
+    let savedSubInput = 16;
+    let usbOnMac = false;
+
+    const app = createApp({
+      ddc: {
+        run: async (args) => {
+          if (args[0] === "get" && args[1] === "0x60") {
+            return { ok: true, current: mainInput };
+          }
+          if (args[0] === "get" && args[1] === "0xA5") {
+            return { ok: true, current: pbpActive ? 256 : 0 };
+          }
+          if (args[0] === "set") {
+            const code = args[1]!.toUpperCase();
+            const val = Number(args[2]);
+            writes.push({ code, value: val });
+            if (code === "0XA5" && val === 512) {
+              pbpActive = true;
+            } else if (code === "0XA5" && val === 0) {
+              pbpActive = false;
+            } else if (code === "0XF6" && val === 1 && pbpActive) {
+              const prevMain = mainInput;
+              mainInput = savedSubInput;
+              savedSubInput = prevMain;
+              usbOnMac = mainInput === 16;
+            } else if (code === "0X60") {
+              mainInput = val;
+              usbOnMac = mainInput === 16;
+            }
+            return { ok: true };
+          }
+          if (args[0] === "status") {
+            return {
+              ok: true,
+              values: {
+                "0x60": { code: 0x60, current: mainInput, max: 19, type: 0 },
+                "0xA5": { code: 0xa5, current: pbpActive ? 256 : 0, max: 512, type: 0 },
+              },
+            };
+          }
+          return { ok: true };
+        },
+      },
+      displayInspector: async () =>
+        makeDisplay(
+          pbpActive ? { pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true } : {}
+        ),
+      usbInspector: async () => ({
+        hubAttachedToMac: usbOnMac,
+        webcamDetected: usbOnMac,
+        monitorLanDetected: usbOnMac,
+        peripherals: usbOnMac ? ["USB Keyboard"] : [],
+      }),
+      kvm: makeMockKvm(true).controller,
+      audio: makeMockAudio(false).controller,
+      authDisabled: true,
+      configPath: cfg,
+      sleepMs: async () => {},
+    });
+
+    try {
+      // 1. Exiting Split PBP from mac-right to mac swaps 0xF6=1 BEFORE 0xA5=0 so SavedSub=17 and layout persists as mac-left
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            modes: { mac: { inputVcp: 16, usbBounceInputVcp: null }, windows: { inputVcp: 17 } },
+            split: { layout: "mac-right", pbpOnVcp: "0xA5", pbpOnValue: 512, pbpOffVcp: "0xA5", pbpOffValue: 0, pbpSwapVcp: "0xF6", pbpSwapValue: 1 },
+          }),
+        })
+      );
+      writes.length = 0;
+      const macExitRes = await app.handle(new Request("http://localhost/api/mode/mac?sync=1", { method: "POST" }));
+      expect(macExitRes.status).toBe(200);
+      expect(writes.slice(0, 2)).toEqual([
+        { code: "0XF6", value: 1 },
+        { code: "0XA5", value: 0 },
+      ]);
+      expect(mainInput).toBe(16);
+      expect(savedSubInput).toBe(17);
+
+      const stAfterExit = (await (await app.handle(new Request("http://localhost/api/state"))).json()) as {
+        config: { split: { layout: string } };
+      };
+      expect(stAfterExit.config.split.layout).toBe("mac-left");
+
+      // 2. Entering Split PBP with layout === "mac-right" (usbBounceInputVcp: null) routes via Windows (0x60=17 -> 0xA5=512 -> 0xF6=1)
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ split: { layout: "mac-right" } }),
+        })
+      );
+      writes.length = 0;
+      pbpActive = false;
+      mainInput = 16;
+      savedSubInput = 16; // Simulate previously collided Sub=USB-C
+      const revSplitRes = await app.handle(new Request("http://localhost/api/mode/split?sync=1", { method: "POST" }));
+      expect(revSplitRes.status).toBe(200);
+      const revSplitJson = (await revSplitRes.json()) as { ok: boolean; layout: string; pbpDetected: boolean };
+      expect(revSplitJson.ok).toBe(true);
+      expect(revSplitJson.layout).toBe("mac-left");
+      expect(revSplitJson.pbpDetected).toBe(true);
+      expect(writes).toEqual([
+        { code: "0X60", value: 17 },
+        { code: "0XA5", value: 512 },
+        { code: "0XF6", value: 1 },
+      ]);
+      expect(mainInput).toBe(16);
+      expect(savedSubInput).toBe(17);
+
+      // 3. repairSources=true while already in collided PBP resets cleanly via 0xA5=0 -> 0x60=17 -> 0xA5=512 -> 0xF6=1
+      writes.length = 0;
+      pbpActive = true;
+      mainInput = 16;
+      savedSubInput = 16;
+      const repairRes = await app.handle(
+        new Request("http://localhost/api/mode/split?sync=1", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repairSources: true }),
+        })
+      );
+      expect(repairRes.status).toBe(200);
+      const repairJson = (await repairRes.json()) as { ok: boolean; layout: string; pbpDetected: boolean };
+      expect(repairJson.ok).toBe(true);
+      expect(repairJson.layout).toBe("mac-left");
+      expect(repairJson.pbpDetected).toBe(true);
+      expect(writes).toEqual([
+        { code: "0XA5", value: 0 },
+        { code: "0X60", value: 17 },
+        { code: "0XA5", value: 512 },
+        { code: "0XF6", value: 1 },
+      ]);
+      expect(mainInput).toBe(16);
+      expect(savedSubInput).toBe(17);
+
+      // 4. sanitizeSplit preserves pbpSubInputVcp/Value and Split PBP dispatches it after 0xA5=512
+      const san = sanitizeSplit({ pbpSubInputVcp: "0xE8", pbpSubInputValue: 17 }, defaultSplitConfig());
+      expect(san.pbpSubInputVcp).toBe("0xE8");
+      expect(san.pbpSubInputValue).toBe(17);
+
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ split: { layout: "mac-left", pbpSubInputVcp: "0xE8", pbpSubInputValue: 17 } }),
+        })
+      );
+      writes.length = 0;
+      pbpActive = false;
+      mainInput = 16;
+      usbOnMac = true;
+      const subRes = await app.handle(new Request("http://localhost/api/mode/split?sync=1", { method: "POST" }));
+      expect(subRes.status).toBe(200);
+      expect(writes).toEqual([
+        { code: "0XA5", value: 512 },
+        { code: "0XE8", value: 17 },
+      ]);
     } finally {
       rmSync(cfg, { force: true });
     }

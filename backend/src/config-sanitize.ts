@@ -228,6 +228,12 @@ export function sanitizeSplit(
   const onPair = mergeOptVcpPair(input.pbpOnVcp, input.pbpOnValue, fallback.pbpOnVcp, fallback.pbpOnValue);
   const offPair = mergeOptVcpPair(input.pbpOffVcp, input.pbpOffValue, fallback.pbpOffVcp, fallback.pbpOffValue);
   const swapPair = mergeOptVcpPair(input.pbpSwapVcp, input.pbpSwapValue, fallback.pbpSwapVcp, fallback.pbpSwapValue);
+  const subPair = mergeOptVcpPair(
+    input.pbpSubInputVcp,
+    input.pbpSubInputValue,
+    fallback.pbpSubInputVcp ?? "",
+    fallback.pbpSubInputValue ?? null
+  );
   const cleanHost = (raw: unknown, def: string) => {
     if (typeof raw !== "string") return def;
     const t = raw.trim();
@@ -260,6 +266,7 @@ export function sanitizeSplit(
     pbpOffValue: offPair.value,
     pbpSwapVcp: swapPair.vcp,
     pbpSwapValue: swapPair.value,
+    ...(subPair.vcp ? { pbpSubInputVcp: subPair.vcp, pbpSubInputValue: subPair.value } : {}),
     autoWatchPbp: typeof input.autoWatchPbp === "boolean" ? input.autoWatchPbp : fallback.autoWatchPbp,
     autoManageDeskflow: typeof input.autoManageDeskflow === "boolean" ? input.autoManageDeskflow : fallback.autoManageDeskflow,
     autoStartDeskflowOnSplit: typeof input.autoStartDeskflowOnSplit === "boolean" ? input.autoStartDeskflowOnSplit : fallback.autoStartDeskflowOnSplit,

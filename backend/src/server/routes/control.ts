@@ -435,6 +435,7 @@ export function createControlRoutes(ctx: AppContext) {
             syncQuery: typeof query.sync === "string" ? query.sync : undefined,
             syncBody: body?.sync,
             serviceIndex: body?.serviceIndex ?? querySvc,
+            repairSources: body?.repairSources === true || query.repair === "1",
           },
           set
         );
@@ -445,6 +446,7 @@ export function createControlRoutes(ctx: AppContext) {
             inputVcp: t.Optional(t.Union([t.Number(), t.String()])),
             sync: t.Optional(t.Boolean()),
             serviceIndex: t.Optional(t.Integer({ minimum: 0, maximum: 7 })),
+            repairSources: t.Optional(t.Boolean()),
           })
         ),
       }

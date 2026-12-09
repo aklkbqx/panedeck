@@ -178,7 +178,7 @@ export async function getVcpDirect(
 
 export async function postMode(
   modeId: "mac" | "split" | "windows",
-  opts?: number | { inputVcp?: number; sync?: boolean; serviceIndex?: number | null }
+  opts?: number | { inputVcp?: number; sync?: boolean; serviceIndex?: number | null; repairSources?: boolean }
 ) {
   const payload =
     typeof opts === "number"
@@ -188,6 +188,7 @@ export async function postMode(
             ...(opts.inputVcp !== undefined ? { inputVcp: opts.inputVcp } : {}),
             ...(opts.sync !== undefined ? { sync: opts.sync } : {}),
             ...(typeof opts.serviceIndex === "number" ? { serviceIndex: opts.serviceIndex } : {}),
+            ...(opts.repairSources === true ? { repairSources: true } : {}),
           }
         : {};
   const { data } = await deckFetch<{

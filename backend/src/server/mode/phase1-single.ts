@@ -2,6 +2,7 @@ import { DANGEROUS_VCP_CODES, parseIntStrict, toHexByte, type MonitorConfig } fr
 import { callPeerRelayAction, type DisplaySummary } from "../../ddc";
 import type { AppContext } from "../context";
 import { buildSingleFailureResponse, staleAbortPayload } from "./responses";
+import { applySyncedSplitLayout } from "./split-layout";
 import type { ModeStepEntry, ModeVcpDispatcher, ModeWakeGuard } from "./vcp-dispatch";
 
 export type SingleModeId = "mac" | "windows";
@@ -74,6 +75,32 @@ async function exitPbpIfActive(
     }
   }
   if (!shouldExitPbp || input.isStale()) return { pbpExited, localDdcSilent };
+
+  // Philips 499P9H retains the inactive Sub input in NVRAM on 0xA5=0; if Main was Windows (mac-right),
+  // swap Mac into Main via 0xF6=1 before exiting PBP so SavedSub stores Windows instead of colliding with Main.
+  const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
+  const swapCodeNum =
+    config.split.pbpSwapVcp && config.split.pbpSwapValue !== null && config.split.pbpSwapValue !== undefined
+      ? parseIntStrict(config.split.pbpSwapVcp, 0, 255)
+      : null;
+  const canSwapBeforeExit =
+    !isSecondary &&
+    modeId === "mac" &&
+    config.split.layout === "mac-right" &&
+    swapCodeNum !== null &&
+    config.split.pbpSwapValue !== null &&
+    config.split.pbpSwapValue !== undefined &&
+    !DANGEROUS_VCP_CODES.has(swapCodeNum);
+  if (canSwapBeforeExit && swapCodeNum !== null && config.split.pbpSwapValue !== null && config.split.pbpSwapValue !== undefined) {
+    ctx.emitProgress("mode:mac", "swapping_pbp_before_exit", startedAt);
+    const swapRes = await dispatcher.runStep(toHexByte(swapCodeNum), config.split.pbpSwapValue, localDdcSilent);
+    if (input.isStale()) return { pbpExited, localDdcSilent };
+    if (swapRes.ok) {
+      if (swapRes.via === "windows-relay") localDdcSilent = true;
+      applySyncedSplitLayout(ctx, "mac-left");
+      if (!(await dispatcher.waitFor(900))) return { pbpExited, localDdcSilent };
+    }
+  }
 
   ctx.emitProgress(`mode:${modeId}`, "exiting_pbp", startedAt);
   const offRes = await dispatcher.runStep(config.split.pbpOffVcp, config.split.pbpOffValue, localDdcSilent);

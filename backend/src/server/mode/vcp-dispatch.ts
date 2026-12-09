@@ -23,6 +23,7 @@ export interface ModeSwitchOptions {
   syncQuery?: string;
   syncBody?: boolean;
   serviceIndex?: number;
+  repairSources?: boolean;
 }
 
 export interface ModeStepEntry {

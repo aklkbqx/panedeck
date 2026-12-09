@@ -288,6 +288,13 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     () => runSwapLayout(depsRef.current, { layoutOnly: true }),
     []
   );
+  const handleRepairSplitSources = useCallback(
+    () =>
+      guarded(buildSimpleActionConfirm(depsRef.current, "repairSplitSources"), () =>
+        runActivateMode(depsRef.current, "split", { repairSources: true })
+      ),
+    [guarded]
+  );
   const handleSetCursorLock = useCallback(
     (mode: CursorLockMode) => runCursorLock(depsRef.current, mode),
     []
@@ -352,6 +359,7 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     handleStopAllWorkflow,
     handleSwapLayout,
     handleSyncLayoutOnly,
+    handleRepairSplitSources,
     handleSetCursorLock,
     handleWakeWindows,
     handleWakeHost,

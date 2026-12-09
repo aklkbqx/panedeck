@@ -103,6 +103,7 @@ interface ModeSwitcherBarProps {
   onActivateMode: (modeId: "mac" | "split" | "windows") => void;
   onSwapLayout: () => void;
   onSyncLayoutOnly?: () => void;
+  onRepairSplitSources?: () => void;
   onWakeWindows: () => void;
 }
 
@@ -124,6 +125,7 @@ export function ModeSwitcherBar({
   onActivateMode,
   onSwapLayout,
   onSyncLayoutOnly,
+  onRepairSplitSources,
   onWakeWindows,
 }: ModeSwitcherBarProps) {
   const { t } = useI18n();
@@ -215,6 +217,19 @@ export function ModeSwitcherBar({
                     className="min-h-[44px] rounded-[8px] px-2 text-[11.5px] text-ink-3 hover:text-ink lg:min-h-[32px]"
                   >
                     <span>{t("mode.syncLayoutOnly")}</span>
+                  </ActionButton>
+                </HintTooltip>
+              )}
+              {onRepairSplitSources && (
+                <HintTooltip content={t("mode.repairSplitSourcesHint")}>
+                  <ActionButton
+                    variant="ghost"
+                    size="xs"
+                    disabled={isBusy}
+                    onClick={onRepairSplitSources}
+                    className="min-h-[44px] rounded-[8px] px-2 text-[11.5px] text-ink-3 hover:text-ink lg:min-h-[32px]"
+                  >
+                    <span>{t("mode.repairSplitSources")}</span>
                   </ActionButton>
                 </HintTooltip>
               )}

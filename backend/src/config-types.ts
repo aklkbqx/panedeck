@@ -242,6 +242,8 @@ export interface SplitModeConfig {
   pbpOffValue: number | null;
   pbpSwapVcp: string;
   pbpSwapValue: number | null;
+  pbpSubInputVcp?: string;
+  pbpSubInputValue?: number | null;
   autoWatchPbp: boolean;
   autoManageDeskflow: boolean;
   autoStartDeskflowOnSplit: boolean;

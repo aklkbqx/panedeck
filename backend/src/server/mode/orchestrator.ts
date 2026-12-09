@@ -59,6 +59,7 @@ async function coordinateSplitMode(rc: RunContext) {
       ctx: rc.ctx, config: rc.config, startedAt: rc.startedAt, myGen: rc.myGen,
       isStale: rc.isStale, wake: rc.wake, dispatcher: rc.phase1Dispatcher,
       timings: rc.timings, steps: rc.steps, set: rc.set, serviceIndex: rc.opts.serviceIndex,
+      repairSources: rc.opts.repairSources,
     });
   } finally {
     rc.releaseLock();
