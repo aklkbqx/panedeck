@@ -49,10 +49,7 @@ export function renderDeskflowLayout(split: SplitModeConfig): string {
     `end`,
     ``,
     `section: options`,
-    `\tkeystroke(alt+control+shift+F13) = lockCursorToScreen(on)`,
-    `\tkeystroke(alt+control+shift+F15) = lockCursorToScreen(off)`,
     `\tkeystroke(F14) = lockCursorToScreen(toggle)`,
-    `\tkeystroke(ScrollLock) = lockCursorToScreen(toggle)`,
     `\tkeystroke(alt+control+l) = lockCursorToScreen(toggle)`,
     `\tkeystroke(control+super+right) = switchInDirection(right)`,
     `\tkeystroke(control+super+left) = switchInDirection(left)`,
@@ -73,7 +70,8 @@ function renderCornerGuardLines(): string[] {
 
 export function renderDeskflowSettings(
   split: SplitModeConfig,
-  paths = getDeskflowPaths()
+  paths = getDeskflowPaths(),
+  opts?: { defaultLockToComputer?: boolean }
 ): string {
   const mac = sanitizeScreenName(split.macScreenName, "primary-host");
   const win = sanitizeScreenName(split.windowsScreenName, "peer-host");
@@ -103,6 +101,7 @@ export function renderDeskflowSettings(
     `clipboardSize=3`,
     `externalConfig=true`,
     `externalConfigFile=${layoutFile}`,
+    `defaultLockToComputerState=${opts?.defaultLockToComputer ? "true" : "false"}`,
     `disableLockToComputer=false`,
     `enableSwitchDelay=true`,
     `switchDelay=${DESKFLOW_SWITCH_DELAY_MS}`,

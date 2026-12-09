@@ -1002,6 +1002,7 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
       swapCmdCtrlOnWindows: true,
     };
     const settings = renderDeskflowSettings(split);
+    expect(settings).toContain("defaultLockToComputerState=false");
     expect(settings).toContain("enableSwitchDelay=true");
     expect(settings).toContain("switchDelay=250");
     expect(settings).toContain("enableHeartbeat=true");
@@ -1012,12 +1013,15 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
     expect(settings).toContain("switchCornerTopLeft=true");
     expect(settings).toContain("switchCornerBottomRight=true");
 
+    const lockedSettings = renderDeskflowSettings(split, undefined, { defaultLockToComputer: true });
+    expect(lockedSettings).toContain("defaultLockToComputerState=true");
+
     const layout = renderDeskflowLayout(split);
-    expect(layout).toContain("keystroke(alt+control+shift+F13) = lockCursorToScreen(on)");
-    expect(layout).toContain("keystroke(alt+control+shift+F15) = lockCursorToScreen(off)");
     expect(layout).toContain("keystroke(F14) = lockCursorToScreen(toggle)");
-    expect(layout).toContain("keystroke(ScrollLock) = lockCursorToScreen(toggle)");
     expect(layout).toContain("keystroke(alt+control+l) = lockCursorToScreen(toggle)");
+    expect(layout).toContain("keystroke(control+super+right) = switchInDirection(right)");
+    expect(layout).toContain("keystroke(control+super+left) = switchInDirection(left)");
+    expect(layout).not.toContain("ScrollLock");
     expect(layout).not.toContain("switchDelay");
     expect(layout).not.toContain("switchCorners");
     expect(layout).not.toContain("switchCornerSize");

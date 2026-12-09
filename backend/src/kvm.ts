@@ -206,7 +206,6 @@ export function createKvmController(opts?: {
   const waitMs = opts?.sleepMs ?? ((ms: number) => Bun.sleep(ms));
   const fetchImpl = opts?.fetchImpl ?? fetch;
   const platform = opts?.platformAdapter ?? createPlatformAdapter();
-  const gameLock = createKvmGameLockController({ paths, ddc: opts?.ddc, fetchImpl });
   const useCustomExecOrExists = Boolean(opts?.exec || opts?.exists);
   const uid = typeof process.getuid === "function" ? process.getuid() : 501;
 
@@ -215,6 +214,7 @@ export function createKvmController(opts?: {
   let lastEvent: string | null = null;
   let lastChangedAt: string | null = null;
   let pendingConfigReload = false;
+  let activeProvider: KvmProvider = "deskflow";
   let actionQueue: Promise<void> = Promise.resolve();
 
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -259,7 +259,12 @@ export function createKvmController(opts?: {
     return true;
   };
 
-  const writeConfigsImpl = async (split: SplitModeConfig, provider: KvmProvider = "deskflow") => {
+  const writeConfigsImpl = async (
+    split: SplitModeConfig,
+    provider: KvmProvider = "deskflow",
+    lockOverride?: boolean
+  ) => {
+    activeProvider = provider;
     if (provider === "hardware-usb" || provider === "none") {
       return { ok: true, settingsFile: paths.settingsFile, layoutFile: paths.layoutFile };
     }
@@ -271,16 +276,45 @@ export function createKvmController(opts?: {
       }
       return { ok: true, settingsFile: paths.settingsFile, layoutFile: leapFile };
     }
+    const defaultLockToComputer =
+      typeof lockOverride === "boolean" ? lockOverride : gameLock.getStatus().locked;
     const layoutChanged = writeFileIfChanged(paths.layoutFile, renderDeskflowLayout(split));
     const settingsChanged = writeFileIfChanged(
       paths.settingsFile,
-      renderDeskflowSettings(split, paths)
+      renderDeskflowSettings(split, paths, { defaultLockToComputer })
     );
     if (layoutChanged || settingsChanged) {
       pendingConfigReload = true;
     }
     return { ok: true, settingsFile: paths.settingsFile, layoutFile: paths.layoutFile };
   };
+
+  const applyLockState = (targetLocked: boolean, split: SplitModeConfig) =>
+    enqueue(async () => {
+      const provider = activeProvider;
+      if (provider === "hardware-usb" || provider === "none") return false;
+      await writeConfigsImpl(split, provider, targetLocked);
+      const label = resolveKvmLabel(split, provider, platform.platform);
+      if (useCustomExecOrExists || (platform.platform === "darwin" && provider === "deskflow")) {
+        const check = await exec(["launchctl", "print", serviceTarget(label)], 2500);
+        if (check.code !== 0) {
+          const boot = await exec(["launchctl", "bootstrap", domain(), paths.plistPath], 3000);
+          if (boot.code !== 0 && !/already|exists/i.test(boot.stderr)) {
+            return false;
+          }
+        }
+        const kick = await exec(["launchctl", "kickstart", "-k", serviceTarget(label)], 3000);
+        invalidateNetstatSnapshotCache(exec);
+        if (kick.code === 0) pendingConfigReload = false;
+        return kick.code === 0;
+      }
+      const res = await platform.startKvmService(label, provider, split);
+      invalidateNetstatSnapshotCache(exec);
+      if (res.ok) pendingConfigReload = false;
+      return res.ok;
+    });
+
+  const gameLock = createKvmGameLockController({ paths, applyLockState, fetchImpl });
 
   const writeConfigs = (split: SplitModeConfig, provider: KvmProvider = "deskflow") =>
     enqueue(() => writeConfigsImpl(split, provider));
@@ -635,8 +669,15 @@ export function createKvmController(opts?: {
     }
   ) => {
     const provider = stopOpts?.provider ?? "deskflow";
+    activeProvider = provider;
     if (provider === "hardware-usb" || provider === "none") {
       commitManualOverride(stopOpts?.manual, "off");
+      gameLock.syncContext({
+        split,
+        peerRelay: stopOpts?.peerRelay,
+        serverRunning: false,
+        windowsClientConnected: false,
+      });
       return { ok: true, running: false, windowsSynced: false, windowsVia: "none" as const };
     }
     const label = resolveKvmLabel(split, provider, platform.platform);
@@ -666,6 +707,12 @@ export function createKvmController(opts?: {
           }
           invalidateNetstatSnapshotCache(exec);
           commitManualOverride(stopOpts?.manual, "off");
+          gameLock.syncContext({
+            split,
+            peerRelay: stopOpts?.peerRelay,
+            serverRunning: false,
+            windowsClientConnected: false,
+          });
           return {
             ok: true,
             running: false,
@@ -735,6 +782,12 @@ export function createKvmController(opts?: {
         }
         invalidateNetstatSnapshotCache(exec);
         commitManualOverride(stopOpts?.manual, "off");
+        gameLock.syncContext({
+          split,
+          peerRelay: stopOpts?.peerRelay,
+          serverRunning: false,
+          windowsClientConnected: false,
+        });
         return {
           ok: true,
           running: false,
@@ -946,6 +999,7 @@ export function createKvmController(opts?: {
     provider: KvmProvider = "deskflow",
     peerRelay?: PeerRelayConfig
   ): Promise<KvmStatus> => {
+    activeProvider = provider;
     const effectiveHost = resolvePeerHostFromConfig(split.windowsHost, peerRelay);
     if (provider === "hardware-usb" || provider === "none") {
       gameLock.syncContext({

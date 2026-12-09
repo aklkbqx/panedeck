@@ -6,7 +6,6 @@ import {
   type PeerRelayConfig,
   type SplitModeConfig,
 } from "./config";
-import type { DdcRunner } from "./ddc";
 
 export type CursorLockMode = "on" | "off" | "toggle" | "auto";
 
@@ -21,8 +20,11 @@ export interface KvmGameLockStatus {
 
 export interface KvmGameLockDeps {
   paths: ReturnType<typeof getDeskflowPaths>;
-  ddc?: Pick<DdcRunner, "run">;
-  sendKey?: (hid: number, mods: number) => Promise<boolean>;
+  applyLockState: (
+    locked: boolean,
+    split: SplitModeConfig,
+    peerRelay?: PeerRelayConfig
+  ) => Promise<boolean>;
   fetchImpl?: typeof fetch;
   readLogTail?: (logFilePath: string) => string | null;
   now?: () => number;
@@ -30,9 +32,6 @@ export interface KvmGameLockDeps {
   unlockDebounceMs?: number;
 }
 
-const HID_F13 = 0x46;
-const HID_F15 = 0x48;
-const MODS_ALT_CTRL_SHIFT = 0x07;
 const LOG_TAIL_BYTES = 8192;
 
 interface WinGameStateResponse {
@@ -85,22 +84,10 @@ export function parseDeskflowActiveScreen(logContent: string | null | undefined,
 export function createKvmGameLockController(deps: KvmGameLockDeps) {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const now = deps.now ?? (() => Date.now());
-  const pollIntervalMs = deps.pollIntervalMs ?? 500;
-  const unlockDebounceMs = deps.unlockDebounceMs ?? 1500;
+  const pollIntervalMs = deps.pollIntervalMs ?? 750;
+  const unlockDebounceMs = deps.unlockDebounceMs ?? 4000;
   const logFilePath = join(deps.paths.dir, "deskflow-server.log");
   const readTail = deps.readLogTail ?? ((p: string) => readDeskflowLogTail(p));
-
-  const sendKeyPress = async (hid: number, mods: number): Promise<boolean> => {
-    if (deps.sendKey) return deps.sendKey(hid, mods);
-    if (!deps.ddc) return false;
-    try {
-      const down = await deps.ddc.run(["input", "key", String(hid), String(mods), "true"]);
-      const up = await deps.ddc.run(["input", "key", String(hid), String(mods), "false"]);
-      return down.ok !== false && up.ok !== false;
-    } catch {
-      return false;
-    }
-  };
 
   let timer: ReturnType<typeof setInterval> | null = null;
   let queue: Promise<unknown> = Promise.resolve();
@@ -119,11 +106,6 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
     const next = queue.then(fn, fn);
     queue = next.catch(() => {});
     return next;
-  };
-
-  const applyHardwareLock = async (targetLocked: boolean): Promise<boolean> => {
-    const hid = targetLocked ? HID_F13 : HID_F15;
-    return sendKeyPress(hid, MODS_ALT_CTRL_SHIFT);
   };
 
   const stopTimer = () => {
@@ -155,21 +137,9 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
     const peerRelay = lastPeerRelay;
     if (!split || !serverRunning) return;
 
-    const currentActive = parseDeskflowActiveScreen(readTail(logFilePath), split.macScreenName);
-    activeScreen = currentActive;
+    activeScreen = parseDeskflowActiveScreen(readTail(logFilePath), split.macScreenName);
 
     if (manualOverride !== null) return;
-
-    if (currentActive !== split.windowsScreenName) {
-      if (locked) {
-        await applyHardwareLock(false);
-        locked = false;
-        reason = null;
-        processName = null;
-      }
-      return;
-    }
-
     if (split.autoGameLock === false || !windowsClientConnected || !peerRelay?.enabled) {
       return;
     }
@@ -197,7 +167,7 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
       const nextReason = typeof gs.reason === "string" && gs.reason && gs.reason !== "none" ? gs.reason : "game";
       const nextProc = typeof gs.processName === "string" && gs.processName.trim() ? gs.processName.trim() : null;
       if (!locked) {
-        const ok = await applyHardwareLock(true);
+        const ok = await deps.applyLockState(true, split, peerRelay);
         if (ok) {
           locked = true;
           reason = nextReason;
@@ -211,7 +181,7 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
     }
 
     if (locked && now() - lastGameSeenAt >= unlockDebounceMs) {
-      const ok = await applyHardwareLock(false);
+      const ok = await deps.applyLockState(false, split, peerRelay);
       if (ok) {
         locked = false;
         reason = null;
@@ -266,11 +236,15 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
       processName = null;
     }
     if (ctx.split.autoGameLock === false && locked && manualOverride === null) {
+      const targetSplit = ctx.split;
+      const targetPeer = ctx.peerRelay;
       void enqueue(async () => {
-        await applyHardwareLock(false);
-        locked = false;
-        reason = null;
-        processName = null;
+        const ok = await deps.applyLockState(false, targetSplit, targetPeer);
+        if (ok) {
+          locked = false;
+          reason = null;
+          processName = null;
+        }
       });
     }
     ensureTimer();
@@ -284,10 +258,17 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
     enqueue(async () => {
       if (split) lastSplit = split;
       if (peerRelay !== undefined) lastPeerRelay = peerRelay;
+      const effSplit = lastSplit;
+      if (!effSplit) {
+        return { ok: false, gameLock: getStatus(), error: "split_config_missing" };
+      }
       if (mode === "auto") {
         manualOverride = null;
         if (locked) {
-          await applyHardwareLock(false);
+          const ok = await deps.applyLockState(false, effSplit, lastPeerRelay);
+          if (!ok) {
+            return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
+          }
           locked = false;
           reason = null;
           processName = null;
@@ -297,9 +278,9 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
         return { ok: true, gameLock: getStatus() };
       }
       const targetLocked = mode === "toggle" ? !locked : mode === "on";
-      const ok = await applyHardwareLock(targetLocked);
+      const ok = await deps.applyLockState(targetLocked, effSplit, lastPeerRelay);
       if (!ok) {
-        return { ok: false, gameLock: getStatus(), error: "cursor_lock_hotkey_failed" };
+        return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
       }
       manualOverride = targetLocked ? "on" : "off";
       locked = targetLocked;

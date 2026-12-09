@@ -54,20 +54,20 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
     ).toBe("macmini");
   });
 
-  it("auto-locks with F13 only when active on Windows, debounces unlock by 1500ms, and unlocks immediately on switch to Mac", async () => {
+  it("applies defaultLockToComputerState when Windows game runs, persists across brief Mac hops, and debounces unlock by 4000ms", async () => {
     let clockMs = 10_000;
     let logTail = '[2026-12-09T19:00:00] INFO: switch from "AKLKBQX" to "macmini" at 2554,500';
-    let gameState = { ok: true, shouldLock: true, reason: "cursor_clipped", processName: "League of Legends" };
-    const keysSent: Array<{ hid: number; mods: number }> = [];
+    let gameState = { ok: true, shouldLock: true, reason: "cursor_clipped", processName: "javaw" };
+    const appliedLocks: boolean[] = [];
 
     const ctrl = createKvmGameLockController({
       paths: FAKE_PATHS,
       now: () => clockMs,
       pollIntervalMs: 60_000,
-      unlockDebounceMs: 1500,
+      unlockDebounceMs: 4000,
       readLogTail: () => logTail,
-      sendKey: async (hid, mods) => {
-        keysSent.push({ hid, mods });
+      applyLockState: async (locked) => {
+        appliedLocks.push(locked);
         return true;
       },
       fetchImpl: (async () =>
@@ -82,64 +82,59 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
         windowsClientConnected: true,
       });
 
-      // Active screen is Mac -> must NOT lock even though game runs on Windows
+      // Game is running on Windows -> engages defaultLockToComputerState=true so switching to AKLKBQX locks cursor
       await ctrl.tick();
-      expect(keysSent).toHaveLength(0);
-      expect(ctrl.getStatus().locked).toBe(false);
+      expect(appliedLocks).toEqual([true]);
+      expect(ctrl.getStatus().locked).toBe(true);
+      expect(ctrl.getStatus().processName).toBe("javaw");
+      expect(ctrl.getStatus().reason).toBe("cursor_clipped");
+      expect(ctrl.getStatus().activeScreen).toBe("macmini");
 
-      // Switch cursor to Windows -> locks immediately via F13 (0x46, mods 0x07)
+      // Hopping onto Windows and back to Mac while game remains open does NOT bounce Deskflow
       logTail = '[2026-12-09T19:00:05] INFO: switch from "macmini" to "AKLKBQX" at 0,500';
       await ctrl.tick();
-      expect(keysSent).toEqual([{ hid: 0x46, mods: 0x07 }]);
-      expect(ctrl.getStatus().locked).toBe(true);
-      expect(ctrl.getStatus().processName).toBe("League of Legends");
-      expect(ctrl.getStatus().reason).toBe("cursor_clipped");
+      expect(ctrl.getStatus().activeScreen).toBe("AKLKBQX");
+      expect(appliedLocks).toEqual([true]);
 
-      // Transient non-game state before 1500ms debounce -> stays locked
+      logTail = '[2026-12-09T19:00:10] INFO: switch from "AKLKBQX" to "macmini" at 2554,500';
+      await ctrl.tick();
+      expect(ctrl.getStatus().activeScreen).toBe("macmini");
+      expect(ctrl.getStatus().locked).toBe(true);
+      expect(appliedLocks).toEqual([true]);
+
+      // Transient non-game state before 4000ms debounce -> stays locked
       gameState = { ok: true, shouldLock: false, reason: "none", processName: "" };
-      clockMs += 1000;
+      clockMs += 2500;
       await ctrl.tick();
-      expect(keysSent).toHaveLength(1);
+      expect(appliedLocks).toEqual([true]);
       expect(ctrl.getStatus().locked).toBe(true);
 
-      // After >= 1500ms debounce -> unlocks via F15 (0x48, mods 0x07)
-      clockMs += 600;
+      // After >= 4000ms debounce -> disengages lock
+      clockMs += 1600;
       await ctrl.tick();
-      expect(keysSent).toEqual([
-        { hid: 0x46, mods: 0x07 },
-        { hid: 0x48, mods: 0x07 },
-      ]);
+      expect(appliedLocks).toEqual([true, false]);
       expect(ctrl.getStatus().locked).toBe(false);
       expect(ctrl.getStatus().processName).toBeNull();
-
-      // Lock again in-game, then switch back to Mac -> unlocks immediately without debounce
-      gameState = { ok: true, shouldLock: true, reason: "cursor_hidden", processName: "cs2" };
-      await ctrl.tick();
-      expect(ctrl.getStatus().locked).toBe(true);
-
-      logTail = '[2026-12-09T19:01:00] INFO: switch from "AKLKBQX" to "macmini" at 2554,500';
-      await ctrl.tick();
-      expect(ctrl.getStatus().locked).toBe(false);
-      expect(keysSent[keysSent.length - 1]).toEqual({ hid: 0x48, mods: 0x07 });
+      expect(ctrl.getStatus().reason).toBeNull();
     } finally {
       ctrl.stop();
     }
   });
 
-  it("supports manual on/off override and returns to automatic detection on auto", async () => {
+  it("supports manual on/off override and resumes auto game detection on auto", async () => {
     let clockMs = 20_000;
     const logTail = '[2026-12-09T19:00:05] INFO: switch from "macmini" to "AKLKBQX" at 0,500';
-    const gameState = { ok: true, shouldLock: false, reason: "none", processName: "" };
-    const keysSent: Array<{ hid: number; mods: number }> = [];
+    let gameState = { ok: true, shouldLock: false, reason: "none", processName: "" };
+    const appliedLocks: boolean[] = [];
 
     const ctrl = createKvmGameLockController({
       paths: FAKE_PATHS,
       now: () => clockMs,
       pollIntervalMs: 60_000,
-      unlockDebounceMs: 1500,
+      unlockDebounceMs: 4000,
       readLogTail: () => logTail,
-      sendKey: async (hid, mods) => {
-        keysSent.push({ hid, mods });
+      applyLockState: async (locked) => {
+        appliedLocks.push(locked);
         return true;
       },
       fetchImpl: (async () =>
@@ -158,19 +153,26 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
       expect(manualOn.ok).toBe(true);
       expect(manualOn.gameLock.locked).toBe(true);
       expect(manualOn.gameLock.manualOverride).toBe("on");
-      expect(keysSent).toEqual([{ hid: 0x46, mods: 0x07 }]);
+      expect(appliedLocks).toEqual([true]);
 
       // Auto tick must NOT unlock while manual override is "on"
-      clockMs += 5000;
+      clockMs += 10_000;
       await ctrl.tick();
       expect(ctrl.getStatus().locked).toBe(true);
+      expect(appliedLocks).toEqual([true]);
 
       // Returning to "auto" unlocks when no game is active
       const backToAuto = await ctrl.setManualLock("auto", BASE_SPLIT, BASE_PEER);
       expect(backToAuto.ok).toBe(true);
       expect(backToAuto.gameLock.manualOverride).toBeNull();
       expect(backToAuto.gameLock.locked).toBe(false);
-      expect(keysSent[keysSent.length - 1]).toEqual({ hid: 0x48, mods: 0x07 });
+      expect(appliedLocks).toEqual([true, false]);
+
+      // And auto re-locks immediately once a game is detected
+      gameState = { ok: true, shouldLock: true, reason: "cursor_hidden", processName: "cs2" };
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(true);
+      expect(appliedLocks).toEqual([true, false, true]);
     } finally {
       ctrl.stop();
     }
