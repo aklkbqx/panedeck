@@ -245,6 +245,7 @@ export interface SplitModeConfig {
   autoWatchPbp: boolean;
   autoManageDeskflow: boolean;
   autoStartDeskflowOnSplit: boolean;
+  autoGameLock?: boolean;
   swapCmdCtrlOnWindows: boolean;
   macScreenName: string;
   windowsScreenName: string;

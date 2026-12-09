@@ -23,12 +23,20 @@ import {
   renderInputLeapLayout,
   resolvePeerHostFromConfig,
 } from "./kvm-config";
+import {
+  createKvmGameLockController,
+  parseDeskflowActiveScreen,
+  type CursorLockMode,
+  type KvmGameLockStatus,
+} from "./kvm-game-lock";
 import { createPbpWatcher } from "./pbp-watcher";
 import { createPlatformAdapter, type PlatformAdapter, type PlatformId } from "./platform";
 import { execPlatformQuiet, sanitizeTaskOrUnitName } from "./platform/types";
 
 export {
+  createKvmGameLockController,
   createPbpWatcher,
+  parseDeskflowActiveScreen,
   parseNetstatTcp,
   parseNetstatUdp,
   probeHostOnline,
@@ -36,6 +44,8 @@ export {
   renderDeskflowLayout,
   renderDeskflowSettings,
   renderInputLeapLayout,
+  type CursorLockMode,
+  type KvmGameLockStatus,
 };
 
 export const DESKFLOW_BIN = "/Applications/Deskflow.app/Contents/MacOS/deskflow-core";
@@ -62,6 +72,7 @@ export interface KvmStatus {
   watcherState: PbpWatcherState;
   lastEvent: string | null;
   lastChangedAt: string | null;
+  gameLock?: KvmGameLockStatus;
 }
 
 export interface KvmController {
@@ -142,6 +153,12 @@ export interface KvmController {
   getManualOverride(): KvmManualOverride;
   clearManualOverride(): void;
   noteWatcherState(state: PbpWatcherState, event?: string): void;
+  setCursorLock?(
+    mode: CursorLockMode,
+    split?: SplitModeConfig,
+    peerRelay?: PeerRelayConfig
+  ): Promise<{ ok: boolean; gameLock: KvmGameLockStatus; error?: string }>;
+  stopGameLock?(): void;
 }
 
 function resolveKvmLabel(split: SplitModeConfig, provider: KvmProvider, platformId: PlatformId): string {
@@ -179,6 +196,7 @@ export function createKvmController(opts?: {
   exists?: (path: string) => boolean;
   sleepMs?: (ms: number) => Promise<void>;
   fetchImpl?: typeof fetch;
+  ddc?: Pick<DdcRunner, "run">;
 }): KvmController {
   const paths = opts?.paths ?? getDeskflowPaths();
   const binPath = opts?.binPath ?? DESKFLOW_BIN;
@@ -188,6 +206,7 @@ export function createKvmController(opts?: {
   const waitMs = opts?.sleepMs ?? ((ms: number) => Bun.sleep(ms));
   const fetchImpl = opts?.fetchImpl ?? fetch;
   const platform = opts?.platformAdapter ?? createPlatformAdapter();
+  const gameLock = createKvmGameLockController({ paths, ddc: opts?.ddc, fetchImpl });
   const useCustomExecOrExists = Boolean(opts?.exec || opts?.exists);
   const uid = typeof process.getuid === "function" ? process.getuid() : 501;
 
@@ -422,6 +441,12 @@ export function createKvmController(opts?: {
         const tcp = await inspectTcpPort(split.deskflowPort, effectiveHost);
         if (tcp.listening && tcp.clientConnected) {
           commitManualOverride(startOpts?.manual, "on");
+          gameLock.syncContext({
+            split,
+            peerRelay: startOpts?.peerRelay,
+            serverRunning: true,
+            windowsClientConnected: true,
+          });
           return {
             ok: true,
             running: true,
@@ -465,6 +490,12 @@ export function createKvmController(opts?: {
       if (running) {
         commitManualOverride(startOpts?.manual, "on");
       }
+      gameLock.syncContext({
+        split,
+        peerRelay: startOpts?.peerRelay,
+        serverRunning: running,
+        windowsClientConnected: win.windowsClientConnected,
+      });
       lastChangedAt = new Date().toISOString();
       lastEvent = !running
         ? `${provider} launch failed`
@@ -499,6 +530,12 @@ export function createKvmController(opts?: {
       const tcp = await inspectTcpPort(split.deskflowPort, effectiveHost);
       if (tcp.listening && tcp.clientConnected) {
         commitManualOverride(startOpts?.manual, "on");
+        gameLock.syncContext({
+          split,
+          peerRelay: startOpts?.peerRelay,
+          serverRunning: true,
+          windowsClientConnected: true,
+        });
         return {
           ok: true,
           running: true,
@@ -545,6 +582,12 @@ export function createKvmController(opts?: {
     if (running) {
       commitManualOverride(startOpts?.manual, "on");
     }
+    gameLock.syncContext({
+      split,
+      peerRelay: startOpts?.peerRelay,
+      serverRunning: running,
+      windowsClientConnected: win.windowsClientConnected,
+    });
 
     lastChangedAt = new Date().toISOString();
     lastEvent = !running
@@ -738,6 +781,12 @@ export function createKvmController(opts?: {
     if (!running) {
       pendingConfigReload = false;
       commitManualOverride(stopOpts?.manual, "off");
+      gameLock.syncContext({
+        split,
+        peerRelay: stopOpts?.peerRelay,
+        serverRunning: false,
+        windowsClientConnected: false,
+      });
     }
     lastChangedAt = new Date().toISOString();
     lastEvent = windowsSynced
@@ -899,6 +948,12 @@ export function createKvmController(opts?: {
   ): Promise<KvmStatus> => {
     const effectiveHost = resolvePeerHostFromConfig(split.windowsHost, peerRelay);
     if (provider === "hardware-usb" || provider === "none") {
+      gameLock.syncContext({
+        split,
+        peerRelay,
+        serverRunning: false,
+        windowsClientConnected: false,
+      });
       return {
         deskflowInstalled: false,
         plistInstalled: false,
@@ -918,6 +973,7 @@ export function createKvmController(opts?: {
         watcherState: split.autoWatchPbp ? watcherState : "disabled",
         lastEvent,
         lastChangedAt,
+        gameLock: gameLock.getStatus(),
       };
     }
     const label = resolveKvmLabel(split, provider, platform.platform);
@@ -927,11 +983,18 @@ export function createKvmController(opts?: {
         probeWindows(split, peerRelay),
         inspectTcpPort(split.deskflowPort, effectiveHost, true),
       ]);
+      const serverRunning = svc.running || tcp.listening;
+      gameLock.syncContext({
+        split,
+        peerRelay,
+        serverRunning,
+        windowsClientConnected: tcp.clientConnected,
+      });
       return {
         deskflowInstalled: svc.installed,
         plistInstalled: svc.installed,
         tlsCertPresent: hasTlsCert(),
-        serverRunning: svc.running || tcp.listening,
+        serverRunning,
         portListening: tcp.listening,
         windowsReachable,
         windowsClientConnected: tcp.clientConnected,
@@ -946,6 +1009,7 @@ export function createKvmController(opts?: {
         watcherState: split.autoWatchPbp ? watcherState : "disabled",
         lastEvent,
         lastChangedAt,
+        gameLock: gameLock.getStatus(),
       };
     }
     const [tcp, windowsReachable] = await Promise.all([
@@ -953,6 +1017,12 @@ export function createKvmController(opts?: {
       probeWindows(split, peerRelay),
     ]);
     const serverRunning = tcp.listening ? true : await isRunning(label, provider);
+    gameLock.syncContext({
+      split,
+      peerRelay,
+      serverRunning,
+      windowsClientConnected: tcp.clientConnected,
+    });
     return {
       deskflowInstalled: pathExists(binPath),
       plistInstalled: pathExists(paths.plistPath),
@@ -972,6 +1042,7 @@ export function createKvmController(opts?: {
       watcherState: split.autoWatchPbp ? watcherState : "disabled",
       lastEvent,
       lastChangedAt,
+      gameLock: gameLock.getStatus(),
     };
   };
 
@@ -997,5 +1068,7 @@ export function createKvmController(opts?: {
       manualOverride = null;
     },
     noteWatcherState,
+    setCursorLock: gameLock.setManualLock,
+    stopGameLock: gameLock.stop,
   };
 }

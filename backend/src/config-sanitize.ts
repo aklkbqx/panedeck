@@ -263,6 +263,12 @@ export function sanitizeSplit(
     autoWatchPbp: typeof input.autoWatchPbp === "boolean" ? input.autoWatchPbp : fallback.autoWatchPbp,
     autoManageDeskflow: typeof input.autoManageDeskflow === "boolean" ? input.autoManageDeskflow : fallback.autoManageDeskflow,
     autoStartDeskflowOnSplit: typeof input.autoStartDeskflowOnSplit === "boolean" ? input.autoStartDeskflowOnSplit : fallback.autoStartDeskflowOnSplit,
+    autoGameLock:
+      typeof input.autoGameLock === "boolean"
+        ? input.autoGameLock
+        : typeof fallback.autoGameLock === "boolean"
+          ? fallback.autoGameLock
+          : true,
     swapCmdCtrlOnWindows: typeof input.swapCmdCtrlOnWindows === "boolean" ? input.swapCmdCtrlOnWindows : fallback.swapCmdCtrlOnWindows,
     macScreenName: cleanScreen(input.macScreenName, fallback.macScreenName),
     windowsScreenName: cleanScreen(input.windowsScreenName, fallback.windowsScreenName),

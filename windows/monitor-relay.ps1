@@ -50,6 +50,7 @@ if (-not $resolvedToken -and -not $AllowInsecureNoToken) {
 Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.WebSockets;
@@ -1589,6 +1590,203 @@ public static class PaneDeckWinInput {
         }
     }
 }
+
+public static class PaneDeckWinGameState {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WRECT {
+        public int left;
+        public int top;
+        public int right;
+        public int bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WPOINT {
+        public int x;
+        public int y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO {
+        public uint cbSize;
+        public uint flags;
+        public IntPtr hCursor;
+        public WPOINT ptScreenPos;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WMONITORINFO {
+        public uint cbSize;
+        public WRECT rcMonitor;
+        public WRECT rcWork;
+        public uint dwFlags;
+    }
+
+    public sealed class GameStateSnapshot {
+        public bool shouldLock;
+        public string reason = "none";
+        public string processName = "";
+        public bool cursorHidden;
+        public bool cursorClipped;
+        public bool d3dFullscreen;
+        public bool borderlessGame;
+    }
+
+    private const uint CURSOR_SHOWING = 0x00000001u;
+    private const uint MONITOR_DEFAULTTONEAREST = 2u;
+    private const int GWL_STYLE = -16;
+    private const int WS_CAPTION = 0x00C00000;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
+
+    private static readonly HashSet<string> _nonGameProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "explorer", "searchhost", "shellexperiencehost", "startmenuexperiencehost",
+        "lockapp", "logonui", "applicationframehost", "taskmgr",
+        "chrome", "msedge", "firefox", "brave", "opera", "arc", "vivaldi",
+        "vlc", "mpv", "potplayermini64", "potplayermini",
+        "code", "windowsterminal", "powershell", "pwsh", "cmd",
+        "discord", "spotify", "notion", "obsidian", "teams", "ms-teams", "zoom",
+        "mstsc", "deskflow", "deskflow-core", "deskflow-client", "sonobus"
+    };
+
+    private static readonly HashSet<string> _shellClipIgnore = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "explorer", "searchhost", "shellexperiencehost", "startmenuexperiencehost",
+        "lockapp", "logonui", "deskflow", "deskflow-core", "deskflow-client"
+    };
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out WRECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref WMONITORINFO lpmi);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetClipCursor(out WRECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorInfo(ref CURSORINFO pci);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int pquns);
+
+    private static long GetWindowStyle(IntPtr hWnd) {
+        if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, GWL_STYLE).ToInt64();
+        return (long)GetWindowLong32(hWnd, GWL_STYLE);
+    }
+
+    private static string ResolveForegroundProcessName(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return "";
+        try {
+            uint pid = 0;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pid == 0) return "";
+            using (Process p = Process.GetProcessById((int)pid)) {
+                return p != null && p.ProcessName != null ? p.ProcessName : "";
+            }
+        } catch {
+            return "";
+        }
+    }
+
+    public static GameStateSnapshot Inspect() {
+        GameStateSnapshot snap = new GameStateSnapshot();
+        try {
+            IntPtr fg = GetForegroundWindow();
+            string proc = ResolveForegroundProcessName(fg);
+            snap.processName = proc;
+
+            CURSORINFO ci = new CURSORINFO();
+            ci.cbSize = (uint)Marshal.SizeOf(typeof(CURSORINFO));
+            if (GetCursorInfo(ref ci)) {
+                if ((ci.flags & CURSOR_SHOWING) == 0u && !_shellClipIgnore.Contains(proc)) {
+                    snap.cursorHidden = true;
+                }
+            }
+
+            WRECT clipRect;
+            if (GetClipCursor(out clipRect) && clipRect.right > clipRect.left && clipRect.bottom > clipRect.top) {
+                int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                if (vw > 0 && vh > 0) {
+                    int clipW = clipRect.right - clipRect.left;
+                    int clipH = clipRect.bottom - clipRect.top;
+                    bool narrower = (clipRect.left > vx + 4) || (clipRect.right < vx + vw - 4) || (clipW < vw - 8);
+                    bool shorter = (clipRect.top > vy + 4) || (clipRect.bottom < vy + vh - 4) || (clipH < vh - 8);
+                    if ((narrower || shorter) && !_shellClipIgnore.Contains(proc)) {
+                        snap.cursorClipped = true;
+                    }
+                }
+            }
+
+            int quns = 0;
+            if (SHQueryUserNotificationState(out quns) == 0) {
+                if (quns == 3) {
+                    snap.d3dFullscreen = true;
+                }
+            }
+
+            if (fg != IntPtr.Zero && !_nonGameProcesses.Contains(proc) && proc.Length > 0) {
+                WRECT winRc;
+                IntPtr hMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero && GetWindowRect(fg, out winRc)) {
+                    WMONITORINFO mi = new WMONITORINFO();
+                    mi.cbSize = (uint)Marshal.SizeOf(typeof(WMONITORINFO));
+                    if (GetMonitorInfoW(hMon, ref mi)) {
+                        bool coversMonitor =
+                            winRc.left <= mi.rcMonitor.left + 2 &&
+                            winRc.top <= mi.rcMonitor.top + 2 &&
+                            winRc.right >= mi.rcMonitor.right - 2 &&
+                            winRc.bottom >= mi.rcMonitor.bottom - 2;
+                        long style = GetWindowStyle(fg);
+                        bool borderless = (style & WS_CAPTION) == 0;
+                        if (coversMonitor && borderless && (quns == 2 || quns == 3)) {
+                            snap.borderlessGame = true;
+                        }
+                    }
+                }
+            }
+
+            if (snap.cursorHidden) {
+                snap.shouldLock = true;
+                snap.reason = "cursor_hidden";
+            } else if (snap.cursorClipped) {
+                snap.shouldLock = true;
+                snap.reason = "cursor_clipped";
+            } else if (snap.d3dFullscreen) {
+                snap.shouldLock = true;
+                snap.reason = "d3d_fullscreen";
+            } else if (snap.borderlessGame) {
+                snap.shouldLock = true;
+                snap.reason = "borderless_game";
+            }
+        } catch {
+            // Keep fast relay polling fault-tolerant
+        }
+        return snap;
+    }
+}
 "@
 
 function Test-PrivateClientIp([System.Net.IPAddress]$addr) {
@@ -3019,7 +3217,7 @@ try {
       $path = $req.Url.AbsolutePath
 
       if ($method -eq "GET" -and $path -eq "/health") {
-        $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
+        $caps = @("vcp", "vcp-batch", "kvm", "game-state", "audio", "audio-bidirectional", "wol", "remote-health")
         if ($AllowPower) { $caps += "power" }
         if ($AllowInput) { $caps += "input" }
         $videoEnabled = [bool]($RelayConfig.AllowVideo -and $RelayConfig.FfmpegPath)
@@ -3034,8 +3232,23 @@ try {
         continue
       }
 
+      if ($method -eq "GET" -and $path -eq "/kvm/game-state") {
+        $gs = [PaneDeckWinGameState]::Inspect()
+        Write-Json $resp 200 @{
+          ok             = $true
+          shouldLock     = [bool]$gs.shouldLock
+          reason         = [string]$gs.reason
+          processName    = [string]$gs.processName
+          cursorHidden   = [bool]$gs.cursorHidden
+          cursorClipped  = [bool]$gs.cursorClipped
+          d3dFullscreen  = [bool]$gs.d3dFullscreen
+          borderlessGame = [bool]$gs.borderlessGame
+        }
+        continue
+      }
+
       if ($method -eq "GET" -and $path -eq "/remote/health") {
-        $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
+        $caps = @("vcp", "vcp-batch", "kvm", "game-state", "audio", "audio-bidirectional", "wol", "remote-health")
         $powerCaps = @()
         if ($AllowPower) {
           $caps += "power"

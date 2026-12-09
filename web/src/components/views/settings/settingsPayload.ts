@@ -64,6 +64,7 @@ export interface SettingsDraftValues {
   autoWatchPbp: boolean;
   autoManageDeskflow: boolean;
   autoStartDeskflowOnSplit: boolean;
+  autoGameLock?: boolean;
   swapCmdCtrl: boolean;
   autoManageAudio: boolean;
   audioOnWindowsMode: boolean;
@@ -383,6 +384,7 @@ export function buildSettingsPutPayload(
       autoWatchPbp: d.autoWatchPbp,
       autoManageDeskflow: d.autoManageDeskflow,
       autoStartDeskflowOnSplit: d.autoStartDeskflowOnSplit,
+      autoGameLock: d.autoGameLock ?? config.split.autoGameLock ?? true,
       swapCmdCtrlOnWindows: d.swapCmdCtrl,
       pbpOnVcp: d.pbpOnVcp.trim(),
       pbpOnValue: optNum(d.pbpOnValue),

@@ -116,6 +116,7 @@
     "autoWatchPbp": true,
     "autoManageDeskflow": true,
     "autoStartDeskflowOnSplit": false,
+    "autoGameLock": true,
     "swapCmdCtrlOnWindows": true,
     "macScreenName": "primary-host",
     "windowsScreenName": "peer-host",

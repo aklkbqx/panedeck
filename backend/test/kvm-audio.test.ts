@@ -1003,21 +1003,27 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
     };
     const settings = renderDeskflowSettings(split);
     expect(settings).toContain("enableSwitchDelay=true");
-    expect(settings).toContain("switchDelay=150");
+    expect(settings).toContain("switchDelay=250");
     expect(settings).toContain("enableHeartbeat=true");
     expect(settings).toContain("heartbeat=5000");
     expect(settings).toContain("relativeMouseMoves=true");
-    expect(settings).toContain("win32KeepForeground=true");
+    expect(settings).toContain("win32KeepForeground=false");
     expect(settings).toContain("switchCornerSize=24");
     expect(settings).toContain("switchCornerTopLeft=true");
     expect(settings).toContain("switchCornerBottomRight=true");
 
     const layout = renderDeskflowLayout(split);
-    expect(layout).toContain("switchDelay = 150");
-    expect(layout).toContain("switchCorners = all");
-    expect(layout).toContain("switchCornerSize = 24");
-    expect(layout).toContain("relativeMouseMoves = true");
-    expect(layout).toContain("win32KeepForeground = true");
+    expect(layout).toContain("keystroke(alt+control+shift+F13) = lockCursorToScreen(on)");
+    expect(layout).toContain("keystroke(alt+control+shift+F15) = lockCursorToScreen(off)");
+    expect(layout).toContain("keystroke(F14) = lockCursorToScreen(toggle)");
+    expect(layout).toContain("keystroke(ScrollLock) = lockCursorToScreen(toggle)");
+    expect(layout).toContain("keystroke(alt+control+l) = lockCursorToScreen(toggle)");
+    expect(layout).not.toContain("switchDelay");
+    expect(layout).not.toContain("switchCorners");
+    expect(layout).not.toContain("switchCornerSize");
+    expect(layout).not.toContain("relativeMouseMoves");
+    expect(layout).not.toContain("win32KeepForeground");
+    expect(layout).not.toContain("screenSaverSync");
 
     const dir = join(tmpdir(), `panedeck-kvm-retry-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
@@ -1269,10 +1275,11 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
     expect(mockAudio.events).toContain("audio:sync-win");
   });
 
-  it("supports layoutOnly flip without hardware 0xF6 write and reconciles Split PBP layout from Peer Relay", async () => {
+  it("supports layoutOnly flip without hardware 0xF6 write, keeps GET /api/state read-only, and guards 0xF6 VCP sync by pbpDetected", async () => {
     const cfg = join(tmpdir(), `panedeck-layout-sync-${Date.now()}.json`);
     const mockKvm = makeMockKvm(true);
     let ddcWriteCount = 0;
+    let pbpActive = true;
 
     const app = createApp({
       port: 0,
@@ -1283,8 +1290,8 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
             return {
               ok: true,
               values: {
-                "0x60": { code: 0x60, current: 17, max: 19, type: 0 },
-                "0xA5": { code: 0xa5, current: 256, max: 65535, type: 0 },
+                "0x60": { code: 0x60, current: 16, max: 19, type: 0 },
+                "0xA5": { code: 0xa5, current: pbpActive ? 256 : 0, max: 65535, type: 0 },
               },
             };
           }
@@ -1296,7 +1303,11 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
       authDisabled: true,
       configPath: cfg,
       displayInspector: async () =>
-        makeDisplay({ pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true }),
+        makeDisplay({
+          pixelWidth: pbpActive ? 2560 : 5120,
+          resolution: pbpActive ? "2560 × 1440" : "5120 × 1440",
+          pbpDetected: pbpActive,
+        }),
       usbInspector: async () => ({
         hubAttachedToMac: true,
         webcamDetected: true,
@@ -1313,11 +1324,11 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
             JSON.stringify({
               ok: true,
               code: 0x60,
-              current: 17,
+              current: 16,
               max: 19,
               values: {
-                "0x60": { code: 0x60, current: 17, max: 19, type: 0 },
-                "0xA5": { code: 0xa5, current: 256, max: 65535, type: 0 },
+                "0x60": { code: 0x60, current: 16, max: 19, type: 0 },
+                "0xA5": { code: 0xa5, current: pbpActive ? 256 : 0, max: 65535, type: 0 },
               },
             }),
             { status: 200 }
@@ -1339,13 +1350,7 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
         })
       );
 
-      // 1. Local phantom 0x60=17 with hubAttachedToMac=true must NOT flip mac-left to mac-right
-      const localStateRes = await app.handle(new Request("http://localhost/api/state"));
-      expect(localStateRes.status).toBe(200);
-      const localState = (await localStateRes.json()) as { config: { split: { layout: string } } };
-      expect(localState.config.split.layout).toBe("mac-left");
-
-      // 2. layoutOnly swap flips UI/KVM layout without sending any DDC set command
+      // 1. layoutOnly swap flips UI/KVM layout without sending any DDC set command
       const flipRes = await app.handle(
         new Request("http://localhost/api/kvm/swap-layout", {
           method: "POST",
@@ -1365,6 +1370,42 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
       expect(flipJson.pbpSwapped).toBe(false);
       expect(flipJson.layout).toBe("mac-right");
       expect(ddcWriteCount).toBe(0);
+
+      // 2. Subsequent GET /api/state must remain read-only and NOT revert mac-right back to mac-left
+      const afterFlipStateRes = await app.handle(new Request("http://localhost/api/state"));
+      expect(afterFlipStateRes.status).toBe(200);
+      const afterFlipState = (await afterFlipStateRes.json()) as { config: { split: { layout: string } } };
+      expect(afterFlipState.config.split.layout).toBe("mac-right");
+
+      // 3. POST /api/vcp 0xF6=1 while NOT in PBP must NOT mutate split.layout
+      pbpActive = false;
+      const nonPbpVcpRes = await app.handle(
+        new Request("http://localhost/api/vcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code: "0xF6", value: 1 }),
+        })
+      );
+      expect(nonPbpVcpRes.status).toBe(200);
+      const stateAfterNonPbpVcp = (await (
+        await app.handle(new Request("http://localhost/api/state"))
+      ).json()) as { config: { split: { layout: string } } };
+      expect(stateAfterNonPbpVcp.config.split.layout).toBe("mac-right");
+
+      // 4. POST /api/vcp 0xF6=1 while in PBP DOES toggle split.layout
+      pbpActive = true;
+      const pbpVcpRes = await app.handle(
+        new Request("http://localhost/api/vcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code: "0xF6", value: 1 }),
+        })
+      );
+      expect(pbpVcpRes.status).toBe(200);
+      const stateAfterPbpVcp = (await (
+        await app.handle(new Request("http://localhost/api/state"))
+      ).json()) as { config: { split: { layout: string } } };
+      expect(stateAfterPbpVcp.config.split.layout).toBe("mac-left");
     } finally {
       rmSync(cfg, { force: true });
     }

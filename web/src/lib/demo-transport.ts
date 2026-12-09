@@ -21,6 +21,8 @@ const listeners = new Set<DemoEventListener>();
 let kvmRunning = false;
 let audioActive = false;
 let currentOutput = "Studio Monitors";
+let demoGameLocked = false;
+let demoGameManualOverride: "on" | "off" | null = null;
 
 let demoConfig: PublicMonitorConfig = createInitialDemoConfig(currentOutput);
 
@@ -96,6 +98,14 @@ function buildKvmStatus(pbpOn: boolean): KvmStatus {
     watcherState: pbpOn ? "pbp-active" : "watching",
     lastEvent: "demo",
     lastChangedAt: new Date().toISOString(),
+    gameLock: {
+      enabled: demoConfig.split.autoGameLock !== false,
+      locked: demoGameLocked,
+      reason: demoGameLocked ? (demoGameManualOverride === "on" ? "manual" : "cursor_clipped") : null,
+      processName: demoGameLocked && demoGameManualOverride !== "on" ? "DemoGame" : null,
+      manualOverride: demoGameManualOverride,
+      activeScreen: demoConfig.split.windowsScreenName,
+    },
   };
 }
 
@@ -291,10 +301,32 @@ function handleBridgeAndAudioRoutes(
     return jsonResponse({ ok: true, running: false, windowsSynced: true, kvm });
   }
   if (method === "POST" && path === "/api/kvm/swap-layout") {
+    const layoutOnly = body.layoutOnly === true;
     const nextLayout = demoConfig.split.layout === "mac-left" ? "mac-right" : "mac-left";
     demoConfig = { ...demoConfig, split: { ...demoConfig.split, layout: nextLayout } };
     emitDemoEvent("state_changed", { reason: "kvm_swap" });
-    return jsonResponse({ ok: true, layout: nextLayout, pbpSwapped: true, kvm: buildKvmStatus(pbpOn) });
+    return jsonResponse({
+      ok: true,
+      layout: nextLayout,
+      pbpSwapped: !layoutOnly,
+      ...(layoutOnly ? { layoutOnly: true } : {}),
+      kvm: buildKvmStatus(pbpOn),
+      config: demoConfig,
+    });
+  }
+  if (method === "POST" && path === "/api/kvm/cursor-lock") {
+    const mode = body.mode;
+    if (mode === "auto") {
+      demoGameManualOverride = null;
+      demoGameLocked = false;
+    } else if (mode === "on" || mode === "off" || mode === "toggle") {
+      const next = mode === "toggle" ? !demoGameLocked : mode === "on";
+      demoGameManualOverride = next ? "on" : "off";
+      demoGameLocked = next;
+    }
+    const kvm = buildKvmStatus(pbpOn);
+    emitDemoEvent("kvm_changed", { action: "cursor_lock", mode, kvm });
+    return jsonResponse({ ok: true, gameLock: kvm.gameLock, kvm });
   }
   if (method === "POST" && path === "/api/audio/start") {
     audioActive = true;

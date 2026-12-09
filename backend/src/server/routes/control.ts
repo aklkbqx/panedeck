@@ -159,7 +159,8 @@ async function handlePostVcp(
       if (
         swapCode !== null &&
         code === swapCode &&
-        (cur.split.pbpSwapValue === null || cur.split.pbpSwapValue === value)
+        (cur.split.pbpSwapValue === null || cur.split.pbpSwapValue === value) &&
+        (await ctx.checkDisplay()).pbpDetected
       ) {
         const nextLayout = cur.split.layout === "mac-left" ? "mac-right" : "mac-left";
         const next = applySyncedSplitLayout(ctx, nextLayout);

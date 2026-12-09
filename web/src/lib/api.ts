@@ -3,7 +3,9 @@ import type {
   AudioDirection,
   AudioState,
   AudioStatus,
+  CursorLockMode,
   DisplaySummary,
+  KvmGameLockStatus,
   KvmStatus,
   LogCategory,
   LogEntry,
@@ -346,7 +348,20 @@ export async function postKvmSwapLayout(opts?: { layoutOnly?: boolean }) {
     error?: string;
   }>("/api/kvm/swap-layout", {
     method: "POST",
-    ...(opts?.layoutOnly ? { body: JSON.stringify({ layoutOnly: true }) } : {}),
+    ...(opts?.layoutOnly ? { body: { layoutOnly: true } } : {}),
+  });
+  return data;
+}
+
+export async function postKvmCursorLock(mode: CursorLockMode) {
+  const { data } = await deckFetch<{
+    ok: boolean;
+    gameLock?: KvmGameLockStatus;
+    kvm?: KvmStatus;
+    error?: string;
+  }>("/api/kvm/cursor-lock", {
+    method: "POST",
+    body: { mode },
   });
   return data;
 }

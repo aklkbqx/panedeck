@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 import type { HostPowerManager } from "../../hosts/power-manager";
+import type { CursorLockMode } from "../../kvm";
 import { sendLanWolPacket } from "../../remote-primary";
 import type { AppContext } from "../context";
 import { invalidateBridgeProbeCaches } from "../state-probe-cache";
@@ -313,6 +314,34 @@ export function createBridgeRoutes(ctx: BridgeRouteContext) {
     .post("/kvm/swap-layout", ({ body, set }) => {
       const rec = body && typeof body === "object" ? (body as { layoutOnly?: unknown }) : undefined;
       return handleKvmSwapLayout(ctx, set, { layoutOnly: rec?.layoutOnly === true });
+    })
+    .post("/kvm/cursor-lock", async ({ body, set }) => {
+      const rec = body && typeof body === "object" ? (body as { mode?: unknown }) : {};
+      const mode = rec.mode;
+      if (mode !== "on" && mode !== "off" && mode !== "toggle" && mode !== "auto") {
+        set.status = 400;
+        return { ok: false as const, error: "invalid_cursor_lock_mode" };
+      }
+      if (!kvm.setCursorLock) {
+        set.status = 501;
+        return { ok: false as const, error: "cursor_lock_unsupported" };
+      }
+      const config = store.read();
+      const res = await kvm.setCursorLock(mode as CursorLockMode, config.split, config.peerRelay);
+      if (!res.ok) set.status = 502;
+      invalidateBridgeProbeCaches(ctx.runtime);
+      const kvmStatus =
+        config.modules.kvmProvider !== "deskflow"
+          ? await kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
+          : await kvm.getStatus(config.split, undefined, config.peerRelay);
+      ctx.emitEvent("kvm_changed", { action: "cursor_lock", mode, kvm: kvmStatus });
+      ctx.emitEvent("state_changed", { reason: "kvm_cursor_lock", mode });
+      return {
+        ok: res.ok,
+        gameLock: res.gameLock,
+        kvm: { ...kvmStatus, provider: kvmStatus.provider ?? config.modules.kvmProvider },
+        ...(res.error ? { error: res.error } : {}),
+      };
     })
     .post("/windows/wake", ({ request, server, set }) => handleWindowsWake(ctx, request, server, set))
     .post("/primary/wake", ({ request, server, set }) => handlePrimaryWake(ctx, request, server, set));

@@ -8,7 +8,7 @@ import {
   type SplitModeConfig,
 } from "./config";
 
-export const DESKFLOW_SWITCH_DELAY_MS = 150;
+export const DESKFLOW_SWITCH_DELAY_MS = 250;
 export const DESKFLOW_SWITCH_CORNER_PX = 24;
 export const DESKFLOW_HEARTBEAT_MS = 5000;
 
@@ -49,13 +49,10 @@ export function renderDeskflowLayout(split: SplitModeConfig): string {
     `end`,
     ``,
     `section: options`,
-    `\tswitchDelay = ${DESKFLOW_SWITCH_DELAY_MS}`,
-    `\tswitchCorners = all`,
-    `\tswitchCornerSize = ${DESKFLOW_SWITCH_CORNER_PX}`,
-    `\theartbeat = ${DESKFLOW_HEARTBEAT_MS}`,
-    `\trelativeMouseMoves = true`,
-    `\twin32KeepForeground = true`,
-    `\tscreenSaverSync = false`,
+    `\tkeystroke(alt+control+shift+F13) = lockCursorToScreen(on)`,
+    `\tkeystroke(alt+control+shift+F15) = lockCursorToScreen(off)`,
+    `\tkeystroke(F14) = lockCursorToScreen(toggle)`,
+    `\tkeystroke(ScrollLock) = lockCursorToScreen(toggle)`,
     `\tkeystroke(alt+control+l) = lockCursorToScreen(toggle)`,
     `\tkeystroke(control+super+right) = switchInDirection(right)`,
     `\tkeystroke(control+super+left) = switchInDirection(left)`,
@@ -112,7 +109,7 @@ export function renderDeskflowSettings(
     `enableHeartbeat=true`,
     `heartbeat=${DESKFLOW_HEARTBEAT_MS}`,
     `relativeMouseMoves=true`,
-    `win32KeepForeground=true`,
+    `win32KeepForeground=false`,
     ``,
     `[computer_${mac}]`,
     `name=${mac}`,
@@ -166,8 +163,10 @@ export function renderInputLeapLayout(split: SplitModeConfig): string {
     `\tswitchCornerSize = ${DESKFLOW_SWITCH_CORNER_PX}`,
     `\theartbeat = ${DESKFLOW_HEARTBEAT_MS}`,
     `\trelativeMouseMoves = true`,
-    `\twin32KeepForeground = true`,
     `\tscreenSaverSync = false`,
+    `\tkeystroke(alt+control+shift+F13) = lockCursorToScreen(on)`,
+    `\tkeystroke(alt+control+shift+F15) = lockCursorToScreen(off)`,
+    `\tkeystroke(ScrollLock) = lockCursorToScreen(toggle)`,
     `\tkeystroke(alt+control+l) = lockCursorToScreen(toggle)`,
     `end`,
     ``,

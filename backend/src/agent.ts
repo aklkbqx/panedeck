@@ -45,7 +45,12 @@ import {
   type CaptureHandle,
   type CaptureOptions,
 } from "./gateway/capture";
-import { createKvmController, type KvmController, type PbpWatcherState } from "./kvm";
+import {
+  createKvmController,
+  type CursorLockMode,
+  type KvmController,
+  type PbpWatcherState,
+} from "./kvm";
 import { createPlatformAdapter, type PlatformAdapter } from "./platform";
 
 export { decodeAgentInputFrame };
@@ -189,6 +194,16 @@ function createKvmRoutesPlugin(kvm: KvmController) {
     ]),
     event: t.Optional(t.String({ maxLength: 256 })),
   });
+  const cursorLockBody = t.Object({
+    mode: t.Union([
+      t.Literal("on"),
+      t.Literal("off"),
+      t.Literal("toggle"),
+      t.Literal("auto"),
+    ]),
+    split: t.Optional(t.Record(t.String(), t.Unknown())),
+    peerRelay: t.Optional(t.Record(t.String(), t.Unknown())),
+  });
   const safeSplit = (raw: unknown) =>
     sanitizeSplit(raw as Partial<SplitModeConfig> | undefined, defaultSplitConfig());
   const safeOpts = (raw: Record<string, unknown> | undefined) => {
@@ -265,6 +280,20 @@ function createKvmRoutesPlugin(kvm: KvmController) {
         return { ok: true as const };
       },
       { body: watcherBody }
+    )
+    .post(
+      "/kvm/cursor-lock",
+      ({ body }) => {
+        if (!kvm.setCursorLock) {
+          return { ok: false as const, error: "cursor_lock_unsupported" };
+        }
+        return kvm.setCursorLock(
+          body.mode as CursorLockMode,
+          body.split ? safeSplit(body.split) : undefined,
+          sanitizeAgentPeerRelay(body.peerRelay)
+        );
+      },
+      { body: cursorLockBody }
     );
 }
 
@@ -533,7 +562,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
   const osPlatform = deps.osPlatform ?? process.platform;
   const ddc = deps.ddc ?? createNativeDdcRunner();
   const platform = deps.platform ?? createPlatformAdapter(osPlatform, { ddc });
-  const kvm = deps.kvm ?? createKvmController();
+  const kvm = deps.kvm ?? createKvmController({ ddc, platformAdapter: platform });
   const audio = deps.audio ?? createAudioController({ platformAdapter: platform });
   const allowPower =
     deps.allowPower ??
@@ -816,6 +845,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       activeVideoCapture?.stop();
       activeVideoCapture = null;
       inputStream.shutdown();
+      kvm.stopGameLock?.();
       clearWakeHold();
       ddc.close?.();
       platform.close?.();

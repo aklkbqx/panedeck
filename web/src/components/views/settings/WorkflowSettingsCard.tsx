@@ -134,6 +134,13 @@ export function WorkflowSettingsCard({
             tone="signal"
           />
           <SettingToggleRow
+            title={t("settingsDlg.autoGameLockTitle")}
+            description={t("settingsDlg.autoGameLockDesc")}
+            checked={form.autoGameLock}
+            onCheckedChange={form.setAutoGameLock}
+            tone="signal"
+          />
+          <SettingToggleRow
             title={t("settingsDlg.autoWatchPbpTitle")}
             description={t("settingsDlg.autoWatchPbpDesc")}
             checked={form.autoWatchPbp}

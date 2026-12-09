@@ -1,12 +1,18 @@
-import { ChevronRight, Headphones, Loader2, MousePointer2, Square } from "lucide-react";
+import { ChevronRight, Headphones, Loader2, Lock, MousePointer2, Square, Unlock } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useI18n } from "../../i18n";
-import type { ModeSyncState, MonitorStatePayload } from "../../lib/api";
+import type {
+  CursorLockMode,
+  KvmGameLockStatus,
+  ModeSyncState,
+  MonitorStatePayload,
+} from "../../lib/api";
 import { EASE_OUT } from "../../lib/motion";
 import { useConsoleNav } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { SelectField } from "../ui/SelectField";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
+import { HintTooltip } from "../ui/Tooltip";
 import { buildSelectableAudioOutputs } from "../views/KvmAudioBridgeCards";
 
 interface BridgeQuickStripProps {
@@ -14,6 +20,7 @@ interface BridgeQuickStripProps {
   busyAction: string | null;
   syncState: ModeSyncState | null;
   onToggleDeskflow: () => void;
+  onSetCursorLock?: (mode: CursorLockMode) => void;
   onToggleAudio: () => void;
   onSelectAudioOutput: (deviceName: string) => void;
   onStopAllWorkflow: () => void;
@@ -27,7 +34,10 @@ function KvmQuickRow({
   connected,
   loading,
   disabled,
+  lockBusy,
+  gameLock,
   onToggle,
+  onSetCursorLock,
 }: {
   title: string;
   statusLabel: string;
@@ -36,8 +46,12 @@ function KvmQuickRow({
   connected: boolean;
   loading: boolean;
   disabled: boolean;
+  lockBusy: boolean;
+  gameLock?: KvmGameLockStatus;
   onToggle: () => void;
+  onSetCursorLock?: (mode: CursorLockMode) => void;
 }) {
+  const { t } = useI18n();
   const statusTone = loading
     ? "text-signal"
     : running && connected
@@ -53,8 +67,20 @@ function KvmQuickRow({
         ? "bg-signal"
         : "bg-ink-4";
 
+  const isLocked = Boolean(gameLock?.locked);
+  const manualMode = gameLock?.manualOverride ?? null;
+  const lockLabel = isLocked
+    ? gameLock?.processName
+      ? t("bridges.gameLockLockedProc", { proc: gameLock.processName })
+      : t("bridges.gameLockLocked")
+    : manualMode === "off"
+      ? t("bridges.gameLockUnlocked")
+      : gameLock?.enabled === false
+        ? t("bridges.gameLockOff")
+        : t("bridges.gameLockAuto");
+
   return (
-    <div className="flex min-h-[56px] items-center justify-between gap-3 rounded-[12px] bg-well/80 px-3.5 py-2.5">
+    <div className="flex min-h-[56px] items-center justify-between gap-2.5 rounded-[12px] bg-well/80 px-3.5 py-2.5">
       <div className="flex min-w-0 items-center gap-2.5">
         <MousePointer2 className="h-4 w-4 shrink-0 text-ink-2" />
         <div className="min-w-0">
@@ -71,15 +97,54 @@ function KvmQuickRow({
         </div>
       </div>
 
-      <ToggleSwitch
-        variant="braun"
-        tone={running && connected ? "lock" : "signal"}
-        checked={running}
-        disabled={disabled}
-        loading={loading}
-        onCheckedChange={onToggle}
-        ariaLabel={title}
-      />
+      <div className="flex shrink-0 items-center gap-1.5">
+        {running && onSetCursorLock && (
+          <div className="flex items-center gap-1">
+            <HintTooltip content={t("bridges.gameLockTooltip")}>
+              <ActionButton
+                variant={isLocked ? "signal-soft" : "bay"}
+                size="xs"
+                disabled={disabled || lockBusy}
+                loading={lockBusy}
+                onClick={() => onSetCursorLock(isLocked ? "off" : "on")}
+                aria-pressed={isLocked}
+                className="h-7 min-h-[28px] max-w-[140px] gap-1 rounded-[7px] px-2 text-[11px]"
+              >
+                {!lockBusy &&
+                  (isLocked ? (
+                    <Lock className="h-3 w-3 shrink-0 text-signal" />
+                  ) : (
+                    <Unlock className="h-3 w-3 shrink-0 text-ink-3" />
+                  ))}
+                <span className="truncate">{lockLabel}</span>
+              </ActionButton>
+            </HintTooltip>
+            {manualMode !== null && (
+              <HintTooltip content={t("bridges.gameLockReturnAutoHint")}>
+                <ActionButton
+                  variant="ghost"
+                  size="xs"
+                  disabled={disabled || lockBusy}
+                  onClick={() => onSetCursorLock("auto")}
+                  className="h-7 min-h-[28px] rounded-[7px] px-1.5 text-[11px] text-ink-3 hover:text-ink"
+                >
+                  <span>Auto</span>
+                </ActionButton>
+              </HintTooltip>
+            )}
+          </div>
+        )}
+
+        <ToggleSwitch
+          variant="braun"
+          tone={running && connected ? "lock" : "signal"}
+          checked={running}
+          disabled={disabled}
+          loading={loading}
+          onCheckedChange={onToggle}
+          ariaLabel={title}
+        />
+      </div>
     </div>
   );
 }
@@ -197,6 +262,7 @@ export function BridgeQuickStrip({
   busyAction,
   syncState,
   onToggleDeskflow,
+  onSetCursorLock,
   onToggleAudio,
   onSelectAudioOutput,
   onStopAllWorkflow,
@@ -224,6 +290,7 @@ export function BridgeQuickStrip({
   if (!showKvm && !showAudio) return null;
 
   const kvmBusy = busyAction === "kvm:toggle" || busyAction === "workflow:stop-all";
+  const kvmLockBusy = busyAction === "kvm:lock";
   const audioBusy = busyAction === "audio:toggle" || busyAction === "workflow:stop-all";
   const kvmSyncing = Boolean(syncState?.active && syncState.targets.kvm);
   const audioSyncing = Boolean(syncState?.active && syncState.targets.audio);
@@ -325,7 +392,10 @@ export function BridgeQuickStrip({
             connected={kvmConnected}
             loading={kvmBusy || kvmSyncing}
             disabled={isBusy || kvmSyncing}
+            lockBusy={kvmLockBusy}
+            gameLock={state?.kvm?.gameLock}
             onToggle={onToggleDeskflow}
+            onSetCursorLock={onSetCursorLock}
           />
         )}
 

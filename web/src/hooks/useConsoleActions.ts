@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { toast } from "sonner";
 import { useI18n } from "../i18n";
-import type { HostPowerAction, InputEntry, PresetEntry } from "../lib/api";
+import type { CursorLockMode, HostPowerAction, InputEntry, PresetEntry } from "../lib/api";
 import { postHostPower, postHostWake } from "../lib/api-remote";
 import { useConfirm, useConsoleAuth, useConsoleControls, useConsoleNav, useConsoleTelemetry } from "../state";
 import {
@@ -18,6 +18,7 @@ import {
 } from "./console-action-confirms";
 import type { ConsoleActionDeps } from "./console-action-deps";
 import {
+  runCursorLock,
   runSelectAudioOutput,
   runStopAllWorkflow,
   runSwapLayout,
@@ -287,6 +288,10 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     () => runSwapLayout(depsRef.current, { layoutOnly: true }),
     []
   );
+  const handleSetCursorLock = useCallback(
+    (mode: CursorLockMode) => runCursorLock(depsRef.current, mode),
+    []
+  );
   const handleWakeWindows = useCallback(
     () => guarded(buildSimpleActionConfirm(depsRef.current, "wakeWindows"), () => runWakeWindows(depsRef.current)),
     [guarded]
@@ -347,6 +352,7 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     handleStopAllWorkflow,
     handleSwapLayout,
     handleSyncLayoutOnly,
+    handleSetCursorLock,
     handleWakeWindows,
     handleWakeHost,
     handleHostPower,

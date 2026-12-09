@@ -76,6 +76,7 @@ export function defaultSplitConfig(): SplitModeConfig {
     autoWatchPbp: true,
     autoManageDeskflow: true,
     autoStartDeskflowOnSplit: false,
+    autoGameLock: true,
     swapCmdCtrlOnWindows: true,
     macScreenName: defaultHostScreenName(),
     windowsScreenName: "peer-host",

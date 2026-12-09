@@ -158,6 +158,7 @@ const DEMO_SPLIT: PublicMonitorConfig["split"] = {
   autoWatchPbp: true,
   autoManageDeskflow: true,
   autoStartDeskflowOnSplit: false,
+  autoGameLock: true,
   swapCmdCtrlOnWindows: true,
   macScreenName: "primary-host",
   windowsScreenName: "peer-host",

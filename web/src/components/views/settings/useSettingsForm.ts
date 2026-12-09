@@ -89,6 +89,7 @@ export function useSettingsForm({
   const [autoWatchPbp, setAutoWatchPbp] = useState(true);
   const [autoManageDeskflow, setAutoManageDeskflow] = useState(true);
   const [autoStartDeskflowOnSplit, setAutoStartDeskflowOnSplit] = useState(false);
+  const [autoGameLock, setAutoGameLock] = useState(true);
   const [swapCmdCtrl, setSwapCmdCtrl] = useState(true);
   const [autoManageAudio, setAutoManageAudio] = useState(true);
   const [audioOnWindowsMode, setAudioOnWindowsMode] = useState(true);
@@ -135,7 +136,7 @@ export function useSettingsForm({
     () => ({
       setMacInput, setMacBounce, setMacUsbVcp, setMacUsbVal, setMacBright, setMacSmart, setMacColor,
       setWinInput, setWinBounce, setWinUsbVcp, setWinUsbVal, setWinBright, setWinSmart, setWinColor,
-      setSplitLayout, setAutoWatchPbp, setAutoManageDeskflow, setAutoStartDeskflowOnSplit, setSwapCmdCtrl,
+      setSplitLayout, setAutoWatchPbp, setAutoManageDeskflow, setAutoStartDeskflowOnSplit, setAutoGameLock, setSwapCmdCtrl,
       setAutoManageAudio, setAudioOnWindowsMode, setRestoreMonitorAudioOnOff,
       setPbpOnVcp, setPbpOnValue, setPbpOffVcp, setPbpOffValue, setPbpSwapVcp, setPbpSwapValue,
       setPeerEnabled, setPeerUrl, setPeerToken,
@@ -187,6 +188,7 @@ export function useSettingsForm({
     setAutoWatchPbp(config.split?.autoWatchPbp ?? true);
     setAutoManageDeskflow(config.split?.autoManageDeskflow ?? true);
     setAutoStartDeskflowOnSplit(config.split?.autoStartDeskflowOnSplit ?? false);
+    setAutoGameLock(config.split?.autoGameLock ?? true);
     setSwapCmdCtrl(config.split?.swapCmdCtrlOnWindows ?? true);
     setAutoManageAudio(config.audio?.autoManageWithMode ?? true);
     setAudioOnWindowsMode(config.audio?.audioOnWindowsMode ?? true);
@@ -427,7 +429,7 @@ export function useSettingsForm({
       {
         macLabel, macInput, macBounce, macUsbVcp, macUsbVal, macBright, macSmart, macColor,
         winLabel, winInput, winBounce, winUsbVcp, winUsbVal, winBright, winSmart, winColor,
-        splitLayout, autoWatchPbp, autoManageDeskflow, autoStartDeskflowOnSplit, swapCmdCtrl,
+        splitLayout, autoWatchPbp, autoManageDeskflow, autoStartDeskflowOnSplit, autoGameLock, swapCmdCtrl,
         autoManageAudio, audioOnWindowsMode, restoreMonitorAudioOnOff,
         pbpOnVcp, pbpOnValue, pbpOffVcp, pbpOffValue, pbpSwapVcp, pbpSwapValue,
         peerEnabled, peerUrl, peerToken,
@@ -464,6 +466,7 @@ export function useSettingsForm({
     autoWatchPbp, setAutoWatchPbp: tracked.setAutoWatchPbp,
     autoManageDeskflow, setAutoManageDeskflow: tracked.setAutoManageDeskflow,
     autoStartDeskflowOnSplit, setAutoStartDeskflowOnSplit: tracked.setAutoStartDeskflowOnSplit,
+    autoGameLock, setAutoGameLock: tracked.setAutoGameLock,
     swapCmdCtrl, setSwapCmdCtrl: tracked.setSwapCmdCtrl,
     autoManageAudio, setAutoManageAudio: tracked.setAutoManageAudio,
     audioOnWindowsMode, setAudioOnWindowsMode: tracked.setAudioOnWindowsMode,

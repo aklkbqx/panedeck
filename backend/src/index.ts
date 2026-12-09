@@ -79,7 +79,7 @@ if (isGateway) {
   const demo = isDemo ? createDemoDeps() : null;
   const remotePrimary = isHub ? createRemotePrimaryDeps({ getConfig: () => store.read() }) : null;
   const ddc = demo?.ddc ?? remotePrimary?.ddc ?? createNativeDdcRunner();
-  const kvm = demo?.kvm ?? remotePrimary?.kvm ?? createKvmController();
+  const kvm = demo?.kvm ?? remotePrimary?.kvm ?? createKvmController({ ddc });
   const audio = demo?.audio ?? remotePrimary?.audio ?? createAudioController();
   const logger = new SystemLogger(isDemo ? { filePath: "" } : undefined);
 
@@ -202,6 +202,7 @@ if (isGateway) {
     if (draining) return;
     draining = true;
     pbpWatcher?.stop();
+    kvm.stopGameLock?.();
     await Promise.resolve(shutdownRealtime?.());
     ddc.close?.();
     if (demoCfgPath) rmSync(demoCfgPath, { force: true });

@@ -315,6 +315,15 @@ describe("Windows Relay & Bridge Script Contracts", () => {
     expect(syntaxCheck.status).toBe(0);
   });
 
+  it("exposes /kvm/game-state with Win32 cursor clip, cursor visibility, and D3D fullscreen checks", () => {
+    expect(monitorRelay).toContain("public static class PaneDeckWinGameState");
+    expect(monitorRelay).toContain("GetClipCursor");
+    expect(monitorRelay).toContain("GetCursorInfo");
+    expect(monitorRelay).toContain("SHQueryUserNotificationState");
+    expect(monitorRelay).toContain('"/kvm/game-state"');
+    expect(monitorRelay).toContain('"game-state"');
+  });
+
   it("parses all modified PowerShell scripts cleanly with pwsh or Windows PowerShell when installed on runner", () => {
     const pwsh = Bun.which("pwsh");
     const winPsPath = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";

@@ -20,7 +20,15 @@ import {
   type UsbHubStatus,
 } from "./ddc";
 import { sendStaggeredWolUdp } from "./hosts/network-probes";
-import { probeHostOnline, type KvmController, type KvmManualOverride, type KvmStatus, type PbpWatcherState } from "./kvm";
+import {
+  probeHostOnline,
+  type CursorLockMode,
+  type KvmController,
+  type KvmGameLockStatus,
+  type KvmManualOverride,
+  type KvmStatus,
+  type PbpWatcherState,
+} from "./kvm";
 import { resolvePeerHostFromConfig } from "./kvm-config";
 import type { AudioDeviceInventory, PlatformAdapter, UsbDeviceInfo, UsbHubInspection } from "./platform/types";
 import type { AppDeps } from "./server/context";
@@ -555,6 +563,30 @@ export function createRemotePrimaryDeps(opts: {
         body: { state, ...(event ? { event } : {}) },
         timeoutMs: 2000,
       }).catch(() => undefined);
+    },
+    async setCursorLock(mode: CursorLockMode, split?: SplitModeConfig, peerRelay?: PeerRelayConfig) {
+      const res = await callTrackedPrimary<{
+        ok: boolean;
+        gameLock: KvmGameLockStatus;
+        error?: string;
+      }>(getRelay(), "/kvm/cursor-lock", {
+        method: "POST",
+        body: { mode, ...(split ? { split } : {}), ...(peerRelay ? { peerRelay } : {}) },
+        timeoutMs: 3000,
+      });
+      if (res.ok && res.data) return res.data;
+      return {
+        ok: false,
+        gameLock: {
+          enabled: split ? split.autoGameLock !== false : true,
+          locked: false,
+          reason: null,
+          processName: null,
+          manualOverride: null,
+          activeScreen: null,
+        },
+        error: res.error ?? "primary_relay_unreachable",
+      };
     },
   };
 

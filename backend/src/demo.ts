@@ -3,7 +3,7 @@ import type { AudioController, AudioStatus } from "./audio";
 import { DANGEROUS_VCP_CODES, parseIntStrict, toHexByte, type MonitorConfig } from "./config";
 import type { ConnectedDisplay, DdcRunner, DisplaySummary, DiscoveredPeer, VcpValueEntry } from "./ddc";
 import { createHostPowerManager, type HostPowerManager } from "./hosts/power-manager";
-import type { KvmController, KvmStatus, PbpWatcherState } from "./kvm";
+import type { CursorLockMode, KvmController, KvmGameLockStatus, KvmStatus, PbpWatcherState } from "./kvm";
 import type { SystemLogger } from "./logger";
 
 /**
@@ -39,6 +39,16 @@ export function createDemoDeps(): Omit<AppDeps, "configPath" | "authDisabled" | 
   let audioActive = false;
   let watcherState: PbpWatcherState = "idle";
   let currentOutput = "Studio Monitors";
+  let demoGameLocked = false;
+  let demoManualLock: "on" | "off" | null = null;
+  const buildDemoGameLock = (enabled = true): KvmGameLockStatus => ({
+    enabled,
+    locked: demoGameLocked,
+    reason: demoGameLocked ? (demoManualLock === "on" ? "manual" : "cursor_clipped") : null,
+    processName: demoGameLocked && demoManualLock !== "on" ? "DemoGame" : null,
+    manualOverride: demoManualLock,
+    activeScreen: "peer-host",
+  });
 
   const parseServiceFlag = (args: string[]): number => {
     const idx = args.indexOf("--service");
@@ -243,6 +253,7 @@ export function createDemoDeps(): Omit<AppDeps, "configPath" | "authDisabled" | 
         watcherState,
         lastEvent: "Demo simulation active",
         lastChangedAt: null,
+        gameLock: buildDemoGameLock(split.autoGameLock !== false),
       };
     },
     async writeConfigs() {
@@ -273,6 +284,17 @@ export function createDemoDeps(): Omit<AppDeps, "configPath" | "authDisabled" | 
     clearManualOverride: () => {},
     noteWatcherState: (st) => {
       watcherState = st;
+    },
+    async setCursorLock(mode: CursorLockMode, split) {
+      if (mode === "auto") {
+        demoManualLock = null;
+        demoGameLocked = false;
+      } else {
+        const next = mode === "toggle" ? !demoGameLocked : mode === "on";
+        demoManualLock = next ? "on" : "off";
+        demoGameLocked = next;
+      }
+      return { ok: true, gameLock: buildDemoGameLock(split ? split.autoGameLock !== false : true) };
     },
   };
 

@@ -1,7 +1,9 @@
 import { toast } from "sonner";
 import {
+  type CursorLockMode,
   postAudioStart,
   postAudioStop,
+  postKvmCursorLock,
   postKvmStart,
   postKvmStop,
   postKvmSwapLayout,
@@ -145,7 +147,9 @@ export async function runSwapLayout(cs: ConsoleActionDeps, opts?: { layoutOnly?:
           }
         : prev
     );
-    if (res.usbMovedToPeer) {
+    if (res.layoutOnly) {
+      toast.success(t("appToast.layoutFlipped", { layout: String(res.layout ?? "") }), { id: toastId });
+    } else if (res.usbMovedToPeer) {
       toast.warning(t("appToast.swapDoneWithUsb", { layout: String(res.layout ?? "") }), {
         id: toastId,
         duration: 6500,
@@ -161,6 +165,41 @@ export async function runSwapLayout(cs: ConsoleActionDeps, opts?: { layoutOnly?:
         : t("appToast.swapFailed", { error: res.error ?? "pbp_swap_failed" }),
       { id: toastId }
     );
+  }
+}
+
+export async function runCursorLock(cs: ConsoleActionDeps, mode: CursorLockMode) {
+  const { t, busyAction, setBusyAction, setState, scheduleQuietRefresh } = cs;
+  if (busyAction) return;
+  setBusyAction("kvm:lock");
+  let res: Awaited<ReturnType<typeof postKvmCursorLock>>;
+  try {
+    res = await postKvmCursorLock(mode);
+  } catch {
+    res = { ok: false, error: "network_error" };
+  } finally {
+    setBusyAction(null);
+  }
+  if (res.ok) {
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            kvm: res.kvm ?? (res.gameLock ? { ...prev.kvm, gameLock: res.gameLock } : prev.kvm),
+          }
+        : prev
+    );
+    const locked = res.gameLock?.locked;
+    toast.success(
+      mode === "auto"
+        ? t("appToast.cursorLockAuto")
+        : locked
+          ? t("appToast.cursorLocked")
+          : t("appToast.cursorUnlocked")
+    );
+    scheduleQuietRefresh(300);
+  } else {
+    toast.error(t("appToast.cursorLockFailed", { error: res.error ?? "cursor_lock_failed" }));
   }
 }
 
