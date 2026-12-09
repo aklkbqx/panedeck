@@ -7,7 +7,7 @@ import { createAuthManager } from "../src/auth";
 import { createConfigStore } from "../src/config";
 import { probeSingleHostStatus, type StatusProbeContext } from "../src/hosts/status-probe";
 import { SystemLogger } from "../src/logger";
-import { createIpKvmProvider, createRemoteController } from "../src/remote";
+import { createIpKvmProvider, createRdpVncProvider, createRemoteController } from "../src/remote";
 import { makeDisplay, makeMockAudio, makeMockKvm, tempCfg } from "./helpers";
 
 function cookieJarFromSetCookies(setCookies: string[]): string {
@@ -342,6 +342,63 @@ describe("Remote Preflight Fail-Fast, Touchpad Readiness & Windows Input Relay",
         cfg
       );
       expect(validPortRes).toEqual({ ok: true });
+    } finally {
+      rmSync(cfgPath, { force: true });
+    }
+  });
+
+  it("fails fast in rdp-vnc preflight when host remote stream port is blocked or invalid", () => {
+    const cfgPath = tempCfg();
+    const store = seedHosts(cfgPath);
+    const cfg = store.read();
+    const rdpVnc = createRdpVncProvider({ sidecarUrl: "http://127.0.0.1:3861", gatewayToken: "tok" });
+    const baseHost = cfg.hosts.find((h) => h.id === "peer")!;
+
+    try {
+      for (const badPort of [5432, 6379, 0, 70000]) {
+        const blocked = rdpVnc.preflight!(
+          {
+            ...baseHost,
+            remote: { enabled: true, provider: "guacd-rdp-vnc", port: badPort },
+          },
+          cfg
+        );
+        expect(blocked).toEqual({
+          ok: false,
+          status: 400,
+          error: "blocked_or_invalid_stream_port",
+        });
+      }
+
+      const defaultWinRdp = rdpVnc.preflight!(
+        {
+          ...baseHost,
+          os: "windows",
+          remote: { enabled: true, provider: "guacd-rdp-vnc" },
+        },
+        cfg
+      );
+      expect(defaultWinRdp).toEqual({ ok: true });
+
+      const explicitRdp = rdpVnc.preflight!(
+        {
+          ...baseHost,
+          os: "windows",
+          remote: { enabled: true, provider: "ironrdp-sidecar", port: 3389 },
+        },
+        cfg
+      );
+      expect(explicitRdp).toEqual({ ok: true });
+
+      const explicitMacVnc = rdpVnc.preflight!(
+        {
+          ...baseHost,
+          os: "macos",
+          remote: { enabled: true, provider: "guacd-rdp-vnc", port: 5900 },
+        },
+        cfg
+      );
+      expect(explicitMacVnc).toEqual({ ok: true });
     } finally {
       rmSync(cfgPath, { force: true });
     }

@@ -59,27 +59,41 @@ describe("Windows Relay & Bridge Script Contracts", () => {
     expect(dispatchBin).toMatch(/op == 0x11 && len == 7[\s\S]*ReadUInt16LE\(data,\s*5\)/);
 
     const mouseBtn = extractBetween(monitorRelay, "private static void InjectMouseBtn", "private static void InjectKey");
-    expect(mouseBtn).toContain("SyncSyntheticModsForPressLocked(mods, list);");
-    expect(mouseBtn).toContain("ReleaseAllSyntheticModsLocked(list);");
+    expect(mouseBtn).toContain("PressSynthModsIntoListLocked(mods, explicitMask, nextSynth, list)");
+    expect(mouseBtn).toContain("ReleaseSynthModsIntoListLocked(releaseMask, nextSynth, list)");
+    expect(mouseBtn).toContain("ActiveRequiredSynthModsLocked(false, 0, true, btn, explicitMask)");
+    expect(mouseBtn).toContain("if (!SendInputsLocked(list)) return;");
+    expect(mouseBtn).not.toContain("ReleaseAllSyntheticModsLocked");
 
     const keyFn = extractBetween(monitorRelay, "private static void InjectKey", "private static bool InjectTextUtf8");
-    expect(keyFn).toContain("SyncSyntheticModsForPressLocked(mods, list);");
-    expect(keyFn).toContain("ReleaseAllSyntheticModsLocked(list);");
+    expect(keyFn).toContain("PressSynthModsIntoListLocked(otherMods, explicitMask, nextSynth, list)");
+    expect(keyFn).toContain("PressSynthModsIntoListLocked(mods, explicitMask, nextSynth, list)");
+    expect(keyFn).toContain("ReleaseSynthModsIntoListLocked(releaseMask, nextSynth, list)");
+    expect(keyFn).toContain("_keySynthMods[hid]");
+    expect(keyFn).toContain("if (!SendInputsLocked(list)) return;");
+    expect(keyFn).not.toContain("ReleaseAllSyntheticModsLocked");
 
     const deadman = extractBetween(monitorRelay, "private static void ArmDeadmanLocked", "private static void ReleaseAllLocked");
     expect(deadman).toContain("_heldSyntheticMods == 0");
 
     const releaseAll = extractBetween(monitorRelay, "private static void ReleaseAllLocked()", "public static void ReleaseAll()");
+    expect(releaseAll).toContain("_keySynthMods.Clear();");
+    expect(releaseAll).toContain("_btnSynthMods.Clear();");
     expect(releaseAll).toContain("ReleaseAllSyntheticModsLocked(list);");
   });
 
   it("[REM-04, REM-08, HOST-06] hardens WS input serialization, rate-limit release exemption, 0x30 validation, fragmentation close, and strict JSON", () => {
     const runSession = extractBetween(monitorRelay, "private static async Task RunSessionAsync", "function Test-PrivateClientIp");
-    // Exempts 0x14 plus 0x10/0x11 down==0 release frames from MAX_FRAMES_PER_SEC
+    // Exempts 0x14 plus 0x10/0x11 down==0 and strict JSON release frames from MAX_FRAMES_PER_SEC
+    expect(runSession).toContain("IsTextReleaseJsonFrame(payload)");
     expect(runSession).toContain("payload.Length == 1 && payload[0] == 0x14");
     expect(runSession).toContain("payload.Length == 5 && payload[0] == 0x10 && payload[2] == 0");
     expect(runSession).toContain("payload.Length == 7 && payload[0] == 0x11 && payload[3] == 0");
     expect(runSession).toContain("if (!isReleaseFrame && windowFrames >= MAX_FRAMES_PER_SEC)");
+    const textRateIdx = runSession.indexOf("if (!isReleaseFrame && windowFrames >= MAX_FRAMES_PER_SEC)");
+    const textDispatchIdx = runSession.indexOf("DispatchTextJsonFrame(payload)");
+    expect(textRateIdx).toBeGreaterThan(-1);
+    expect(textDispatchIdx).toBeGreaterThan(textRateIdx);
     // Guards finally ReleaseAll with ReferenceEquals(_activeCts, myCts)
     expect(runSession).toContain("if (ReferenceEquals(_activeCts, myCts))");
     expect(runSession).toContain("ReleaseAllLocked()");
@@ -94,6 +108,10 @@ describe("Windows Relay & Bridge Script Contracts", () => {
     expect(runSession).not.toContain('IndexOf("release_all"');
     expect(runSession).not.toContain('IndexOf("ping"');
     expect(monitorRelay).toContain("private sealed class StrictJsonParser");
+
+    // SendInputsLocked checks Win32 SendInput return count for atomic state rollback
+    const sendInputsFn = extractBetween(monitorRelay, "private static bool SendInputsLocked", "private static ushort HidToWinVk");
+    expect(sendInputsFn).toContain("return sent == (uint)arr.Length;");
 
     // 0x30 length validation
     const dispatchBin = extractBetween(monitorRelay, "private static void DispatchBinaryFrame", "public static void AcceptAsync");

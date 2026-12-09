@@ -56,17 +56,32 @@ class PayloadTooLargeError extends Error {
   }
 }
 
-function isPayloadTooLargeError(err: unknown): boolean {
-  if (err instanceof PayloadTooLargeError) return true;
+class InvalidJsonError extends Error {
+  readonly code = "INVALID_JSON";
+  constructor() {
+    super("invalid_json");
+  }
+}
+
+function hasErrorCode(err: unknown, code: string, ctor: abstract new () => Error): boolean {
+  if (err instanceof ctor) return true;
   if (err && typeof err === "object") {
     const maybe = err as { code?: unknown; cause?: unknown };
-    if (maybe.code === "PAYLOAD_TOO_LARGE") return true;
-    if (maybe.cause instanceof PayloadTooLargeError) return true;
+    if (maybe.code === code) return true;
+    if (maybe.cause instanceof ctor) return true;
     if (maybe.cause && typeof maybe.cause === "object") {
-      return (maybe.cause as { code?: unknown }).code === "PAYLOAD_TOO_LARGE";
+      return (maybe.cause as { code?: unknown }).code === code;
     }
   }
   return false;
+}
+
+function isPayloadTooLargeError(err: unknown): boolean {
+  return hasErrorCode(err, "PAYLOAD_TOO_LARGE", PayloadTooLargeError);
+}
+
+function isInvalidJsonError(err: unknown): boolean {
+  return hasErrorCode(err, "INVALID_JSON", InvalidJsonError);
 }
 
 export function bodyCapForPath(pathname: string): number {
@@ -130,7 +145,11 @@ async function parseBoundedApiBody(request: Request, contentType: string): Promi
   }
   const text = new TextDecoder().decode(bytes);
   if (mime === "application/json" || mime.endsWith("+json")) {
-    return JSON.parse(text);
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new InvalidJsonError();
+    }
   }
   if (mime === "application/x-www-form-urlencoded") {
     const params = new URLSearchParams(text);
@@ -161,7 +180,7 @@ function guardApiRequest(
   reqUrl: URL,
   hostHeader: string | null,
   peerIp: string | null,
-  set: { status?: number | string; headers: Record<string, string | number | string[] | undefined> }
+  set: { status?: number; headers: Record<string, string | number | string[] | undefined> }
 ) {
   const { auth, isAllowedOrigin } = ctx;
   const pathname = reqUrl.pathname;
@@ -366,12 +385,19 @@ export function createApp(deps: AppDeps = {}) {
   return new Elysia({ name: "panedeck", websocket: { maxPayloadLength: 131_072 } })
     .onStop(shutdownRealtime)
     .onError({ as: "global" }, ({ error, request, set, server }) => {
-      if (isPayloadTooLargeError(error)) {
-        const peerIp = resolvePeerIp(request, server);
-        applySecurityHeaders(set.headers, auth.isHttpsRequest(request, peerIp));
+      const peerIp = resolvePeerIp(request, server);
+      applySecurityHeaders(set.headers, auth.isHttpsRequest(request, peerIp));
+      const reqPathname = new URL(request.url).pathname;
+      if (reqPathname.startsWith("/api/")) {
         set.headers["Cache-Control"] = "no-store";
+      }
+      if (isPayloadTooLargeError(error)) {
         set.status = 413;
         return { ok: false, error: "payload_too_large" };
+      }
+      if (isInvalidJsonError(error)) {
+        set.status = 400;
+        return { ok: false, error: "invalid_json" };
       }
       return undefined;
     })
@@ -381,10 +407,10 @@ export function createApp(deps: AppDeps = {}) {
         credentials: true,
         methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allowedHeaders: ["Content-Type", "Authorization", "X-PaneDeck-Token", "X-PaneDeck-CSRF"],
+        exposeHeaders: ["Retry-After"],
       })
     )
-    .onParse({ as: "global" }, ({ request }, contentType) => parseBoundedApiBody(request, contentType))
-    .onBeforeHandle({ as: "global" }, ({ request, set, server }) => {
+    .onRequest(({ request, set, server }) => {
       const peerIp = resolvePeerIp(request, server);
       applySecurityHeaders(set.headers, auth.isHttpsRequest(request, peerIp));
 
@@ -402,10 +428,11 @@ export function createApp(deps: AppDeps = {}) {
       }
 
       if (reqUrl.pathname.startsWith("/api/")) {
-        return guardApiRequest(ctx, request, reqUrl, hostHeader, peerIp, set);
+        return guardApiRequest(ctx, request, reqUrl, hostHeader || reqUrl.host, peerIp, set);
       }
       return undefined;
     })
+    .onParse({ as: "global" }, ({ request }, contentType) => parseBoundedApiBody(request, contentType))
     .get("/robots.txt", ({ set }) => {
       set.headers["Content-Type"] = "text/plain; charset=utf-8";
       return "User-agent: *\nDisallow: /\n";

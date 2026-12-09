@@ -354,6 +354,136 @@ describe("Wave 1 Remote, Security, SSRF & Config Fixes", () => {
     }
   });
 
+  it("[REM-10] suppresses late callbacks from superseded handles and closes failed resume handles cleanly", async () => {
+    const cfgPath = tempCfg();
+    const cfg = seedRemoteConfig(cfgPath).read();
+    const hostPeer = cfg.hosts.find((h) => h.id === "peer")!;
+
+    let releaseFirstOpen!: () => void;
+    const firstOpenGate = new Promise<void>((r) => {
+      releaseFirstOpen = r;
+    });
+    let openCount = 0;
+    let failSecondResume = true;
+    const closedHandles: Array<{ idx: number; reason: string }> = [];
+    const callbacksByIdx = new Map<
+      number,
+      {
+        onSignalMessage: (m: Record<string, unknown>) => void;
+        onTransportChanged?: (t: "webrtc-direct" | "webrtc-turn" | "wss-webcodecs") => void;
+        onClosed?: (reason: string) => void;
+      }
+    >();
+
+    const raceAdapter: RemoteProviderAdapter = {
+      providers: ["apollo-webrtc"] as const,
+      capabilities: () => ({
+        video: true,
+        audio: true,
+        virtualDisplay: true,
+        dualInputChannels: true,
+        wssWebCodecsFallback: true,
+        clipboard: true,
+        sasCombo: true,
+        touchpadOnly: false,
+      }),
+      probeHealth: async () => ({ ok: true, provider: "apollo-webrtc", ready: true }),
+      openSession: async (params) => {
+        const idx = ++openCount;
+        callbacksByIdx.set(idx, {
+          onSignalMessage: params.onSignalMessage,
+          onTransportChanged: params.onTransportChanged,
+          onClosed: params.onClosed,
+        });
+        if (idx === 1) await firstOpenGate;
+        const handle: RemoteProviderSessionHandle = {
+          provider: params.provider,
+          transport: "webrtc-direct",
+          sendSignal: async () => ({ ok: true }),
+          sendBinary: async () => ({ ok: true }),
+          enterGraceWindow: async () => undefined,
+          resume: async () => {
+            if (idx === 2 && failSecondResume) {
+              failSecondResume = false;
+              return { ok: false, error: "temporary_gateway_error" };
+            }
+            return { ok: true };
+          },
+          pause: async () => undefined,
+          unpause: async () => undefined,
+          releaseAllInput: async () => undefined,
+          close: async (reason) => {
+            closedHandles.push({ idx, reason });
+            // Simulate upstream gateway WS firing close/stale events inside or right after handle.close()
+            callbacksByIdx.get(idx)?.onSignalMessage({ type: "offer", sdp: `stale-from-${idx}` });
+            callbacksByIdx.get(idx)?.onTransportChanged?.("wss-webcodecs");
+            callbacksByIdx.get(idx)?.onClosed?.("gateway_ws_closed");
+          },
+        };
+        return { ok: true, handle };
+      },
+    };
+
+    const ctrl = createRemoteController({
+      providers: [raceAdapter],
+      turnSecret: "test-turn-secret-0123456789abcdef01",
+      turnUrls: ["turn:turn.example.test:3478?transport=udp"],
+      enableSweepTimer: false,
+    });
+
+    try {
+      const created = await ctrl.createSession({
+        host: hostPeer,
+        config: cfg,
+        sid: "sid-race2",
+        viaBearer: false,
+        clientIp: "192.0.2.10",
+      });
+      expect(created.ok).toBe(true);
+      if (!created.ok) return;
+
+      // 1. Superseded attach: handle #1 closes and fires onClosed/stale callbacks; sock2 session must stay alive
+      const sock1 = makeTestSocket();
+      const sock2 = makeTestSocket();
+      const p1 = ctrl.attachSignalSocket(created.sessionId, sock1.socket, cfg);
+      await Promise.resolve();
+      const p2 = ctrl.attachSignalSocket(created.sessionId, sock2.socket, cfg);
+      releaseFirstOpen();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1).toEqual({ ok: false, error: "signal_replaced" });
+      expect(r2.ok).toBe(true);
+      expect(closedHandles).toContainEqual({ idx: 1, reason: "signal_replaced" });
+
+      const activeRec = ctrl.getSession(created.sessionId);
+      expect(activeRec?.state).toBe("active");
+      expect(activeRec?.transport).toBe("webrtc-direct");
+      expect(sock2.sent.some((m) => typeof m === "string" && m.includes("provider_closed"))).toBe(false);
+      expect(sock2.sent.some((m) => typeof m === "string" && m.includes("stale-from-1"))).toBe(false);
+
+      // 2. Non-closed resume failure closes handle #2 and late handle #2 onClosed cannot kill re-attached session #3
+      const resumeRes = await ctrl.resumeSession({
+        remoteSessionId: created.sessionId,
+        sid: "sid-race2",
+        viaBearer: false,
+        clientIp: "192.0.2.10",
+      });
+      expect(resumeRes.ok).toBe(true);
+      expect(closedHandles).toContainEqual({ idx: 2, reason: "resume_failed" });
+      expect(ctrl.getSession(created.sessionId)?.providerHandle).toBeNull();
+      expect(ctrl.getSession(created.sessionId)?.state).not.toBe("closed");
+
+      const sock3 = makeTestSocket();
+      const r3 = await ctrl.attachSignalSocket(created.sessionId, sock3.socket, cfg);
+      expect(r3.ok).toBe(true);
+      callbacksByIdx.get(2)?.onClosed?.("late_ws_drop_from_handle_2");
+      expect(ctrl.getSession(created.sessionId)?.state).toBe("active");
+      expect(sock3.sent.some((m) => typeof m === "string" && m.includes("provider_closed"))).toBe(false);
+    } finally {
+      await ctrl.close();
+      rmSync(cfgPath, { force: true });
+    }
+  });
+
   it("[REM-04/08] tracks held set in touchpad.ts, exempts down=0 from rate limit, validates 0x30, and hardens agent-input.ts", async () => {
     // 1. validateBinaryInputFrame accepts 1-byte 0x30 and rejects oversized 0x30
     expect(validateBinaryInputFrame(new Uint8Array([REMOTE_FRAME.TELEMETRY_PING]))).toEqual({

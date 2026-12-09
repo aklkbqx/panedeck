@@ -600,6 +600,8 @@ public static class PaneDeckWinInput {
     private static readonly object _stateLock = new object();
     private static readonly HashSet<byte> _heldButtons = new HashSet<byte>();
     private static readonly HashSet<ushort> _heldHids = new HashSet<ushort>();
+    private static readonly Dictionary<ushort, byte> _keySynthMods = new Dictionary<ushort, byte>();
+    private static readonly Dictionary<byte, byte> _btnSynthMods = new Dictionary<byte, byte>();
     private static byte _heldSyntheticMods = 0;
     private static int _wheelAccX = 0;
     private static int _wheelAccY = 0;
@@ -630,10 +632,11 @@ public static class PaneDeckWinInput {
         return inp;
     }
 
-    private static void SendInputsLocked(List<INPUT> list) {
-        if (list == null || list.Count == 0) return;
+    private static bool SendInputsLocked(List<INPUT> list) {
+        if (list == null || list.Count == 0) return true;
         INPUT[] arr = list.ToArray();
-        SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+        uint sent = SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+        return sent == (uint)arr.Length;
     }
 
     private static ushort HidToWinVk(ushort hid) {
@@ -716,10 +719,55 @@ public static class PaneDeckWinInput {
         return mask;
     }
 
-    private static void SyncSyntheticModsForPressLocked(byte mods, List<INPUT> list) {
-        byte explicitMask = ExplicitModMaskLocked();
-        byte targetSynthetic = (byte)(mods & ~explicitMask);
-        byte toRelease = (byte)(_heldSyntheticMods & ~targetSynthetic);
+    private static byte ActiveRequiredSynthModsLocked(bool skipKey, ushort skippedHid, bool skipBtn, byte skippedBtn, byte explicitMask) {
+        byte mask = 0;
+        foreach (KeyValuePair<ushort, byte> kv in _keySynthMods) {
+            if (skipKey && kv.Key == skippedHid) continue;
+            mask |= kv.Value;
+        }
+        foreach (KeyValuePair<byte, byte> kv in _btnSynthMods) {
+            if (skipBtn && kv.Key == skippedBtn) continue;
+            mask |= kv.Value;
+        }
+        return (byte)(mask & ~explicitMask);
+    }
+
+    private static void ClearModBitFromSynthDictsLocked(byte modBit) {
+        if (modBit == 0) return;
+        byte inv = (byte)~modBit;
+        List<ushort> keys = new List<ushort>(_keySynthMods.Keys);
+        for (int i = 0; i < keys.Count; i++) {
+            ushort k = keys[i];
+            byte updated = (byte)(_keySynthMods[k] & inv);
+            if (updated == 0) _keySynthMods.Remove(k);
+            else _keySynthMods[k] = updated;
+        }
+        List<byte> btns = new List<byte>(_btnSynthMods.Keys);
+        for (int i = 0; i < btns.Count; i++) {
+            byte b = btns[i];
+            byte updated = (byte)(_btnSynthMods[b] & inv);
+            if (updated == 0) _btnSynthMods.Remove(b);
+            else _btnSynthMods[b] = updated;
+        }
+    }
+
+    private static byte PressSynthModsIntoListLocked(byte mods, byte explicitMask, byte currentSynth, List<INPUT> list) {
+        byte need = (byte)(mods & ~explicitMask & ~currentSynth);
+        for (int bit = 0; bit < 8; bit++) {
+            byte b = (byte)(1 << bit);
+            if ((need & b) != 0) {
+                ushort mHid = (ushort)(0xE0 + bit);
+                ushort mVk = HidToWinVk(mHid);
+                if (mVk != 0) {
+                    list.Add(MakeKey(mVk, 0, IsExtendedHid(mHid) ? KEYEVENTF_EXTENDEDKEY : 0u));
+                }
+            }
+        }
+        return (byte)(currentSynth | need);
+    }
+
+    private static byte ReleaseSynthModsIntoListLocked(byte releaseMask, byte currentSynth, List<INPUT> list) {
+        byte toRelease = (byte)(releaseMask & currentSynth);
         for (int bit = 7; bit >= 0; bit--) {
             byte b = (byte)(1 << bit);
             if ((toRelease & b) != 0) {
@@ -728,21 +776,9 @@ public static class PaneDeckWinInput {
                 if (mVk != 0) {
                     list.Add(MakeKey(mVk, 0, KEYEVENTF_KEYUP | (IsExtendedHid(mHid) ? KEYEVENTF_EXTENDEDKEY : 0u)));
                 }
-                _heldSyntheticMods &= (byte)~b;
             }
         }
-        byte toPress = (byte)(targetSynthetic & ~_heldSyntheticMods);
-        for (int bit = 0; bit < 8; bit++) {
-            byte b = (byte)(1 << bit);
-            if ((toPress & b) != 0) {
-                ushort mHid = (ushort)(0xE0 + bit);
-                ushort mVk = HidToWinVk(mHid);
-                if (mVk != 0) {
-                    list.Add(MakeKey(mVk, 0, IsExtendedHid(mHid) ? KEYEVENTF_EXTENDEDKEY : 0u));
-                }
-                _heldSyntheticMods |= b;
-            }
-        }
+        return (byte)(currentSynth & ~toRelease);
     }
 
     private static void ReleaseAllSyntheticModsLocked(List<INPUT> list) {
@@ -791,6 +827,8 @@ public static class PaneDeckWinInput {
             }
         }
         _heldHids.Clear();
+        _keySynthMods.Clear();
+        _btnSynthMods.Clear();
         ReleaseAllSyntheticModsLocked(list);
         _wheelAccX = 0;
         _wheelAccY = 0;
@@ -823,8 +861,9 @@ public static class PaneDeckWinInput {
         lock (_stateLock) {
             List<INPUT> list = new List<INPUT>(1);
             list.Add(MakeMouse(dx, dy, 0, MOUSEEVENTF_MOVE));
-            SendInputsLocked(list);
-            ArmDeadmanLocked();
+            if (SendInputsLocked(list)) {
+                ArmDeadmanLocked();
+            }
         }
     }
 
@@ -851,8 +890,9 @@ public static class PaneDeckWinInput {
         lock (_stateLock) {
             List<INPUT> list = new List<INPUT>(1);
             list.Add(MakeMouse(absX, absY, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK));
-            SendInputsLocked(list);
-            ArmDeadmanLocked();
+            if (SendInputsLocked(list)) {
+                ArmDeadmanLocked();
+            }
         }
     }
 
@@ -860,6 +900,8 @@ public static class PaneDeckWinInput {
         dx = Clamp(dx, -2048, 2048);
         dy = Clamp(dy, -2048, 2048);
         lock (_stateLock) {
+            int prevAccY = _wheelAccY;
+            int prevAccX = _wheelAccX;
             _wheelAccY += dy * WHEEL_SCALE;
             _wheelAccX += dx * WHEEL_SCALE;
             int emitY = 0;
@@ -875,7 +917,11 @@ public static class PaneDeckWinInput {
             List<INPUT> list = new List<INPUT>(2);
             if (emitY != 0) list.Add(MakeMouse(0, 0, unchecked((uint)emitY), MOUSEEVENTF_WHEEL));
             if (emitX != 0) list.Add(MakeMouse(0, 0, unchecked((uint)emitX), MOUSEEVENTF_HWHEEL));
-            SendInputsLocked(list);
+            if (!SendInputsLocked(list)) {
+                _wheelAccY = prevAccY;
+                _wheelAccX = prevAccX;
+                return;
+            }
             ArmDeadmanLocked();
         }
     }
@@ -886,18 +932,29 @@ public static class PaneDeckWinInput {
         if (!TryMakeButtonInput(btn, down == 1, out mi)) return;
         lock (_stateLock) {
             List<INPUT> list = new List<INPUT>(10);
+            byte explicitMask = ExplicitModMaskLocked();
+            byte nextSynth = _heldSyntheticMods;
             if (down == 1) {
-                SyncSyntheticModsForPressLocked(mods, list);
+                nextSynth = PressSynthModsIntoListLocked(mods, explicitMask, nextSynth, list);
                 list.Add(mi);
+                if (!SendInputsLocked(list)) return;
+                _heldSyntheticMods = nextSynth;
                 _heldButtons.Add(btn);
+                byte btnSynth = (byte)(mods & ~explicitMask);
+                if (btnSynth != 0) _btnSynthMods[btn] = btnSynth;
+                else _btnSynthMods.Remove(btn);
             } else {
                 list.Add(mi);
+                byte prevSynth = 0;
+                _btnSynthMods.TryGetValue(btn, out prevSynth);
+                byte stillNeeded = ActiveRequiredSynthModsLocked(false, 0, true, btn, explicitMask);
+                byte releaseMask = (byte)((prevSynth | mods) & ~stillNeeded & ~explicitMask);
+                nextSynth = ReleaseSynthModsIntoListLocked(releaseMask, nextSynth, list);
+                if (!SendInputsLocked(list)) return;
+                _heldSyntheticMods = nextSynth;
                 _heldButtons.Remove(btn);
-                if (_heldButtons.Count == 0) {
-                    ReleaseAllSyntheticModsLocked(list);
-                }
+                _btnSynthMods.Remove(btn);
             }
-            SendInputsLocked(list);
             ArmDeadmanLocked();
         }
     }
@@ -910,30 +967,63 @@ public static class PaneDeckWinInput {
         uint flags = (IsExtendedHid(hid) ? KEYEVENTF_EXTENDEDKEY : 0u) | (down == 0 ? KEYEVENTF_KEYUP : 0u);
         lock (_stateLock) {
             List<INPUT> list = new List<INPUT>(10);
+            byte explicitMask = ExplicitModMaskLocked();
+            byte nextSynth = _heldSyntheticMods;
             if (isModHid) {
                 byte modBit = (byte)(1 << (hid - 0xE0));
                 if (down == 1) {
-                    bool alreadySynth = (_heldSyntheticMods & modBit) != 0;
-                    _heldSyntheticMods &= (byte)~modBit;
-                    bool newlyAdded = _heldHids.Add(hid);
+                    byte otherMods = (byte)(mods & ~modBit);
+                    nextSynth = PressSynthModsIntoListLocked(otherMods, explicitMask, nextSynth, list);
+                    bool alreadySynth = (nextSynth & modBit) != 0;
+                    nextSynth &= (byte)~modBit;
+                    bool newlyAdded = !_heldHids.Contains(hid);
                     if (!alreadySynth && newlyAdded) {
                         list.Add(MakeKey(vk, 0, flags));
                     }
+                    if (!SendInputsLocked(list)) return;
+                    _heldSyntheticMods = nextSynth;
+                    _heldHids.Add(hid);
+                    ClearModBitFromSynthDictsLocked(modBit);
+                    byte nextExplicit = (byte)(explicitMask | modBit);
+                    byte synthForMod = (byte)(otherMods & ~nextExplicit);
+                    if (synthForMod != 0) _keySynthMods[hid] = synthForMod;
+                    else _keySynthMods.Remove(hid);
                 } else {
-                    _heldHids.Remove(hid);
-                    _heldSyntheticMods &= (byte)~modBit;
+                    byte nextExplicit = (byte)(explicitMask & ~modBit);
+                    nextSynth &= (byte)~modBit;
                     list.Add(MakeKey(vk, 0, flags));
+                    byte prevSynth = 0;
+                    _keySynthMods.TryGetValue(hid, out prevSynth);
+                    byte stillNeeded = (byte)(ActiveRequiredSynthModsLocked(true, hid, false, 0, nextExplicit) & ~modBit);
+                    byte releaseMask = (byte)((prevSynth | (mods & ~modBit)) & ~stillNeeded & ~nextExplicit);
+                    nextSynth = ReleaseSynthModsIntoListLocked(releaseMask, nextSynth, list);
+                    if (!SendInputsLocked(list)) return;
+                    _heldSyntheticMods = nextSynth;
+                    _heldHids.Remove(hid);
+                    _keySynthMods.Remove(hid);
+                    ClearModBitFromSynthDictsLocked(modBit);
                 }
             } else if (down == 1) {
-                SyncSyntheticModsForPressLocked(mods, list);
+                nextSynth = PressSynthModsIntoListLocked(mods, explicitMask, nextSynth, list);
                 list.Add(MakeKey(vk, 0, flags));
+                if (!SendInputsLocked(list)) return;
+                _heldSyntheticMods = nextSynth;
                 _heldHids.Add(hid);
+                byte keySynth = (byte)(mods & ~explicitMask);
+                if (keySynth != 0) _keySynthMods[hid] = keySynth;
+                else _keySynthMods.Remove(hid);
             } else {
                 list.Add(MakeKey(vk, 0, flags));
+                byte prevSynth = 0;
+                _keySynthMods.TryGetValue(hid, out prevSynth);
+                byte stillNeeded = ActiveRequiredSynthModsLocked(true, hid, false, 0, explicitMask);
+                byte releaseMask = (byte)((prevSynth | mods) & ~stillNeeded & ~explicitMask);
+                nextSynth = ReleaseSynthModsIntoListLocked(releaseMask, nextSynth, list);
+                if (!SendInputsLocked(list)) return;
+                _heldSyntheticMods = nextSynth;
                 _heldHids.Remove(hid);
-                ReleaseAllSyntheticModsLocked(list);
+                _keySynthMods.Remove(hid);
             }
-            SendInputsLocked(list);
             ArmDeadmanLocked();
         }
     }
@@ -952,7 +1042,7 @@ public static class PaneDeckWinInput {
                 list.Add(MakeKey(0, code, KEYEVENTF_UNICODE));
                 list.Add(MakeKey(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
             }
-            SendInputsLocked(list);
+            if (!SendInputsLocked(list)) return false;
             ArmDeadmanLocked();
         }
         return true;
@@ -970,8 +1060,9 @@ public static class PaneDeckWinInput {
                 ushort vk = HidToWinVk(hids[i]);
                 if (vk != 0) list.Add(MakeKey(vk, 0, KEYEVENTF_KEYUP | (IsExtendedHid(hids[i]) ? KEYEVENTF_EXTENDEDKEY : 0u)));
             }
-            SendInputsLocked(list);
-            ArmDeadmanLocked();
+            if (SendInputsLocked(list)) {
+                ArmDeadmanLocked();
+            }
         }
     }
 
@@ -1209,16 +1300,35 @@ public static class PaneDeckWinInput {
         return true;
     }
 
-    private static void DispatchTextJsonFrame(byte[] payload) {
+    private static bool TryParseTextJsonObject(byte[] payload, out Dictionary<string, object> msg) {
+        msg = null;
         string txt;
         try {
             txt = _strictUtf8.GetString(payload);
         } catch {
-            return;
+            return false;
         }
-        Dictionary<string, object> msg;
         StrictJsonParser parser = new StrictJsonParser(txt);
-        if (!parser.TryParseRootObject(out msg)) return;
+        return parser.TryParseRootObject(out msg);
+    }
+
+    private static bool IsTextReleaseJsonFrame(byte[] payload) {
+        Dictionary<string, object> msg;
+        if (!TryParseTextJsonObject(payload, out msg)) return false;
+        object rawType;
+        if (!msg.TryGetValue("type", out rawType) || !(rawType is string)) return false;
+        string msgType = (string)rawType;
+        if (msgType == "release_all") return true;
+        if (msgType == "key" || msgType == "mouse_btn") {
+            bool down;
+            return TryGetStrictBool(msg, "down", out down) && !down;
+        }
+        return false;
+    }
+
+    private static void DispatchTextJsonFrame(byte[] payload) {
+        Dictionary<string, object> msg;
+        if (!TryParseTextJsonObject(payload, out msg)) return;
 
         object rawType;
         if (!msg.TryGetValue("type", out rawType) || !(rawType is string)) return;
@@ -1428,15 +1538,12 @@ public static class PaneDeckWinInput {
                     }
 
                     byte[] payload = ms.ToArray();
-                    if (res.MessageType == WebSocketMessageType.Text) {
-                        DispatchTextJsonFrame(payload);
-                        continue;
-                    }
-
-                    bool isReleaseFrame =
-                        (payload.Length == 1 && payload[0] == 0x14) ||
-                        (payload.Length == 5 && payload[0] == 0x10 && payload[2] == 0) ||
-                        (payload.Length == 7 && payload[0] == 0x11 && payload[3] == 0);
+                    bool isTextFrame = (res.MessageType == WebSocketMessageType.Text);
+                    bool isReleaseFrame = isTextFrame
+                        ? IsTextReleaseJsonFrame(payload)
+                        : (payload.Length == 1 && payload[0] == 0x14) ||
+                          (payload.Length == 5 && payload[0] == 0x10 && payload[2] == 0) ||
+                          (payload.Length == 7 && payload[0] == 0x11 && payload[3] == 0);
                     int nowTick = Environment.TickCount;
                     if (unchecked(nowTick - windowStart) >= 1000) {
                         windowStart = nowTick;
@@ -1447,6 +1554,10 @@ public static class PaneDeckWinInput {
                     }
                     if (!isReleaseFrame) {
                         windowFrames++;
+                    }
+                    if (isTextFrame) {
+                        DispatchTextJsonFrame(payload);
+                        continue;
                     }
                     DispatchBinaryFrame(payload, payload.Length);
                 }

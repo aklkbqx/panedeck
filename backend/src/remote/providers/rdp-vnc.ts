@@ -175,6 +175,11 @@ function createRdpSessionHandle(opts: {
  * Out-of-process loopback sidecar adapter for `guacd-rdp-vnc` (Apache-2.0) and `ironrdp-sidecar` (MIT/Apache-2.0).
  * Runs strictly server-side (no browser WASM execution, no OS passwords stored in config).
  */
+function defaultRdpVncPort(provider: string | undefined, hostOs: HostNode["os"]): number {
+  if (provider === "ironrdp-sidecar") return DEFAULT_RDP_PORT;
+  return hostOs === "macos" ? DEFAULT_VNC_PORT : DEFAULT_RDP_PORT;
+}
+
 export function createRdpVncProvider(deps: RdpVncProviderDeps = {}): RemoteProviderAdapter {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const wsFactory = deps.wsFactory ?? defaultGatewayWsFactory;
@@ -195,6 +200,11 @@ export function createRdpVncProvider(deps: RdpVncProviderDeps = {}): RemoteProvi
       const targetHost = resolveValidatedTargetHost(host, config);
       if (!targetHost) {
         return { ok: false as const, status: 400 as const, error: "invalid_target_host_ssrf_blocked" };
+      }
+      const fallbackPort = defaultRdpVncPort(host.remote?.provider, host.os);
+      const port = validateRemoteStreamPort(host.remote?.port, fallbackPort);
+      if (port === null) {
+        return { ok: false as const, status: 400 as const, error: "blocked_or_invalid_stream_port" };
       }
       return { ok: true as const };
     },
@@ -261,12 +271,7 @@ export function createRdpVncProvider(deps: RdpVncProviderDeps = {}): RemoteProvi
       if (!targetHost) {
         return { ok: false as const, error: "invalid_target_host_ssrf_blocked" };
       }
-      const fallbackPort =
-        params.provider === "ironrdp-sidecar"
-          ? DEFAULT_RDP_PORT
-          : params.host.os === "macos"
-            ? DEFAULT_VNC_PORT
-            : DEFAULT_RDP_PORT;
+      const fallbackPort = defaultRdpVncPort(params.provider, params.host.os);
       const port = validateRemoteStreamPort(params.remoteConfig.port, fallbackPort);
       if (port === null) {
         return { ok: false as const, error: "blocked_or_invalid_stream_port" };

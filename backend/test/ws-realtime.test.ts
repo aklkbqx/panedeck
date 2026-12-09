@@ -386,8 +386,9 @@ describe("Web RealtimeClient helpers", () => {
     (globalThis as unknown as { WebSocket: typeof FakeRealtimeWs }).WebSocket = FakeRealtimeWs;
 
     const statuses: RealtimeStatus[] = [];
+    const receivedEvents: Array<{ type: string; payload: Record<string, unknown> }> = [];
     const handle = subscribeRealtime({
-      onEvent: () => {},
+      onEvent: (type, payload) => receivedEvents.push({ type, payload }),
       onStatusChange: (s) => statuses.push(s),
     });
 
@@ -413,14 +414,30 @@ describe("Web RealtimeClient helpers", () => {
       expect(statuses.at(-1)).toBe("connected");
 
       const countBeforeStale = statuses.length;
-      // Stale ws1 events must be completely ignored without clearing timers or touching ws2
+      // Stale ws1 events and messages must be completely ignored without clearing timers or touching ws2
       ws1.onclose?.({ code: 1006, reason: "late_close" } as CloseEvent);
       ws1.onopen?.(new Event("open"));
+      ws1.onmessage?.({
+        data: JSON.stringify({ type: "state_changed", payload: { reason: "stale_ws1" } }),
+      } as MessageEvent);
 
       expect(statuses.length).toBe(countBeforeStale);
+      expect(receivedEvents.length).toBe(0);
       expect(statuses.at(-1)).toBe("connected");
       expect(ws1.readyState).toBe(FakeRealtimeWs.CLOSED);
       expect(ws2.readyState).toBe(FakeRealtimeWs.OPEN);
+
+      // Active ws2 delivers events normally, then is ignored once closed
+      ws2.onmessage?.({
+        data: JSON.stringify({ type: "state_changed", payload: { reason: "fresh_ws2" } }),
+      } as MessageEvent);
+      expect(receivedEvents).toEqual([{ type: "state_changed", payload: { reason: "fresh_ws2" } }]);
+
+      handle.close();
+      ws2.onmessage?.({
+        data: JSON.stringify({ type: "state_changed", payload: { reason: "after_close" } }),
+      } as MessageEvent);
+      expect(receivedEvents.length).toBe(1);
     } finally {
       handle.close();
       (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = origWs;

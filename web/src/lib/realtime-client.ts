@@ -278,7 +278,10 @@ class RealtimeWsSession implements RealtimeHandle {
       }
       this.heartbeat.start();
     };
-    socket.onmessage = (ev) => this.handleMessage(ev.data);
+    socket.onmessage = (ev) => {
+      if (this.closed || this.ws !== socket) return;
+      this.handleMessage(ev.data);
+    };
     socket.onclose = (ev) => this.handleClose(socket, ev);
   }
 

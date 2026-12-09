@@ -385,8 +385,9 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
   const setDefaultAudioOutput = async (
     deviceName: string
   ): Promise<{ ok: boolean; previous?: string; selected?: string; error?: string }> => {
-    const bin = resolveHwBin();
-    if (!bin) return { ok: false, error: "coreaudio_unavailable" };
+    if (!(opts?.ddc && !hasCustomExec) && !resolveHwBin()) {
+      return { ok: false, error: "coreaudio_unavailable" };
+    }
     const parsed = await callHwAudio(["audio-set-output", deviceName], 2500);
     if (!parsed) return { ok: false, error: "coreaudio_set_failed" };
     return parsed as { ok: boolean; previous?: string; selected?: string; error?: string };

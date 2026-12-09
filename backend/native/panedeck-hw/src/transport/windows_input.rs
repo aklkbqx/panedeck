@@ -507,14 +507,31 @@ fn build_win_inputs_for_cmd(
             let mod_bit = modifier_bit_for_hid(hid);
             if mod_bit != 0 {
                 if down {
-                    state.press_synth_mods(mods & !mod_bit, &mut list);
+                    let other_mods = mods & !mod_bit;
+                    state.press_synth_mods(other_mods, &mut list);
                     state.explicit_mods |= mod_bit;
                     state.clear_mod_bit_from_synth(mod_bit);
+                    let synth_for_mod = other_mods & !state.explicit_mods;
+                    if synth_for_mod != 0 {
+                        state.upsert_key_synth(hid, synth_for_mod);
+                    } else {
+                        state.key_synth.retain(|(k, _)| *k != hid);
+                    }
                     list.push(make_key(vk, 0, ext));
                 } else {
                     state.explicit_mods &= !mod_bit;
                     state.clear_mod_bit_from_synth(mod_bit);
                     list.push(make_key(vk, 0, ext | KEYEVENTF_KEYUP));
+                    let prev_synth = state
+                        .key_synth
+                        .iter()
+                        .position(|(k, _)| *k == hid)
+                        .map(|idx| state.key_synth.swap_remove(idx).1)
+                        .unwrap_or(0);
+                    let still_needed = state.active_synth_mods();
+                    let release_mask =
+                        (prev_synth | (mods & !mod_bit)) & !still_needed & !state.explicit_mods;
+                    WinInputState::release_mod_mask(release_mask, &mut list);
                 }
             } else if down {
                 state.press_synth_mods(mods, &mut list);
@@ -1106,5 +1123,77 @@ mod tests {
         );
         assert_eq!(mod_err, Err("sendinput_blocked"));
         assert_eq!(st.explicit_mods, 0);
+    }
+
+    #[test]
+    fn mod_hid_tracks_and_releases_synthetic_other_mods_on_keyup() {
+        let mut st = WinInputState::default();
+
+        // Press Right Shift (0xE5, mod_bit=0x20) with synthetic Left Ctrl (mods=0x01)
+        let (_, down_rshift) = build_win_inputs_for_cmd(
+            &mut st,
+            &InputCommand::Key { hid: 0xE5, mods: 0x01, down: true },
+            &[],
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(down_rshift.iter().any(|i| i.r#type == INPUT_KEYBOARD && as_key(i).w_vk == 0xA2 && (as_key(i).dw_flags & KEYEVENTF_KEYUP) == 0));
+        assert!(down_rshift.iter().any(|i| i.r#type == INPUT_KEYBOARD && as_key(i).w_vk == 0xA1 && (as_key(i).dw_flags & KEYEVENTF_KEYUP) == 0));
+        assert_eq!(st.active_synth_mods(), 0x01);
+
+        // Release Right Shift while no other key needs Ctrl -> releases BOTH Right Shift and synthetic Left Ctrl
+        let (_, up_rshift) = build_win_inputs_for_cmd(
+            &mut st,
+            &InputCommand::Key { hid: 0xE5, mods: 0, down: false },
+            &[],
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(up_rshift.iter().any(|i| i.r#type == INPUT_KEYBOARD && as_key(i).w_vk == 0xA1 && (as_key(i).dw_flags & KEYEVENTF_KEYUP) != 0));
+        assert!(up_rshift.iter().any(|i| i.r#type == INPUT_KEYBOARD && as_key(i).w_vk == 0xA2 && (as_key(i).dw_flags & KEYEVENTF_KEYUP) != 0));
+        assert_eq!(st.active_synth_mods(), 0);
+        assert_eq!(st.explicit_mods, 0);
+
+        // Shared synthetic Left Ctrl across Right Shift (0xE5) and 'A' (0x04): releasing 0xE5 keeps Ctrl held until 'A' releases
+        build_win_inputs_for_cmd(
+            &mut st,
+            &InputCommand::Key { hid: 0xE5, mods: 0x01, down: true },
+            &[],
+            None,
+            false,
+        )
+        .unwrap();
+        build_win_inputs_for_cmd(
+            &mut st,
+            &InputCommand::Key { hid: 0x04, mods: 0x01, down: true },
+            &[],
+            None,
+            false,
+        )
+        .unwrap();
+        let (_, up_rshift_shared) = build_win_inputs_for_cmd(
+            &mut st,
+            &InputCommand::Key { hid: 0xE5, mods: 0x01, down: false },
+            &[],
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(up_rshift_shared.iter().any(|i| i.r#type == INPUT_KEYBOARD && as_key(i).w_vk == 0xA1 && (as_key(i).dw_flags & KEYEVENTF_KEYUP) != 0));
+        assert!(!up_rshift_shared.iter().any(|i| i.r#type == INPUT_KEYBOARD && as_key(i).w_vk == 0xA2));
+        assert_eq!(st.active_synth_mods(), 0x01);
+
+        let (_, up_a) = build_win_inputs_for_cmd(
+            &mut st,
+            &InputCommand::Key { hid: 0x04, mods: 0, down: false },
+            &[],
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(up_a.iter().any(|i| i.r#type == INPUT_KEYBOARD && as_key(i).w_vk == 0xA2 && (as_key(i).dw_flags & KEYEVENTF_KEYUP) != 0));
+        assert_eq!(st.active_synth_mods(), 0);
     }
 }

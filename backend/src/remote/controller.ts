@@ -335,19 +335,24 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
         return { ok: false, status: 410, error: "session_closed" };
       }
       const iceServers = mintIceServers(opts.sid, rec.remoteSessionId);
-      const resumeRes = await rec.providerHandle
+      const handleBeforeResume = rec.providerHandle;
+      const resumeRes = await handleBeforeResume
         ?.resume(iceServers)
         .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : "resume_failed" }));
       if (isRecordClosed(rec) || !sessions.has(rec.remoteSessionId)) {
         return { ok: false, status: 410, error: "session_closed" };
       }
       if (resumeRes && !resumeRes.ok) {
-        rec.providerHandle = null;
+        if (handleBeforeResume && rec.providerHandle === handleBeforeResume) {
+          rec.providerHandle = null;
+        }
         if (resumeRes.error === "session_closed" || resumeRes.error === "gateway_session_closed") {
+          await handleBeforeResume?.close("provider_session_closed").catch(() => undefined);
           await revocation.terminateSession(rec, "provider_session_closed", WS_CLOSE_REMOTE_EXPIRED);
           deps.onSessionsChanged?.("provider_session_closed");
           return { ok: false, status: 410, error: "session_closed" };
         }
+        await handleBeforeResume?.close("resume_failed").catch(() => undefined);
       }
       const { ticket, expiresAtMs } = ticketStore.mint(rec, "resume");
       return {

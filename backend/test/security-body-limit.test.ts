@@ -185,4 +185,103 @@ describe("Chunked request body byte-cap & ticket rate-limit hardening", () => {
       rmSync(rootTmp, { recursive: true, force: true });
     }
   });
+
+  it("restricts CORS exposeHeaders, guards auth/host before body parse, and adds security headers on invalid JSON", async () => {
+    const cfg = tempCfg();
+    const rootTmp = join(
+      tmpdir(),
+      `panedeck-cors-parse-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    );
+    const auth = createAuthManager({
+      enabled: true,
+      configDir: join(rootTmp, "config"),
+      stateDir: join(rootTmp, "state"),
+      publicOrigin: "http://127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+    });
+    const app = createApp({
+      ddc: { run: async () => ({ ok: true }) },
+      kvm: makeMockKvm().controller,
+      audio: makeMockAudio().controller,
+      auth,
+      configPath: cfg,
+    });
+
+    try {
+      // 1. Access-Control-Expose-Headers must never reflect arbitrary or proxy request headers
+      const probeGet = await app.handle(
+        new Request("http://127.0.0.1/healthz", {
+          headers: {
+            Origin: "http://127.0.0.1",
+            "X-Real-IP": "192.0.2.10",
+            "X-Forwarded-Host": "internal.proxy.local",
+            "X-Audit-Probe-Header": "leak-test",
+          },
+        })
+      );
+      expect(probeGet.status).toBe(200);
+      const exposed = probeGet.headers.get("access-control-expose-headers") ?? "";
+      expect(exposed).toBe("Retry-After");
+      expect(exposed.toLowerCase()).not.toContain("x-real-ip");
+      expect(exposed.toLowerCase()).not.toContain("x-forwarded-host");
+      expect(exposed.toLowerCase()).not.toContain("x-audit-probe-header");
+
+      const probeOpts = await app.handle(
+        new Request("http://127.0.0.1/api/config", {
+          method: "OPTIONS",
+          headers: {
+            Origin: "http://127.0.0.1",
+            "Access-Control-Request-Method": "PUT",
+            "X-Audit-Probe-Header": "leak-test",
+          },
+        })
+      );
+      expect(probeOpts.status).toBe(204);
+      const optExposed = probeOpts.headers.get("access-control-expose-headers") ?? "";
+      expect(optExposed).toBe("Retry-After");
+      expect(optExposed.toLowerCase()).not.toContain("x-audit-probe-header");
+
+      // 2. Unauthenticated POST to protected /api/config must fail 401 BEFORE reading/parsing body stream
+      let chunksRead = 0;
+      const unauthStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            chunksRead++;
+            controller.enqueue(new TextEncoder().encode("{broken"));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const unauthRes = await app.handle(
+        new Request("http://127.0.0.1/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
+          body: unauthStream,
+        })
+      );
+      expect(unauthRes.status).toBe(401);
+      expect(chunksRead).toBe(0);
+      expect(unauthRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(unauthRes.headers.get("cache-control")).toBe("no-store");
+
+      // 3. Malformed JSON on public /api/auth/login returns 400 invalid_json WITH full security headers
+      const badJsonRes = await app.handle(
+        new Request("http://127.0.0.1/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
+          body: "{not-valid-json",
+        })
+      );
+      expect(badJsonRes.status).toBe(400);
+      expect(badJsonRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(badJsonRes.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      expect(badJsonRes.headers.get("cache-control")).toBe("no-store");
+      expect(await badJsonRes.json()).toEqual({ ok: false, error: "invalid_json" });
+    } finally {
+      auth.close();
+      rmSync(cfg, { force: true });
+      rmSync(rootTmp, { recursive: true, force: true });
+    }
+  });
 });

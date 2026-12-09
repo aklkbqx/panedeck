@@ -77,6 +77,26 @@ describe("PlatformAdapter cross-OS abstractions", () => {
     const switched = await adapter.setDefaultAudioOutput("Studio DAC");
     expect(switched.ok).toBe(true);
     expect(switched.selected).toBe("Studio DAC");
+
+    const ddcCalls: string[][] = [];
+    const diAdapter = createMacosPlatformAdapter({
+      hwBin: null,
+      ddc: {
+        run: async (args) => {
+          ddcCalls.push(args);
+          return { ok: true, previous: "Monitor Speakers", selected: args[1] };
+        },
+      },
+    });
+    const diSwitched = await diAdapter.setDefaultAudioOutput("Studio DAC");
+    expect(diSwitched).toEqual({ ok: true, previous: "Monitor Speakers", selected: "Studio DAC" });
+    expect(ddcCalls).toEqual([["audio-set-output", "Studio DAC"]]);
+
+    const unavailableAdapter = createMacosPlatformAdapter({ hwBin: null });
+    expect(await unavailableAdapter.setDefaultAudioOutput("Studio DAC")).toEqual({
+      ok: false,
+      error: "coreaudio_unavailable",
+    });
   });
 
   it("win32: parses PnP USB VID:PID, PowerShell audio inventory & schtasks KVM", async () => {

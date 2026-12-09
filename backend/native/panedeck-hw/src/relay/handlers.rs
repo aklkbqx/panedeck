@@ -274,7 +274,8 @@ fn extract_active_display_json<F: FnMut(&[String]) -> String>(
     if w == 0 || h == 0 {
         return None;
     }
-    let ratio = extract_json_field(&raw, "aspectRatio").unwrap_or_else(|| "16:9".to_string());
+    let ratio = extract_json_field(&raw, "aspectRatio")
+        .unwrap_or_else(|| crate::edid::derive_aspect_ratio(w, h).to_string());
     Some(format!(
         r#"{{"width":{},"height":{},"aspectRatio":{}}}"#,
         w,
@@ -414,5 +415,39 @@ mod tests {
         assert_eq!(st_h, 200);
         assert!(body_h.contains("\"activeDisplay\":{\"width\":5120,\"height\":1440,\"aspectRatio\":\"32:9\"}"), "{body_h}");
         assert_eq!(seen_args[0], vec!["displays", "--no-ddc-probe"]);
+    }
+
+    #[test]
+    fn remote_health_derives_aspect_ratio_when_display_omits_it() {
+        let cases = [
+            (5120u32, 1440u32, "32:9"),
+            (3440u32, 1440u32, "21:9"),
+            (1600u32, 1200u32, "16:10"),
+            (3840u32, 2160u32, "16:9"),
+        ];
+        for (w, h, expected_ratio) in cases {
+            let mut disp = |args: &[String]| -> String {
+                if args.first().map(|s| s.as_str()) == Some("display") {
+                    format!(r#"{{"ok":true,"pixelWidth":{w},"pixelHeight":{h}}}"#)
+                } else {
+                    r#"{"ok":true}"#.to_string()
+                }
+            };
+            let (status, body) = dispatch_authorized_route(
+                "GET",
+                "/remote/health",
+                "",
+                "",
+                RelayPolicy::default(),
+                &mut disp,
+            );
+            assert_eq!(status, 200);
+            assert!(
+                body.contains(&format!(
+                    "\"activeDisplay\":{{\"width\":{w},\"height\":{h},\"aspectRatio\":\"{expected_ratio}\"}}"
+                )),
+                "{body}"
+            );
+        }
     }
 }

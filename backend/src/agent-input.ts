@@ -245,7 +245,11 @@ function pushBoundedCommand(queue: string[][], cmd: string[]): void {
   queue.push(cmd);
 }
 
-export function createAgentInputStreamController(ddc: DdcRunner) {
+export function createAgentInputStreamController(
+  ddc: DdcRunner,
+  opts?: { deadmanMs?: number }
+) {
+  const deadmanMs = opts?.deadmanMs ?? 2000;
   const deadmanTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
   const heldInputs = new Set<string>();
   let activeWs: { key: object; close: () => void } | null = null;
@@ -276,16 +280,17 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
 
   const armDeadman = (key: object) => {
     clearTimer(key);
+    if (heldInputs.size === 0) return;
     deadmanTimers.set(
       key,
       setTimeout(() => {
         deadmanTimers.delete(key);
-        if (activeWs?.key !== key) return;
+        if (activeWs?.key !== key || heldInputs.size === 0) return;
         heldInputs.clear();
         pendingQueue = [];
         pushBoundedCommand(pendingQueue, ["input", "release-all"]);
         void kickDrain();
-      }, 2000)
+      }, deadmanMs)
     );
   };
 
@@ -300,8 +305,12 @@ export function createAgentInputStreamController(ddc: DdcRunner) {
           const next = pendingQueue.shift()!;
           const wsAtStart = activeWs?.key;
           await ddc.run(next).catch(() => undefined);
-          if (wsAtStart && activeWs?.key === wsAtStart && next[1] !== "release-all") {
-            armDeadman(wsAtStart);
+          if (wsAtStart && activeWs?.key === wsAtStart) {
+            if (next[1] !== "release-all" && heldInputs.size > 0) {
+              armDeadman(wsAtStart);
+            } else {
+              clearTimer(wsAtStart);
+            }
           }
         }
       } finally {

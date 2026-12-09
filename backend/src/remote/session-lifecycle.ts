@@ -359,6 +359,15 @@ export async function attachProviderToSession(opts: {
   }
   rec.state = "connecting";
   if (!adapter) return { ok: true };
+  let detached = false;
+  let attachedHandle: RemoteSessionRecord["providerHandle"] = null;
+  const isCurrentAttempt = (): boolean => {
+    if (detached || rec.state === "closed") return false;
+    if (attachedHandle !== null) {
+      return rec.providerHandle === attachedHandle;
+    }
+    return rec.signalSocket === socket && !isSuperseded?.() && !isSocketClosed?.();
+  };
   const opened = await adapter.openSession({
     remoteSessionId: rec.remoteSessionId,
     host: rec.host,
@@ -369,6 +378,7 @@ export async function attachProviderToSession(opts: {
     viewport: rec.viewport,
     preferredCodec: rec.remoteConfig.preferredCodec,
     onSignalMessage: (msg) => {
+      if (!isCurrentAttempt()) return;
       if (isDeferredAuthActive(rec.remoteSessionId)) {
         if (buf.length < MAX_BUFFERED_PRE_AUTH_FRAMES) buf.push({ kind: "json", msg });
         return;
@@ -376,6 +386,7 @@ export async function attachProviderToSession(opts: {
       safeSendSignalJson(rec.signalSocket, msg);
     },
     onBinaryMessage: (bytes) => {
+      if (!isCurrentAttempt()) return;
       if (isDeferredAuthActive(rec.remoteSessionId)) {
         if (buf.length < MAX_BUFFERED_PRE_AUTH_FRAMES) {
           buf.push({ kind: "binary", bytes: new Uint8Array(bytes) });
@@ -385,22 +396,23 @@ export async function attachProviderToSession(opts: {
       forwardProviderBinaryFrame(rec, bytes, idrRequested);
     },
     onTransportChanged: (nextTransport) => {
+      if (!isCurrentAttempt()) return;
       rec.transport = nextTransport;
       onSessionsChanged?.("transport_changed");
     },
     onClosed: (reason) => {
-      if (rec.state !== "closed") {
-        const msg = { type: "provider_closed", reason };
-        if (isDeferredAuthActive(rec.remoteSessionId)) {
-          if (buf.length < MAX_BUFFERED_PRE_AUTH_FRAMES) buf.push({ kind: "json", msg });
-        } else {
-          safeSendSignalJson(rec.signalSocket, msg);
-        }
-        onProviderClosed?.(reason);
+      if (!isCurrentAttempt()) return;
+      const msg = { type: "provider_closed", reason };
+      if (isDeferredAuthActive(rec.remoteSessionId)) {
+        if (buf.length < MAX_BUFFERED_PRE_AUTH_FRAMES) buf.push({ kind: "json", msg });
+      } else {
+        safeSendSignalJson(rec.signalSocket, msg);
       }
+      onProviderClosed?.(reason);
     },
   });
   if (!opened.ok) {
+    detached = true;
     discardPendingProviderFrames(rec.remoteSessionId, socket);
     safeSendSignalJson(socket, {
       type: "provider_unavailable",
@@ -411,20 +423,24 @@ export async function attachProviderToSession(opts: {
     return { ok: false, error: opened.error, detail: opened.detail };
   }
   if (isSessionClosed(rec)) {
+    detached = true;
     discardPendingProviderFrames(rec.remoteSessionId);
     await opened.handle.close("session_closed_during_open").catch(() => undefined);
     return { ok: false, error: "session_closed_during_open" };
   }
   if (rec.signalSocket !== socket || isSuperseded?.()) {
+    detached = true;
     discardPendingProviderFrames(rec.remoteSessionId, socket);
     await opened.handle.close("signal_replaced").catch(() => undefined);
     return { ok: false, error: "signal_replaced" };
   }
   if (isSocketClosed?.()) {
+    detached = true;
     discardPendingProviderFrames(rec.remoteSessionId, socket);
     await opened.handle.close("socket_closed_during_attach").catch(() => undefined);
     return { ok: false, error: "socket_closed_during_attach" };
   }
+  attachedHandle = opened.handle;
   rec.providerHandle = opened.handle;
   rec.transport = opened.handle.transport;
   return { ok: true };

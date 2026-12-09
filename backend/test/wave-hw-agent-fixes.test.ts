@@ -406,4 +406,50 @@ describe("Wave HW/Agent fixes (H6, H30-H37, C5, M13-M17)", () => {
       rmSync(sysTmp, { recursive: true, force: true });
     }
   });
+
+  test("agent-input only arms deadman release-all while keys or mouse buttons are held", async () => {
+    const calls: string[][] = [];
+    let releaseWaiter: (() => void) | null = null;
+    const ctrl = createAgentInputStreamController(
+      {
+        async run(args) {
+          calls.push(args);
+          if (args[1] === "release-all") {
+            releaseWaiter?.();
+            releaseWaiter = null;
+          }
+          return { ok: true };
+        },
+      } as DdcRunner,
+      { deadmanMs: 40 }
+    );
+    const wsKey = {};
+    ctrl.open(wsKey, () => undefined);
+
+    try {
+      // Idle pointer/wheel/ping without held keys or buttons must NOT trigger release-all after deadman window
+      await ctrl.message(wsKey, makeBinaryMouseRel(6, -3));
+      await ctrl.message(wsKey, { type: "wheel", dx: 0, dy: -2 });
+      await ctrl.message(wsKey, { type: "ping" });
+      await Bun.sleep(85);
+      expect(calls.some((c) => c[1] === "release-all")).toBe(false);
+
+      // Held key must trigger release-all if keyup is missing
+      const gotRelease = new Promise<void>((resolve) => {
+        releaseWaiter = resolve;
+      });
+      await ctrl.message(wsKey, { type: "key", hid: 4, mods: 0, down: true });
+      await gotRelease;
+      expect(calls.filter((c) => c[1] === "release-all").length).toBe(1);
+
+      // Press and release cleanly must clear deadman and NOT emit a spurious release-all
+      calls.length = 0;
+      await ctrl.message(wsKey, { type: "key", hid: 4, mods: 0, down: true });
+      await ctrl.message(wsKey, { type: "key", hid: 4, mods: 0, down: false });
+      await Bun.sleep(85);
+      expect(calls.some((c) => c[1] === "release-all")).toBe(false);
+    } finally {
+      ctrl.shutdown();
+    }
+  });
 });
