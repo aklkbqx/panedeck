@@ -121,6 +121,7 @@ interface AudioRuntimeCtx {
   pathExists: (path: string) => boolean;
   waitMs: (ms: number) => Promise<void>;
   fetchImpl: typeof fetch;
+  inspectLocalSockets?: PlatformAdapter["inspectLocalSockets"];
   inspectMacAudio: () => Promise<MacAudioDevices | null>;
   setMacOutput: (deviceName: string) => Promise<{ ok: boolean; previous?: string; selected?: string; error?: string }>;
   writeTextFile: (path: string, content: string) => void;
@@ -227,9 +228,20 @@ async function getAudioStatus(
 ): Promise<AudioStatus> {
   const useCache = !opts?.fresh;
   const effectiveHost = resolvePeerHostFromConfig(cfg.windowsHost, opts?.peerRelay);
+  const socketSnap = rt.inspectLocalSockets
+    ? await rt.inspectLocalSockets([cfg.serverPort, cfg.macUdpPort], { useCache })
+    : null;
   const [tcp, macReceiverRunning, windowsReachable, macDevs] = await Promise.all([
-    inspectAudioTcpPort(rt.exec, cfg.serverPort, effectiveHost, { useCache }),
-    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", { useCache }),
+    inspectAudioTcpPort(rt.exec, cfg.serverPort, effectiveHost, {
+      useCache,
+      inspectLocalSockets: rt.inspectLocalSockets,
+      snapshot: socketSnap,
+    }),
+    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", {
+      useCache,
+      inspectLocalSockets: rt.inspectLocalSockets,
+      snapshot: socketSnap,
+    }),
     probeAudioWindows(rt, cfg, opts?.peerRelay),
     rt.inspectMacAudio(),
   ]);
@@ -396,9 +408,19 @@ async function startAudioBridge(
 
   const effectiveHost = resolvePeerHostFromConfig(cfg.windowsHost, startOpts?.peerRelay);
   const resolvedPaths = resolveAudioRuntimePaths(rt.paths, cfg, rt.pathExists);
+  const socketSnap = rt.inspectLocalSockets
+    ? await rt.inspectLocalSockets([cfg.serverPort, cfg.macUdpPort], { useCache: false })
+    : null;
   const [tcpInitial, macUp, macDevs] = await Promise.all([
-    inspectAudioTcpPort(rt.exec, cfg.serverPort, effectiveHost),
-    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", { verifyProc: true }),
+    inspectAudioTcpPort(rt.exec, cfg.serverPort, effectiveHost, {
+      inspectLocalSockets: rt.inspectLocalSockets,
+      snapshot: socketSnap,
+    }),
+    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", {
+      verifyProc: true,
+      inspectLocalSockets: rt.inspectLocalSockets,
+      snapshot: socketSnap,
+    }),
     rt.inspectMacAudio(),
   ]);
   const aooUp = tcpInitial.listening;
@@ -440,7 +462,7 @@ async function startAudioBridge(
     );
     let aooReady = false;
     for (let i = 0; i < 12; i++) {
-      if ((await inspectAudioTcpPort(rt.exec, cfg.serverPort, "")).listening) {
+      if ((await inspectAudioTcpPort(rt.exec, cfg.serverPort, "", { inspectLocalSockets: rt.inspectLocalSockets })).listening) {
         aooReady = true;
         break;
       }
@@ -457,7 +479,14 @@ async function startAudioBridge(
       "dev.panedeck.audio-receiver"
     );
     for (let i = 0; i < 30; i++) {
-      if (await isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", { verifyProc: true })) break;
+      if (
+        await isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", {
+          verifyProc: true,
+          inspectLocalSockets: rt.inspectLocalSockets,
+        })
+      ) {
+        break;
+      }
       await rt.waitMs(250);
     }
   }
@@ -481,7 +510,15 @@ async function startAudioBridge(
     relayError = winRes.relayError;
     if (winRes.ok && effectiveHost) {
       for (let i = 0; i < 12; i++) {
-        if ((await inspectAudioTcpPort(rt.exec, cfg.serverPort, effectiveHost)).peerEstablished) break;
+        if (
+          (
+            await inspectAudioTcpPort(rt.exec, cfg.serverPort, effectiveHost, {
+              inspectLocalSockets: rt.inspectLocalSockets,
+            })
+          ).peerEstablished
+        ) {
+          break;
+        }
         await rt.waitMs(250);
       }
     }
@@ -529,9 +566,18 @@ async function stopAudioBridge(
   await restoreMacOutputFromLoopback(rt, cfg);
 
   if (stopOpts?.manual !== true) {
+    const stopSnap = rt.inspectLocalSockets
+      ? await rt.inspectLocalSockets([cfg.serverPort, cfg.macUdpPort], { useCache: false })
+      : null;
     const [aooTcp, macUp, procUp] = await Promise.all([
-      inspectAudioTcpPort(rt.exec, cfg.serverPort, ""),
-      isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus"),
+      inspectAudioTcpPort(rt.exec, cfg.serverPort, "", {
+        inspectLocalSockets: rt.inspectLocalSockets,
+        snapshot: stopSnap,
+      }),
+      isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", {
+        inspectLocalSockets: rt.inspectLocalSockets,
+        snapshot: stopSnap,
+      }),
       isMacAudioProcessRunning(rt.exec),
     ]);
     if (!aooTcp.listening && !macUp && !procUp) {
@@ -601,7 +647,7 @@ async function stopAudioBridge(
   await rt.waitMs(240);
 
   const [udpStillUp, pgrepSb] = await Promise.all([
-    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus"),
+    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", { inspectLocalSockets: rt.inspectLocalSockets }),
     rt.exec(["pgrep", "-f", "SonoBus.*--headless"], 1500),
   ]);
   if (udpStillUp || (pgrepSb.code === 0 && pgrepSb.stdout.length > 0)) {
@@ -609,7 +655,7 @@ async function stopAudioBridge(
     await rt.exec(["pkill", "-TERM", "-f", "SonoBus.*--headless"], 2000);
   }
   const [tcpStillUp, pgrepAoo] = await Promise.all([
-    inspectAudioTcpPort(rt.exec, cfg.serverPort, ""),
+    inspectAudioTcpPort(rt.exec, cfg.serverPort, "", { inspectLocalSockets: rt.inspectLocalSockets }),
     rt.exec(["pgrep", "-f", "aoo-lan-server"], 1500),
   ]);
   if (tcpStillUp.listening || (pgrepAoo.code === 0 && pgrepAoo.stdout.length > 0)) {
@@ -618,10 +664,19 @@ async function stopAudioBridge(
   }
   await rt.waitMs(160);
 
+  const afterSnap = rt.inspectLocalSockets
+    ? await rt.inspectLocalSockets([cfg.serverPort, cfg.macUdpPort], { useCache: false })
+    : null;
   const [udpAfterTerm, pgrepSbAfterTerm, tcpAfterTerm, pgrepAooAfterTerm] = await Promise.all([
-    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus"),
+    isAudioUdpBound(rt.exec, cfg.macUdpPort, "sonobus", {
+      inspectLocalSockets: rt.inspectLocalSockets,
+      snapshot: afterSnap,
+    }),
     rt.exec(["pgrep", "-f", "SonoBus.*--headless"], 1500),
-    inspectAudioTcpPort(rt.exec, cfg.serverPort, ""),
+    inspectAudioTcpPort(rt.exec, cfg.serverPort, "", {
+      inspectLocalSockets: rt.inspectLocalSockets,
+      snapshot: afterSnap,
+    }),
     rt.exec(["pgrep", "-f", "aoo-lan-server"], 1500),
   ]);
   let escalatedKill = false;
@@ -738,8 +793,13 @@ export function createAudioController(opts?: {
 }): AudioController {
   const exec = opts?.exec ?? execPlatformQuiet;
   const pathExists = opts?.exists ?? existsSync;
+  const hasCustomExecOrExists = Boolean(opts?.exec || opts?.exists);
   const platform = opts?.platformAdapter ?? createPlatformAdapter();
-  const coreAudio = createCoreAudioAdapters(platform, exec, pathExists, Boolean(opts?.exec || opts?.exists));
+  const coreAudio = createCoreAudioAdapters(platform, exec, pathExists, hasCustomExecOrExists);
+  const inspectLocalSockets =
+    platform.inspectLocalSockets && (!hasCustomExecOrExists || Boolean(opts?.platformAdapter?.inspectLocalSockets))
+      ? platform.inspectLocalSockets
+      : undefined;
 
   let actionQueue: Promise<void> = Promise.resolve();
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -759,6 +819,7 @@ export function createAudioController(opts?: {
     pathExists,
     waitMs: opts?.sleepMs ?? ((ms: number) => Bun.sleep(ms)),
     fetchImpl: opts?.fetchImpl ?? fetch,
+    inspectLocalSockets,
     inspectMacAudio: opts?.inspectMacAudio ?? coreAudio.inspectMacAudio,
     setMacOutput: opts?.setMacOutput ?? coreAudio.setMacOutput,
     writeTextFile:

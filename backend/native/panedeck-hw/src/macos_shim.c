@@ -3,10 +3,13 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <libproc.h>
 #include <limits.h>
 #include <math.h>
+#include <netinet/in.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -14,6 +17,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/proc_info.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -2007,6 +2012,230 @@ static int handle_input_cmd(int argc, const char * const *argv, JsonOut *j) {
     return 1;
 }
 
+#define MAX_NET_PORTS_FILTER 32
+#define MAX_NET_TCP_ENTRIES  128
+#define MAX_NET_UDP_ENTRIES  128
+
+typedef struct {
+    int pid;
+    char proc[2 * MAXCOMLEN + 1];
+    uint16_t local_port;
+    char remote_ip[INET6_ADDRSTRLEN];
+    uint16_t remote_port;
+    const char *state;
+} NetTcpEntry;
+
+typedef struct {
+    int pid;
+    char proc[2 * MAXCOMLEN + 1];
+    uint16_t local_port;
+} NetUdpEntry;
+
+static bool port_matches_filter(const uint16_t *filter, int filter_count, uint16_t port) {
+    if (port == 0) return false;
+    if (filter_count <= 0) return true;
+    for (int i = 0; i < filter_count; i++) {
+        if (filter[i] == port) return true;
+    }
+    return false;
+}
+
+static bool parse_ports_csv(const char *csv, uint16_t *out, int *out_count) {
+    *out_count = 0;
+    if (!csv || !csv[0]) return false;
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s", csv);
+    char *saveptr = NULL;
+    for (char *tok = strtok_r(buf, ",", &saveptr); tok != NULL; tok = strtok_r(NULL, ",", &saveptr)) {
+        uint16_t p = 0;
+        if (!parse_u16_strict(tok, &p) || p == 0) return false;
+        bool dup = false;
+        for (int i = 0; i < *out_count; i++) {
+            if (out[i] == p) { dup = true; break; }
+        }
+        if (!dup && *out_count < MAX_NET_PORTS_FILTER) {
+            out[(*out_count)++] = p;
+        }
+    }
+    return *out_count > 0;
+}
+
+static void format_in_sock_remote_ip(int family, const struct in_sockinfo *ini, char out[INET6_ADDRSTRLEN]) {
+    out[0] = '\0';
+    if (!ini) return;
+    if (family == AF_INET6 && (ini->insi_vflag & INI_IPV6) != 0) {
+        if (!inet_ntop(AF_INET6, &ini->insi_faddr.ina_6, out, INET6_ADDRSTRLEN)) {
+            out[0] = '\0';
+            return;
+        }
+        if (strncmp(out, "::ffff:", 7) == 0) {
+            memmove(out, out + 7, strlen(out + 7) + 1);
+        }
+        return;
+    }
+    if (family == AF_INET || (ini->insi_vflag & INI_IPV4) != 0) {
+        if (!inet_ntop(AF_INET, &ini->insi_faddr.ina_46.i46a_addr4, out, INET6_ADDRSTRLEN)) {
+            out[0] = '\0';
+        }
+    }
+}
+
+static int handle_net_ports_cmd(int argc, const char * const *argv, JsonOut *j) {
+    uint16_t filter[MAX_NET_PORTS_FILTER];
+    int filter_count = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--ports") == 0) {
+            if (i + 1 >= argc || !parse_ports_csv(argv[i + 1], filter, &filter_count)) {
+                jputs(j, "{\"ok\":false,\"error\":\"invalid_ports_filter\"}");
+                return 2;
+            }
+            i++;
+        }
+    }
+
+    uid_t my_uid = getuid();
+    int est_bytes = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    size_t pid_cap = est_bytes > 0 ? ((size_t)est_bytes / sizeof(pid_t)) + 128 : 1024;
+    if (pid_cap > 16384) pid_cap = 16384;
+    pid_t *pids = (pid_t *)calloc(pid_cap, sizeof(pid_t));
+    if (!pids) {
+        jputs(j, "{\"ok\":false,\"error\":\"oom_pids\"}");
+        return 1;
+    }
+
+    int list_bytes = proc_listpids(PROC_ALL_PIDS, 0, pids, (int)(pid_cap * sizeof(pid_t)));
+    size_t pid_count = list_bytes > 0 ? (size_t)list_bytes / sizeof(pid_t) : 0;
+
+    size_t fd_cap = 512;
+    struct proc_fdinfo *fds = (struct proc_fdinfo *)malloc(fd_cap * sizeof(struct proc_fdinfo));
+    NetTcpEntry *tcps = (NetTcpEntry *)calloc(MAX_NET_TCP_ENTRIES, sizeof(NetTcpEntry));
+    NetUdpEntry *udps = (NetUdpEntry *)calloc(MAX_NET_UDP_ENTRIES, sizeof(NetUdpEntry));
+    if (!fds || !tcps || !udps) {
+        free(pids);
+        free(fds);
+        free(tcps);
+        free(udps);
+        jputs(j, "{\"ok\":false,\"error\":\"oom_sockets\"}");
+        return 1;
+    }
+
+    int tcp_count = 0;
+    int udp_count = 0;
+
+    for (size_t p_idx = 0; p_idx < pid_count; p_idx++) {
+        pid_t pid = pids[p_idx];
+        if (pid <= 0) continue;
+
+        struct proc_bsdinfo bsd;
+        memset(&bsd, 0, sizeof(bsd));
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd)) != (int)sizeof(bsd)) {
+            continue;
+        }
+        if (bsd.pbi_uid != my_uid) continue;
+
+        char pname[2 * MAXCOMLEN + 1];
+        if (bsd.pbi_name[0]) {
+            snprintf(pname, sizeof(pname), "%.*s", (int)sizeof(bsd.pbi_name), bsd.pbi_name);
+        } else {
+            snprintf(pname, sizeof(pname), "%.*s", (int)sizeof(bsd.pbi_comm), bsd.pbi_comm);
+        }
+
+        int need_fd_bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+        if (need_fd_bytes <= 0) continue;
+        size_t need_fds = (size_t)need_fd_bytes / sizeof(struct proc_fdinfo) + 16;
+        if (need_fds > 32768) need_fds = 32768;
+        if (need_fds > fd_cap) {
+            struct proc_fdinfo *next_fds = (struct proc_fdinfo *)realloc(fds, need_fds * sizeof(struct proc_fdinfo));
+            if (!next_fds) continue;
+            fds = next_fds;
+            fd_cap = need_fds;
+        }
+
+        int fd_bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, (int)(fd_cap * sizeof(struct proc_fdinfo)));
+        if (fd_bytes <= 0) continue;
+        size_t nfds = (size_t)fd_bytes / sizeof(struct proc_fdinfo);
+
+        for (size_t f_idx = 0; f_idx < nfds; f_idx++) {
+            if (fds[f_idx].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+            struct socket_fdinfo sinfo;
+            memset(&sinfo, 0, sizeof(sinfo));
+            int sr = proc_pidfdinfo(
+                pid,
+                fds[f_idx].proc_fd,
+                PROC_PIDFDSOCKETINFO,
+                &sinfo,
+                (int)sizeof(sinfo)
+            );
+            if (sr != (int)sizeof(sinfo)) continue;
+
+            int fam = sinfo.psi.soi_family;
+            if (fam != AF_INET && fam != AF_INET6) continue;
+
+            if (sinfo.psi.soi_kind == SOCKINFO_TCP) {
+                if (tcp_count >= MAX_NET_TCP_ENTRIES) continue;
+                const struct tcp_sockinfo *tp = &sinfo.psi.soi_proto.pri_tcp;
+                const char *st_label = NULL;
+                if (tp->tcpsi_state == TSI_S_LISTEN) st_label = "LISTEN";
+                else if (tp->tcpsi_state == TSI_S_ESTABLISHED) st_label = "ESTABLISHED";
+                else continue;
+
+                uint16_t lport = ntohs((uint16_t)tp->tcpsi_ini.insi_lport);
+                if (!port_matches_filter(filter, filter_count, lport)) continue;
+
+                NetTcpEntry *e = &tcps[tcp_count++];
+                e->pid = (int)pid;
+                snprintf(e->proc, sizeof(e->proc), "%s", pname);
+                e->local_port = lport;
+                format_in_sock_remote_ip(fam, &tp->tcpsi_ini, e->remote_ip);
+                e->remote_port = ntohs((uint16_t)tp->tcpsi_ini.insi_fport);
+                e->state = st_label;
+            } else if (sinfo.psi.soi_kind == SOCKINFO_IN && sinfo.psi.soi_protocol == IPPROTO_UDP) {
+                if (udp_count >= MAX_NET_UDP_ENTRIES) continue;
+                uint16_t lport = ntohs((uint16_t)sinfo.psi.soi_proto.pri_in.insi_lport);
+                if (!port_matches_filter(filter, filter_count, lport)) continue;
+                bool dup_udp = false;
+                for (int u = 0; u < udp_count; u++) {
+                    if (udps[u].pid == (int)pid && udps[u].local_port == lport) {
+                        dup_udp = true;
+                        break;
+                    }
+                }
+                if (dup_udp) continue;
+                NetUdpEntry *e = &udps[udp_count++];
+                e->pid = (int)pid;
+                snprintf(e->proc, sizeof(e->proc), "%s", pname);
+                e->local_port = lport;
+            }
+        }
+    }
+
+    jputs(j, "{\"ok\":true,\"via\":\"libproc\",\"tcp\":[");
+    for (int i = 0; i < tcp_count; i++) {
+        if (i > 0) jputs(j, ",");
+        jprintf(j, "{\"pid\":%d,\"proc\":", tcps[i].pid);
+        jesc(j, tcps[i].proc);
+        jprintf(j, ",\"localPort\":%u,\"remoteIp\":", (unsigned)tcps[i].local_port);
+        jesc(j, tcps[i].remote_ip);
+        jprintf(j, ",\"remotePort\":%u,\"state\":", (unsigned)tcps[i].remote_port);
+        jesc(j, tcps[i].state);
+        jputs(j, "}");
+    }
+    jputs(j, "],\"udp\":[");
+    for (int i = 0; i < udp_count; i++) {
+        if (i > 0) jputs(j, ",");
+        jprintf(j, "{\"pid\":%d,\"proc\":", udps[i].pid);
+        jesc(j, udps[i].proc);
+        jprintf(j, ",\"localPort\":%u}", (unsigned)udps[i].local_port);
+    }
+    jputs(j, "]}");
+
+    free(pids);
+    free(fds);
+    free(tcps);
+    free(udps);
+    return 0;
+}
+
 static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, JsonOut *j) {
     if (argc < 1 || !argv || !argv[0]) {
         jputs(j, "{\"ok\":false,\"error\":\"missing_command\"}");
@@ -2016,6 +2245,9 @@ static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, Jso
     const char *cmd = argv[0];
     if (strcmp(cmd, "audio-devices") == 0 || strcmp(cmd, "audio-set-output") == 0) {
         return handle_audio_cmds(argc, argv, j);
+    }
+    if (strcmp(cmd, "net-ports") == 0) {
+        return handle_net_ports_cmd(argc, argv, j);
     }
     if (strcmp(cmd, "input") == 0) {
         return handle_input_cmd(argc, argv, j);

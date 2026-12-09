@@ -339,6 +339,7 @@ export function createBridgeRoutes(ctx: BridgeRouteContext) {
       }
       const mode = modeRaw as CursorLockMode;
       const target = targetRaw as CursorTargetScreen;
+      const startedAt = Date.now();
       const config = store.read();
       const res = await kvm.setCursorLock(mode, config.split, config.peerRelay, target);
       if (!res.ok) set.status = 502;
@@ -347,6 +348,29 @@ export function createBridgeRoutes(ctx: BridgeRouteContext) {
         config.modules.kvmProvider !== "deskflow"
           ? await kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
           : await kvm.getStatus(config.split, undefined, config.peerRelay);
+      const durationMs = Date.now() - startedAt;
+      const activeScreen = res.gameLock?.activeScreen ?? kvmStatus.gameLock?.activeScreen ?? null;
+      const lockedScreen = res.gameLock?.lockedScreen ?? kvmStatus.gameLock?.lockedScreen ?? null;
+      const lockedNow = Boolean(res.gameLock?.locked ?? kvmStatus.gameLock?.locked);
+      ctx.logger.record({
+        level: res.ok ? "info" : "warn",
+        category: "kvm",
+        action: "kvm.cursor_lock",
+        ok: res.ok,
+        durationMs,
+        message: res.ok
+          ? `KVM cursor ${lockedNow ? "locked" : "unlocked"} (mode=${mode}, target=${target}${activeScreen ? `, screen=${activeScreen}` : ""})`
+          : `KVM cursor lock failed (mode=${mode}, target=${target}): ${res.error ?? "cursor_lock_failed"}`,
+        meta: {
+          mode,
+          target,
+          activeScreen,
+          lockedScreen,
+          locked: lockedNow,
+          manualOverride: res.gameLock?.manualOverride ?? kvmStatus.gameLock?.manualOverride ?? null,
+          ...(res.error ? { error: res.error } : {}),
+        },
+      });
       ctx.emitEvent("kvm_changed", { action: "cursor_lock", mode, target, kvm: kvmStatus });
       ctx.emitEvent("state_changed", { reason: "kvm_cursor_lock", mode, target });
       return {

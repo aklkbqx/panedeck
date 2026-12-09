@@ -7,6 +7,7 @@ import {
   type PeerRelayConfig,
   type SplitModeConfig,
 } from "./config";
+import type { LocalTcpSocket, LocalUdpSocket } from "./platform/types";
 
 export const DESKFLOW_SWITCH_DELAY_MS = 250;
 export const DESKFLOW_SWITCH_CORNER_PX = 24;
@@ -332,14 +333,57 @@ export type NetstatExecFn = (
 ) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 const NETSTAT_SNAPSHOT_TTL_MS = 500;
+const DARWIN_EMPTY_NETSTAT_TTL_MS = 30_000;
 const netstatSnapshotCache = new WeakMap<
   NetstatExecFn,
   Map<"tcp" | "udp", { stdout: string; at: number }>
 >();
+const darwinEmptyNetstatCache = new WeakMap<NetstatExecFn, Map<"tcp" | "udp", number>>();
+
+/** Matches TCP LISTEN and peer ESTABLISHED state from a native libproc socket snapshot. */
+export function matchLocalTcpSockets(
+  tcp: LocalTcpSocket[],
+  port: number,
+  peerHost: string
+): { listening: boolean; peerEstablished: boolean } {
+  let listening = false;
+  let peerEstablished = false;
+  const cleanHost = peerHost.trim().replace(/^::ffff:/i, "");
+  for (const sock of tcp) {
+    if (sock.localPort !== port) continue;
+    if (sock.state === "LISTEN") {
+      listening = true;
+    } else if (sock.state === "ESTABLISHED" && cleanHost) {
+      const remote = sock.remoteIp.trim().replace(/^::ffff:/i, "");
+      if (remote === cleanHost) peerEstablished = true;
+    }
+  }
+  return { listening, peerEstablished };
+}
+
+/** Matches bound UDP local port (and optional process name substring) from a native libproc socket snapshot. */
+export function matchLocalUdpSockets(
+  udp: LocalUdpSocket[],
+  port: number,
+  procHint = "",
+  verifyProc = false
+): boolean {
+  const cleanHint = procHint.trim().toLowerCase();
+  for (const sock of udp) {
+    if (sock.localPort !== port) continue;
+    if (verifyProc && cleanHint) {
+      if (sock.proc.toLowerCase().includes(cleanHint)) return true;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Clears cached netstat/ss output for an executor after local bridge start/stop mutations. */
 export function invalidateNetstatSnapshotCache(exec: NetstatExecFn): void {
   netstatSnapshotCache.delete(exec);
+  darwinEmptyNetstatCache.delete(exec);
 }
 
 /** Resolves effective peer hostname from explicit config or enabled Peer Relay URL. */
@@ -378,19 +422,37 @@ export async function readNetstatSnapshot(
     if (cached && Date.now() - cached.at < NETSTAT_SNAPSHOT_TTL_MS) {
       return cached.stdout;
     }
+    const emptyAt = darwinEmptyNetstatCache.get(exec)?.get(proto);
+    if (emptyAt && Date.now() - emptyAt < DARWIN_EMPTY_NETSTAT_TTL_MS) {
+      return null;
+    }
   }
 
   const ssCmd = proto === "tcp" ? ["ss", "-Htan"] : ["ss", "-Huan"];
   const netstatCmd = ["netstat", "-an", "-p", proto];
-  const cmds = process.platform === "linux" ? [ssCmd, netstatCmd] : [netstatCmd, ssCmd];
+  // macOS has no `ss`; skip trying it to save a doomed spawn on fallback.
+  const cmds = process.platform === "linux" ? [ssCmd, netstatCmd] : [netstatCmd];
 
   let stdout: string | null = null;
+  let emptyDarwinNetstat = false;
   for (const cmd of cmds) {
     const res = await exec(cmd, 2000);
     if (res.code === 0 && res.stdout) {
       stdout = res.stdout;
       break;
     }
+    if (process.platform === "darwin" && cmd[0] === "netstat" && res.code === 0 && !res.stdout) {
+      emptyDarwinNetstat = true;
+    }
+  }
+
+  if (emptyDarwinNetstat && opts?.useCache) {
+    let emptyByProto = darwinEmptyNetstatCache.get(exec);
+    if (!emptyByProto) {
+      emptyByProto = new Map();
+      darwinEmptyNetstatCache.set(exec, emptyByProto);
+    }
+    emptyByProto.set(proto, Date.now());
   }
 
   if (stdout !== null && opts?.useCache) {

@@ -583,7 +583,7 @@ export function createRemotePrimaryDeps(opts: {
           ...(split ? { split } : {}),
           ...(peerRelay ? { peerRelay } : {}),
         },
-        timeoutMs: 3000,
+        timeoutMs: 6500,
       });
       if (res.ok && res.data) return res.data;
       return {

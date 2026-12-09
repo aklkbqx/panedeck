@@ -78,7 +78,7 @@ export async function pushCursorAcrossEdge(
     const goRight = opts.layout !== "mac-right";
     await ddc.run(["input", "mouse-abs", goRight ? "65535" : "0", "32768", "0"]);
     const dx = goRight ? "25" : "-25";
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 12; i++) {
       await ddc.run(["input", "mouse-rel", dx, "0"]);
       await opts.waitMs(45);
     }
@@ -127,12 +127,15 @@ export async function executeZeroRestartCursorControl(opts: {
   const desiredScreen = target === "mac" ? macName : target === "windows" ? winName : st.activeScreen;
 
   if (desiredScreen !== st.activeScreen) {
+    let unlockedTemporarily = false;
     if (st.locked) {
       const unlockTapped = await sendPanedeckKeyTap(ddc, HID_F14, waitMs);
       if (!unlockTapped) {
         return { ok: false, activeScreen: st.activeScreen, locked: st.locked, error: "hotkey_unlock_failed" };
       }
+      unlockedTemporarily = true;
       await pollLogCondition(6, 45, waitMs, () => !readState().locked);
+      st = readState();
     }
 
     const switchHid = desiredScreen === macName ? HID_F13 : HID_F15;
@@ -144,6 +147,11 @@ export async function executeZeroRestartCursorControl(opts: {
     }
     st = readState();
     if (!switched && st.activeScreen !== desiredScreen) {
+      if (unlockedTemporarily && targetLocked && !st.locked) {
+        await sendPanedeckKeyTap(ddc, HID_F14, waitMs);
+        await pollLogCondition(4, 45, waitMs, () => readState().locked);
+        st = readState();
+      }
       return { ok: false, activeScreen: st.activeScreen, locked: st.locked, error: "screen_switch_failed" };
     }
   }

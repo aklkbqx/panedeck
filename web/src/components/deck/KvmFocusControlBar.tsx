@@ -95,6 +95,35 @@ export function KvmFocusControlBar({
       ? t("bridges.gameLockLockedProc", { proc: gameLock.processName })
       : t("bridges.cursorLockAutoBtn");
 
+  const hostLockDefs: Array<{
+    key: "mac" | "windows";
+    shortLabel: string;
+    fullLabel: string;
+    active: boolean;
+    canSelect: boolean;
+    hint: string;
+  }> = [
+    {
+      key: "mac",
+      shortLabel: t("bridges.usbMac"),
+      fullLabel: macLabel,
+      active: isManualLock && activeHost === "mac",
+      canSelect: true,
+      hint: t("bridges.cursorLockHostHint", { host: macLabel }),
+    },
+    {
+      key: "windows",
+      shortLabel: t("bridges.usbWin"),
+      fullLabel: winLabel,
+      active: isManualLock && activeHost === "windows",
+      canSelect: connected,
+      hint: connected
+        ? t("bridges.cursorLockHostHint", { host: winLabel })
+        : t("bridges.controlTargetOfflineHint", { host: winLabel }),
+    },
+  ];
+  const orderedHostLocks = layout === "mac-right" ? [hostLockDefs[1]!, hostLockDefs[0]!] : hostLockDefs;
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
       <div className="flex min-w-0 items-center gap-1.5">
@@ -155,22 +184,25 @@ export function KvmFocusControlBar({
           </button>
         </HintTooltip>
 
-        <HintTooltip content={t("bridges.cursorLockManualHint")}>
-          <button
-            type="button"
-            disabled={busyOrDisabled}
-            aria-pressed={isManualLock}
-            onClick={() => onSetCursorLock("on", "current")}
-            className={`inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-45 ${
-              isManualLock
-                ? "bg-signal/18 text-signal shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
-                : "text-ink-3 hover:text-ink-2"
-            }`}
-          >
-            <Lock className={`h-2.5 w-2.5 shrink-0 ${isManualLock ? "text-signal" : "text-ink-3"}`} />
-            <span>{t("bridges.cursorLockManualBtn")}</span>
-          </button>
-        </HintTooltip>
+        {orderedHostLocks.map((hl) => (
+          <HintTooltip key={hl.key} content={hl.hint}>
+            <button
+              type="button"
+              disabled={busyOrDisabled || !hl.canSelect}
+              aria-pressed={hl.active}
+              aria-label={t("bridges.cursorLockHostAria", { host: hl.fullLabel })}
+              onClick={() => onSetCursorLock("on", hl.key)}
+              className={`inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-45 ${
+                hl.active
+                  ? "bg-signal/18 text-signal shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
+                  : "text-ink-3 hover:text-ink-2"
+              }`}
+            >
+              <Lock className={`h-2.5 w-2.5 shrink-0 ${hl.active ? "text-signal" : "text-ink-3"}`} />
+              <span>{hl.shortLabel}</span>
+            </button>
+          </HintTooltip>
+        ))}
 
         <HintTooltip content={t("bridges.cursorLockFreeHint")}>
           <button

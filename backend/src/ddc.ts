@@ -176,6 +176,7 @@ const FAST_LANE_CMDS = new Set([
   "mirror",
   "audio-devices",
   "audio-set-output",
+  "net-ports",
 ]);
 
 function isFastLaneArgs(args: string[]): boolean {

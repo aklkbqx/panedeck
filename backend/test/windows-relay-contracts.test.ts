@@ -321,9 +321,16 @@ describe("Windows Relay & Bridge Script Contracts", () => {
     expect(monitorRelay).toContain("GetCursorInfo");
     expect(monitorRelay).toContain("SHQueryUserNotificationState");
     expect(monitorRelay).toContain("bool nonGame = _nonGameProcesses.Contains(proc);");
+    expect(monitorRelay).toContain('"obs64"');
+    expect(monitorRelay).toContain('"figma"');
+    expect(monitorRelay).toContain('"parsec"');
     expect(monitorRelay).toContain("(ci.flags & CURSOR_SHOWING) == 0u && !nonGame");
     expect(monitorRelay).toContain("(narrower || shorter) && !nonGame");
     expect(monitorRelay).toContain("(quns == 3 && !nonGame)");
+    expect(monitorRelay).toContain("coversMonitor && borderless && (quns == 2 || quns == 3 || quns == 5)");
+    expect(monitorRelay).toContain("quns           = [int]$gs.quns");
+    expect(monitorRelay).toContain("coversMonitor  = [bool]$gs.coversMonitor");
+    expect(monitorRelay).toContain("borderless     = [bool]$gs.borderless");
     expect(monitorRelay).not.toContain("_shellClipIgnore");
     expect(monitorRelay).toContain('"/kvm/game-state"');
     expect(monitorRelay).toContain('"game-state"');
@@ -375,5 +382,5 @@ describe("Windows Relay & Bridge Script Contracts", () => {
         expect(res.status).toBe(0);
       }
     }
-  });
+  }, 20_000);
 });

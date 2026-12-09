@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { rmSync } from "node:fs";
+import { createApp } from "../src/app";
 import { defaultSplitConfig, type PeerRelayConfig, type SplitModeConfig } from "../src/config";
+import { SystemLogger, type LogEntry } from "../src/logger";
+import { makeMockAudio, makeMockKvm, tempCfg } from "./helpers";
 import {
   executeZeroRestartCursorControl,
   HID_F13,
@@ -410,6 +414,89 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
       ]);
     } finally {
       ctrl.stop();
+    }
+  });
+
+  it("restores F14 lock if zero-restart switch fails after temporary unlock and logs cursor_lock actions", async () => {
+    const cmds: string[][] = [];
+    let isLocked = true;
+    let logTail = [
+      '[2026-12-09T21:00:00] INFO: accepted client connection',
+      '[2026-12-09T21:00:05] INFO: cursor locked to current computer',
+    ].join("\n");
+
+    const failSwitch = await executeZeroRestartCursorControl({
+      ddc: {
+        run: async (args) => {
+          cmds.push(args);
+          if (args[0] === "input" && args[1] === "key" && args[2] === String(HID_F14) && args[4] === "1") {
+            isLocked = !isLocked;
+            logTail += `\n[2026-12-09T21:00:06] INFO: cursor ${isLocked ? "locked to" : "unlocked from"} current computer`;
+          }
+          return { ok: true };
+        },
+      },
+      split: BASE_SPLIT,
+      target: "windows",
+      targetLocked: true,
+      readLogTail: () => logTail,
+      waitMs: async () => {},
+    });
+
+    expect(failSwitch.ok).toBe(false);
+    expect(failSwitch.error).toBe("screen_switch_failed");
+    expect(failSwitch.locked).toBe(true);
+    expect(cmds.filter((c) => c[0] === "input" && c[1] === "key" && c[2] === String(HID_F14) && c[4] === "1").length).toBe(2);
+    expect(cmds.filter((c) => c[0] === "input" && c[1] === "mouse-rel").length).toBe(12);
+
+    const cfg = tempCfg();
+    const logger = new SystemLogger({ filePath: "" });
+    const logged: LogEntry[] = [];
+    logger.subscribe((e) => logged.push(e));
+    const app = createApp({
+      authDisabled: true,
+      configPath: cfg,
+      logger,
+      kvm: {
+        ...makeMockKvm(true).controller,
+        setCursorLock: async () => ({
+          ok: true,
+          gameLock: {
+            enabled: true,
+            locked: true,
+            reason: "manual",
+            processName: null,
+            manualOverride: "on",
+            activeScreen: "AKLKBQX",
+            lockedScreen: "AKLKBQX",
+          },
+        }),
+      },
+      audio: makeMockAudio(false).controller,
+    });
+
+    try {
+      const res = await app.handle(
+        new Request("http://localhost/api/kvm/cursor-lock", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ mode: "on", target: "windows" }),
+        })
+      );
+      expect(res.status).toBe(200);
+      const entry = logged.find((e) => e.action === "kvm.cursor_lock");
+      expect(entry).toBeDefined();
+      expect(entry?.category).toBe("kvm");
+      expect(entry?.ok).toBe(true);
+      expect(entry?.meta).toMatchObject({
+        mode: "on",
+        target: "windows",
+        activeScreen: "AKLKBQX",
+        lockedScreen: "AKLKBQX",
+        locked: true,
+      });
+    } finally {
+      rmSync(cfg, { force: true });
     }
   });
 });

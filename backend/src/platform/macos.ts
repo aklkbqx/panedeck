@@ -8,6 +8,9 @@ import {
   firstExistingPath,
   sanitizeTaskOrUnitName,
   type AudioDeviceInventory,
+  type LocalSocketSnapshot,
+  type LocalTcpSocket,
+  type LocalUdpSocket,
   type PlatformAdapter,
   type PlatformAdapterOptions,
   type PlatformServiceStatus,
@@ -335,6 +338,9 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
   let inflightIoreg: Promise<string> | null = null;
   let cachedIoreg: { stdout: string; at: number } | null = null;
   const IOREG_CACHE_TTL_MS = 500;
+  const SOCKET_CACHE_TTL_MS = 500;
+  const cachedSockets = new Map<string, { snapshot: LocalSocketSnapshot; at: number }>();
+  const inflightSockets = new Map<string, Promise<LocalSocketSnapshot | null>>();
 
   const readMacIoregUsb = async (): Promise<string> => {
     if (!hasCustomExec && cachedIoreg && Date.now() - cachedIoreg.at < IOREG_CACHE_TTL_MS) {
@@ -393,6 +399,78 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
     return parsed as { ok: boolean; previous?: string; selected?: string; error?: string };
   };
 
+  const inspectLocalSockets = async (
+    ports: number[],
+    sockOpts?: { useCache?: boolean }
+  ): Promise<LocalSocketSnapshot | null> => {
+    const cleanPorts = Array.from(
+      new Set(ports.map((p) => Math.round(p)).filter((p) => Number.isInteger(p) && p > 0 && p <= 65535))
+    ).sort((a, b) => a - b);
+    const cacheKey = cleanPorts.join(",");
+    if (sockOpts?.useCache) {
+      const cached = cachedSockets.get(cacheKey);
+      if (cached && Date.now() - cached.at < SOCKET_CACHE_TTL_MS) {
+        return cached.snapshot;
+      }
+    }
+    const pending = inflightSockets.get(cacheKey);
+    if (pending) return pending;
+
+    const run = (async (): Promise<LocalSocketSnapshot | null> => {
+      const args = cleanPorts.length > 0 ? ["net-ports", "--ports", cacheKey] : ["net-ports"];
+      const parsed = (await callHwAudio(args, 1500)) as {
+        ok?: boolean;
+        tcp?: unknown;
+        udp?: unknown;
+      } | null;
+      if (!parsed || parsed.ok !== true || !Array.isArray(parsed.tcp) || !Array.isArray(parsed.udp)) {
+        return null;
+      }
+      const tcp: LocalTcpSocket[] = [];
+      for (const item of parsed.tcp) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const state = rec.state === "LISTEN" || rec.state === "ESTABLISHED" ? rec.state : null;
+        const localPort = typeof rec.localPort === "number" ? rec.localPort : -1;
+        if (!state || localPort <= 0) continue;
+        tcp.push({
+          pid: typeof rec.pid === "number" ? rec.pid : 0,
+          proc: typeof rec.proc === "string" ? rec.proc : "",
+          localPort,
+          remoteIp: typeof rec.remoteIp === "string" ? rec.remoteIp : "",
+          remotePort: typeof rec.remotePort === "number" ? rec.remotePort : 0,
+          state,
+        });
+      }
+      const udp: LocalUdpSocket[] = [];
+      for (const item of parsed.udp) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const localPort = typeof rec.localPort === "number" ? rec.localPort : -1;
+        if (localPort <= 0) continue;
+        udp.push({
+          pid: typeof rec.pid === "number" ? rec.pid : 0,
+          proc: typeof rec.proc === "string" ? rec.proc : "",
+          localPort,
+        });
+      }
+      const snapshot: LocalSocketSnapshot = { tcp, udp };
+      if (sockOpts?.useCache) {
+        cachedSockets.set(cacheKey, { snapshot, at: Date.now() });
+      }
+      return snapshot;
+    })();
+
+    inflightSockets.set(cacheKey, run);
+    try {
+      return await run;
+    } finally {
+      if (inflightSockets.get(cacheKey) === run) {
+        inflightSockets.delete(cacheKey);
+      }
+    }
+  };
+
   const kvm = createMacKvmMethods(opts?.exec, exists);
 
   return {
@@ -403,7 +481,9 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
     holdDisplayWake: holdMacDisplayWake,
     inspectAudioDevices,
     setDefaultAudioOutput,
+    inspectLocalSockets,
     close: () => {
+      cachedSockets.clear();
       audioClient?.close();
       audioClient = null;
       audioClientBin = "";

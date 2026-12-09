@@ -438,6 +438,8 @@
   "bridges.cursorLockAutoBtn": "Auto",
   "bridges.cursorLockManualBtn": "ล็อก",
   "bridges.cursorLockFreeBtn": "อิสระ",
+  "bridges.cursorLockHostAria": "ล็อกเมาส์ไว้ที่ฝั่ง {host}",
+  "bridges.cursorLockHostHint": "ย้ายการควบคุมและล็อกเมาส์ไว้ฝั่ง {host} ในคลิกเดียว",
   "bridges.cursorLockManualHint": "ล็อกเมาส์ไว้ที่ฝั่งที่เลือกอยู่โดยไม่เด้งข้ามจอ (คีย์ลัด: F14 / ⌥⌃L)",
   "bridges.cursorLockFreeHint": "ปลดล็อกให้เลื่อนเมาส์ข้ามขอบจอได้อิสระ",
   "bridges.gameLockTooltip": "ล็อกหรือปลดล็อกเมาส์ให้อยู่กับจอปัจจุบัน (คีย์ลัด: Scroll Lock หรือ Option+Control+L)",

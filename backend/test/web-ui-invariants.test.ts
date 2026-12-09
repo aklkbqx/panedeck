@@ -396,4 +396,14 @@ describe("Web UI HeroUI v3, CSP & No-Built-in-Widgets Invariants", () => {
       expect(buf.readUInt32BE(20)).toBe(expectedH);
     }
   });
+
+  it("exposes 1-click explicit host lock controls in KvmFocusControlBar aligned with split layout", () => {
+    const barSrc = readFileSync(join(WEB_SRC, "components", "deck", "KvmFocusControlBar.tsx"), "utf8");
+    expect(barSrc).toContain('onSetCursorLock("keep", h.key)');
+    expect(barSrc).toContain('onSetCursorLock("auto", "current")');
+    expect(barSrc).toContain('onSetCursorLock("on", hl.key)');
+    expect(barSrc).toContain('onSetCursorLock("off", "current")');
+    expect(barSrc).toContain("bridges.cursorLockHostAria");
+    expect(barSrc).toContain("layout === \"mac-right\" ? [hostLockDefs[1]!, hostLockDefs[0]!] : hostLockDefs");
+  });
 });

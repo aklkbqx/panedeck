@@ -438,6 +438,8 @@
   "bridges.cursorLockAutoBtn": "Auto",
   "bridges.cursorLockManualBtn": "Lock",
   "bridges.cursorLockFreeBtn": "Free",
+  "bridges.cursorLockHostAria": "Lock cursor on {host}",
+  "bridges.cursorLockHostHint": "Move control and lock cursor onto {host} in one click",
   "bridges.cursorLockManualHint": "Lock cursor onto the active host without bouncing (hotkey: F14 / ⌥⌃L)",
   "bridges.cursorLockFreeHint": "Unlock edge crossing between displays",
   "bridges.gameLockTooltip": "Lock or unlock cursor to active screen (hotkeys: Scroll Lock or Option+Control+L)",

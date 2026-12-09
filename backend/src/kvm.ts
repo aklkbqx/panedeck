@@ -13,6 +13,7 @@ import {
 import { callPeerRelayAction, HW_WORKER_BIN, type DdcRunner } from "./ddc";
 import {
   invalidateNetstatSnapshotCache,
+  matchLocalTcpSockets,
   parseNetstatTcp,
   parseNetstatUdp,
   probeHostOnline,
@@ -214,6 +215,9 @@ export function createKvmController(opts?: {
   const fetchImpl = opts?.fetchImpl ?? fetch;
   const platform = opts?.platformAdapter ?? createPlatformAdapter();
   const useCustomExecOrExists = Boolean(opts?.exec || opts?.exists);
+  const canUseNativeSockets = Boolean(
+    platform.inspectLocalSockets && (!useCustomExecOrExists || Boolean(opts?.platformAdapter?.inspectLocalSockets))
+  );
   const uid = typeof process.getuid === "function" ? process.getuid() : 501;
 
   let watcherState: PbpWatcherState = "idle";
@@ -285,7 +289,11 @@ export function createKvmController(opts?: {
       return { ok: true, settingsFile: paths.settingsFile, layoutFile: leapFile };
     }
     const defaultLockToComputer =
-      typeof lockOverride === "boolean" ? lockOverride : gameLock.getStatus().locked;
+      typeof lockOverride === "boolean"
+        ? lockOverride
+        : opts?.ddc && platform.platform === "darwin" && provider === "deskflow"
+          ? false
+          : gameLock.getStatus().locked;
     const layoutChanged = writeFileIfChanged(paths.layoutFile, renderDeskflowLayout(split));
     const settingsChanged = writeFileIfChanged(
       paths.settingsFile,
@@ -1067,6 +1075,13 @@ export function createKvmController(opts?: {
     clientHost: string,
     useCache = false
   ): Promise<{ listening: boolean; clientConnected: boolean }> => {
+    if (canUseNativeSockets && platform.inspectLocalSockets) {
+      const nativeSnap = await platform.inspectLocalSockets([port], { useCache });
+      if (nativeSnap) {
+        const parsed = matchLocalTcpSockets(nativeSnap.tcp, port, clientHost);
+        return { listening: parsed.listening, clientConnected: parsed.peerEstablished };
+      }
+    }
     const snap = await readNetstatSnapshot(exec, "tcp", { useCache });
     if (snap !== null) {
       const parsed = parseNetstatTcp(snap, port, clientHost);

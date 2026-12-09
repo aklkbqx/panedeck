@@ -7,8 +7,19 @@ import {
   type getAudioPaths,
 } from "./config";
 import { callPeerRelayAction } from "./ddc";
-import { parseNetstatTcp, parseNetstatUdp, readNetstatSnapshot } from "./kvm-config";
-import { execPlatformQuiet, sanitizeTaskOrUnitName } from "./platform/types";
+import {
+  matchLocalTcpSockets,
+  matchLocalUdpSockets,
+  parseNetstatTcp,
+  parseNetstatUdp,
+  readNetstatSnapshot,
+} from "./kvm-config";
+import {
+  execPlatformQuiet,
+  sanitizeTaskOrUnitName,
+  type LocalSocketSnapshot,
+  type PlatformAdapter,
+} from "./platform/types";
 
 export type AudioDirection = "win-to-mac" | "mac-to-win";
 export type ExecFn = (
@@ -190,8 +201,19 @@ export async function inspectAudioTcpPort(
   exec: ExecFn,
   port: number,
   peerHost: string,
-  opts?: { useCache?: boolean }
+  opts?: {
+    useCache?: boolean;
+    inspectLocalSockets?: PlatformAdapter["inspectLocalSockets"];
+    snapshot?: LocalSocketSnapshot | null;
+  }
 ): Promise<{ listening: boolean; peerEstablished: boolean }> {
+  const nativeSnap =
+    opts?.snapshot !== undefined
+      ? opts.snapshot
+      : opts?.inspectLocalSockets
+        ? await opts.inspectLocalSockets([port], { useCache: opts.useCache })
+        : null;
+  if (nativeSnap) return matchLocalTcpSockets(nativeSnap.tcp, port, peerHost);
   const snap = await readNetstatSnapshot(exec, "tcp", opts);
   if (snap !== null) return parseNetstatTcp(snap, port, peerHost);
   const res = await exec(["lsof", "-nP", `-iTCP:${port}`], 2000);
@@ -212,8 +234,20 @@ export async function isAudioUdpBound(
   exec: ExecFn,
   port: number,
   procHint: string,
-  opts?: { useCache?: boolean; verifyProc?: boolean }
+  opts?: {
+    useCache?: boolean;
+    verifyProc?: boolean;
+    inspectLocalSockets?: PlatformAdapter["inspectLocalSockets"];
+    snapshot?: LocalSocketSnapshot | null;
+  }
 ): Promise<boolean> {
+  const nativeSnap =
+    opts?.snapshot !== undefined
+      ? opts.snapshot
+      : opts?.inspectLocalSockets
+        ? await opts.inspectLocalSockets([port], { useCache: opts.useCache })
+        : null;
+  if (nativeSnap) return matchLocalUdpSockets(nativeSnap.udp, port, procHint, opts?.verifyProc);
   const snap = await readNetstatSnapshot(exec, "udp", opts);
   if (snap !== null) {
     if (!parseNetstatUdp(snap, port)) return false;

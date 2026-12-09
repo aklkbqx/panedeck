@@ -13,6 +13,7 @@ import {
   type SplitModeConfig,
 } from "../src/config";
 import { createKvmController, createPbpWatcher, parseNetstatTcp, parseNetstatUdp, renderDeskflowLayout, renderDeskflowSettings } from "../src/kvm";
+import { createPlatformAdapter } from "../src/platform";
 import { makeDisplay, makeMockAudio, makeMockKvm, tempCfg } from "./helpers";
 
 describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
@@ -1554,6 +1555,103 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
       expect(calls).toEqual([{ mode: "keep", target: "windows" }]);
     } finally {
       rmSync(cfg, { force: true });
+    }
+  });
+
+  it("uses native inspectLocalSockets fast path for KVM and Audio without spawning netstat/lsof, and keeps defaultLockToComputerState=false on darwin+ddc", async () => {
+    const dir = join(tmpdir(), `panedeck-native-sock-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    let execCalled = 0;
+    const netPortsCalls: string[] = [];
+    const peerIp = "192.168.8.200";
+    const split = {
+      ...defaultSplitConfig(),
+      windowsHost: peerIp,
+      macScreenName: "macmini",
+      windowsScreenName: "AKLKBQX",
+    };
+
+    const macAdapter = createPlatformAdapter("darwin", {
+      ddc: {
+        run: async (args) => {
+          netPortsCalls.push(args.join(" "));
+          return {
+            ok: true,
+            via: "libproc",
+            tcp: [
+              { pid: 100, proc: "deskflow-core", localPort: 24800, remoteIp: "0.0.0.0", remotePort: 0, state: "LISTEN" },
+              { pid: 100, proc: "deskflow-core", localPort: 24800, remoteIp: peerIp, remotePort: 54321, state: "ESTABLISHED" },
+              { pid: 101, proc: "aoo-lan-server", localPort: 10999, remoteIp: "0.0.0.0", remotePort: 0, state: "LISTEN" },
+              { pid: 101, proc: "aoo-lan-server", localPort: 10999, remoteIp: peerIp, remotePort: 54322, state: "ESTABLISHED" },
+            ],
+            udp: [{ pid: 102, proc: "SonoBus", localPort: 10997 }],
+          };
+        },
+      },
+    });
+
+    const settingsFile = join(dir, "Deskflow.conf");
+    const layoutFile = join(dir, "deskflow-server.conf");
+    const kvmCtrl = createKvmController({
+      paths: {
+        dir,
+        settingsFile,
+        layoutFile,
+        plistPath: join(dir, "org.deskflow.server.plist"),
+      },
+      platformAdapter: macAdapter,
+      ddc: { run: async () => ({ ok: true }) },
+      exists: () => true,
+      probeHost: async () => true,
+      exec: async () => {
+        execCalled++;
+        return { code: 1, stdout: "", stderr: "should_not_run_netstat_or_lsof" };
+      },
+    });
+
+    const audioCtrl = createAudioController({
+      platformAdapter: macAdapter,
+      exists: () => true,
+      probeHost: async () => true,
+      inspectMacAudio: async () => ({
+        defaultOutput: "Scarlett 2i2 4th Gen",
+        outputs: ["Scarlett 2i2 4th Gen", "BlackHole 2ch"],
+        inputs: ["BlackHole 2ch"],
+      }),
+      exec: async () => {
+        execCalled++;
+        return { code: 1, stdout: "", stderr: "should_not_run_netstat_or_lsof" };
+      },
+    });
+
+    try {
+      const audioCfg = { ...defaultAudioConfig(), windowsHost: peerIp };
+      const [kvmStatus, audioStatus] = await Promise.all([
+        kvmCtrl.getStatus(split),
+        audioCtrl.getStatus(audioCfg),
+      ]);
+      expect(kvmStatus.serverRunning).toBe(true);
+      expect(kvmStatus.windowsClientConnected).toBe(true);
+      expect(audioStatus.aooServerRunning).toBe(true);
+      expect(audioStatus.macReceiverRunning).toBe(true);
+      expect(audioStatus.windowsPeerConnected).toBe(true);
+      expect(audioStatus.state).toBe("streaming");
+      expect(execCalled).toBe(0);
+      expect(netPortsCalls.length).toBe(2);
+
+      // Cached read within 500ms coalesces without invoking native worker again
+      await audioCtrl.getStatus(audioCfg);
+      expect(netPortsCalls.length).toBe(2);
+
+      // With ddc present on darwin, writeConfigs keeps defaultLockToComputerState=false
+      await kvmCtrl.writeConfigs(split, "deskflow");
+      expect(readFileSync(settingsFile, "utf8")).toContain("defaultLockToComputerState=false");
+      expect(readFileSync(layoutFile, "utf8")).toContain("keystroke(F13) = switchToScreen(macmini)");
+      expect(readFileSync(layoutFile, "utf8")).toContain("keystroke(F15) = switchToScreen(AKLKBQX)");
+    } finally {
+      kvmCtrl.stopGameLock?.();
+      macAdapter.close?.();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

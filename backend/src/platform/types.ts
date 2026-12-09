@@ -31,6 +31,26 @@ export interface PlatformServiceStatus {
   detail?: string;
 }
 
+export interface LocalTcpSocket {
+  pid: number;
+  proc: string;
+  localPort: number;
+  remoteIp: string;
+  remotePort: number;
+  state: "LISTEN" | "ESTABLISHED";
+}
+
+export interface LocalUdpSocket {
+  pid: number;
+  proc: string;
+  localPort: number;
+}
+
+export interface LocalSocketSnapshot {
+  tcp: LocalTcpSocket[];
+  udp: LocalUdpSocket[];
+}
+
 export interface PlatformExecResult {
   code: number;
   stdout: string;
@@ -72,6 +92,10 @@ export interface PlatformAdapter {
     label: string,
     provider: KvmProvider
   ): Promise<{ ok: boolean; error?: string }>;
+  inspectLocalSockets?(
+    ports: number[],
+    opts?: { useCache?: boolean }
+  ): Promise<LocalSocketSnapshot | null>;
   resolveRemotePlatform?: () => Promise<{
     platform: string;
     kvmBinaries: { deskflow: boolean; inputLeap: boolean };

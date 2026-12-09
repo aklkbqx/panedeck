@@ -132,4 +132,17 @@ mod tests {
         let bad_vcp = dispatch(&["get".into(), "xyz".into()]);
         assert!(bad_vcp.contains("invalid_vcp_code"), "{bad_vcp}");
     }
+
+    #[test]
+    fn macos_net_ports_returns_valid_libproc_json() {
+        let out = dispatch(&[
+            "net-ports".into(),
+            "--ports".into(),
+            "24800,10999,10997".into(),
+        ]);
+        assert!(out.contains("\"ok\":true"), "net-ports failed: {out}");
+        assert!(out.contains("\"via\":\"libproc\""), "missing libproc via: {out}");
+        assert!(out.contains("\"tcp\":["), "missing tcp array: {out}");
+        assert!(out.contains("\"udp\":["), "missing udp array: {out}");
+    }
 }

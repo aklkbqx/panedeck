@@ -7,6 +7,9 @@ export { execPlatformQuiet };
 
 export type {
   AudioDeviceInventory,
+  LocalSocketSnapshot,
+  LocalTcpSocket,
+  LocalUdpSocket,
   PlatformAdapter,
   PlatformAdapterOptions,
   PlatformExecFn,

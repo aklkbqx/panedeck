@@ -1630,6 +1630,9 @@ public static class PaneDeckWinGameState {
         public bool cursorClipped;
         public bool d3dFullscreen;
         public bool borderlessGame;
+        public int quns;
+        public bool coversMonitor;
+        public bool borderless;
     }
 
     private const uint CURSOR_SHOWING = 0x00000001u;
@@ -1647,8 +1650,12 @@ public static class PaneDeckWinGameState {
         "chrome", "msedge", "firefox", "brave", "opera", "arc", "vivaldi",
         "vlc", "mpv", "potplayermini64", "potplayermini",
         "code", "windowsterminal", "powershell", "pwsh", "cmd",
+        "wezterm-gui", "alacritty", "notepad++",
+        "obs64", "obs32", "figma", "slack", "telegram", "line",
+        "steamwebhelper", "epicgameslauncher",
         "discord", "spotify", "notion", "obsidian", "teams", "ms-teams", "zoom",
-        "mstsc", "deskflow", "deskflow-core", "deskflow-client", "sonobus"
+        "mstsc", "parsec", "anydesk", "teamviewer",
+        "deskflow", "deskflow-core", "deskflow-client", "sonobus"
     };
 
     [DllImport("user32.dll")]
@@ -1738,6 +1745,7 @@ public static class PaneDeckWinGameState {
 
             int quns = 0;
             if (SHQueryUserNotificationState(out quns) == 0) {
+                snap.quns = quns;
                 if (quns == 3 && !nonGame) {
                     snap.d3dFullscreen = true;
                 }
@@ -1757,7 +1765,9 @@ public static class PaneDeckWinGameState {
                             winRc.bottom >= mi.rcMonitor.bottom - 2;
                         long style = GetWindowStyle(fg);
                         bool borderless = (style & WS_CAPTION) == 0;
-                        if (coversMonitor && borderless && (quns == 2 || quns == 3)) {
+                        snap.coversMonitor = coversMonitor;
+                        snap.borderless = borderless;
+                        if (coversMonitor && borderless && (quns == 2 || quns == 3 || quns == 5)) {
                             snap.borderlessGame = true;
                         }
                     }
@@ -3239,6 +3249,9 @@ try {
           cursorClipped  = [bool]$gs.cursorClipped
           d3dFullscreen  = [bool]$gs.d3dFullscreen
           borderlessGame = [bool]$gs.borderlessGame
+          quns           = [int]$gs.quns
+          coversMonitor  = [bool]$gs.coversMonitor
+          borderless     = [bool]$gs.borderless
         }
         continue
       }
