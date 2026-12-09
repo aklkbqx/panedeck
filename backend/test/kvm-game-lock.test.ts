@@ -1,6 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import { defaultSplitConfig, type PeerRelayConfig, type SplitModeConfig } from "../src/config";
-import { createKvmGameLockController, parseDeskflowActiveScreen } from "../src/kvm-game-lock";
+import {
+  executeZeroRestartCursorControl,
+  HID_F13,
+  HID_F14,
+  HID_F15,
+  parseDeskflowCursorState,
+} from "../src/kvm-cursor-control";
+import {
+  createKvmGameLockController,
+  parseDeskflowActiveScreen,
+} from "../src/kvm-game-lock";
 
 const BASE_SPLIT: SplitModeConfig = {
   ...defaultSplitConfig(),
@@ -52,9 +62,90 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
         "macmini"
       )
     ).toBe("macmini");
+
+    expect(
+      parseDeskflowCursorState(
+        [
+          '[2026-12-09T21:20:56.979] INFO: accepted client connection',
+          '[2026-12-09T21:20:58.311] INFO: cursor locked to current computer',
+          '[2026-12-09T21:20:59.286] INFO: cursor unlocked from current computer',
+          '[2026-12-09T21:20:59.746] INFO: switch from "macmini" to "AKLKBQX" at 0,756',
+          '[2026-12-09T21:21:01.000] INFO: cursor locked to current computer',
+        ].join("\n"),
+        "macmini"
+      )
+    ).toEqual({ activeScreen: "AKLKBQX", locked: true });
   });
 
-  it("applies defaultLockToComputerState when Windows game runs, persists across brief Mac hops, and debounces unlock by 4000ms", async () => {
+  it("switches screens via F13/F15 or normalized edge push fallback and locks via F14 with zero server restart", async () => {
+    const inputs: string[][] = [];
+    let logTail = '[2026-12-09T21:20:56] INFO: accepted client connection';
+    let allowF15Switch = true;
+
+    const fakeDdc = {
+      async run(args: string[]) {
+        inputs.push(args);
+        if (args[0] === "input" && args[1] === "key" && args[4] === "1") {
+          const hid = Number(args[2]);
+          if (hid === HID_F14) {
+            const currentlyLocked = parseDeskflowCursorState(logTail, "macmini").locked;
+            logTail += currentlyLocked
+              ? "\n[2026-12-09T21:20:58] INFO: cursor unlocked from current computer"
+              : "\n[2026-12-09T21:20:58] INFO: cursor locked to current computer";
+          } else if (hid === HID_F15 && allowF15Switch) {
+            logTail += '\n[2026-12-09T21:20:59] INFO: switch from "macmini" to "AKLKBQX" at 0,720';
+          } else if (hid === HID_F13) {
+            logTail += '\n[2026-12-09T21:21:00] INFO: switch from "AKLKBQX" to "macmini" at 2558,720';
+          }
+        }
+        if (!allowF15Switch && args[0] === "input" && args[1] === "mouse-rel" && args[2] === "25") {
+          logTail += '\n[2026-12-09T21:21:05] INFO: switch from "macmini" to "AKLKBQX" at 0,720';
+        }
+        return { ok: true };
+      },
+    };
+
+    // 1. Move to Windows + Lock ON via F15 + F14 (zero server restart)
+    const winLockRes = await executeZeroRestartCursorControl({
+      ddc: fakeDdc,
+      split: BASE_SPLIT,
+      target: "windows",
+      targetLocked: true,
+      readLogTail: () => logTail,
+      waitMs: async () => {},
+    });
+    expect(winLockRes).toEqual({ ok: true, activeScreen: "AKLKBQX", locked: true });
+    expect(inputs.some((a) => a[1] === "key" && a[2] === String(HID_F15))).toBe(true);
+    expect(inputs.some((a) => a[1] === "key" && a[2] === String(HID_F14))).toBe(true);
+
+    // 2. Move locked cursor from Windows -> Mac: unlocks F14 -> switches F13 -> re-locks F14 on Mac
+    const macLockRes = await executeZeroRestartCursorControl({
+      ddc: fakeDdc,
+      split: BASE_SPLIT,
+      target: "mac",
+      targetLocked: true,
+      readLogTail: () => logTail,
+      waitMs: async () => {},
+    });
+    expect(macLockRes).toEqual({ ok: true, activeScreen: "macmini", locked: true });
+
+    // 3. When running Deskflow has no F15 binding, edge-push fallback completes switch cleanly
+    allowF15Switch = false;
+    inputs.length = 0;
+    const edgeRes = await executeZeroRestartCursorControl({
+      ddc: fakeDdc,
+      split: BASE_SPLIT,
+      target: "windows",
+      targetLocked: false,
+      readLogTail: () => logTail,
+      waitMs: async () => {},
+    });
+    expect(edgeRes).toEqual({ ok: true, activeScreen: "AKLKBQX", locked: false });
+    expect(inputs.some((a) => a[1] === "mouse-abs" && a[2] === "65535")).toBe(true);
+    expect(inputs.some((a) => a[1] === "mouse-rel" && a[2] === "25")).toBe(true);
+  });
+
+  it("auto game-lock locks ONLY when cursor is on Windows, unlocks when moving back to Mac, and debounces exit by 4000ms", async () => {
     let clockMs = 10_000;
     let logTail = '[2026-12-09T19:00:00] INFO: switch from "AKLKBQX" to "macmini" at 2554,500';
     let gameState = { ok: true, shouldLock: true, reason: "cursor_clipped", processName: "javaw" };
@@ -82,27 +173,23 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
         windowsClientConnected: true,
       });
 
-      // Game is running on Windows -> engages defaultLockToComputerState=true so switching to AKLKBQX locks cursor
+      // Cursor is still on macmini while Windows game runs -> must NOT lock user on Mac
       await ctrl.tick();
-      expect(appliedLocks).toEqual([true]);
-      expect(ctrl.getStatus().locked).toBe(true);
-      expect(ctrl.getStatus().processName).toBe("javaw");
-      expect(ctrl.getStatus().reason).toBe("cursor_clipped");
+      expect(appliedLocks).toEqual([]);
+      expect(ctrl.getStatus().locked).toBe(false);
       expect(ctrl.getStatus().activeScreen).toBe("macmini");
 
-      // Hopping onto Windows and back to Mac while game remains open does NOT bounce Deskflow
+      // Cursor enters AKLKBQX (Windows) -> locks onto AKLKBQX without bouncing
       logTail = '[2026-12-09T19:00:05] INFO: switch from "macmini" to "AKLKBQX" at 0,500';
       await ctrl.tick();
+      expect(appliedLocks).toEqual([true]);
       expect(ctrl.getStatus().activeScreen).toBe("AKLKBQX");
-      expect(appliedLocks).toEqual([true]);
-
-      logTail = '[2026-12-09T19:00:10] INFO: switch from "AKLKBQX" to "macmini" at 2554,500';
-      await ctrl.tick();
-      expect(ctrl.getStatus().activeScreen).toBe("macmini");
       expect(ctrl.getStatus().locked).toBe(true);
-      expect(appliedLocks).toEqual([true]);
+      expect(ctrl.getStatus().lockedScreen).toBe("AKLKBQX");
+      expect(ctrl.getStatus().processName).toBe("javaw");
+      expect(ctrl.getStatus().reason).toBe("cursor_clipped");
 
-      // Transient non-game state before 4000ms debounce -> stays locked
+      // Transient non-game state before 4000ms debounce while still on AKLKBQX -> stays locked
       gameState = { ok: true, shouldLock: false, reason: "none", processName: "" };
       clockMs += 2500;
       await ctrl.tick();
@@ -114,8 +201,18 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
       await ctrl.tick();
       expect(appliedLocks).toEqual([true, false]);
       expect(ctrl.getStatus().locked).toBe(false);
+      expect(ctrl.getStatus().lockedScreen).toBeNull();
       expect(ctrl.getStatus().processName).toBeNull();
       expect(ctrl.getStatus().reason).toBeNull();
+
+      // Re-lock on Windows, then user unlocks via F14 and returns to Mac -> Auto does not keep locking Mac
+      gameState = { ok: true, shouldLock: true, reason: "cursor_clipped", processName: "javaw" };
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(true);
+      logTail = '[2026-12-09T19:00:20] INFO: switch from "AKLKBQX" to "macmini" at 2554,500';
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(false);
+      expect(appliedLocks).toEqual([true, false, true, false]);
     } finally {
       ctrl.stop();
     }
@@ -235,6 +332,82 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
       expect(autoRes.gameLock.reason).toBe("cursor_clipped");
       expect(autoRes.gameLock.processName).toBe("javaw");
       expect(appliedLocks.length).toBe(countBeforeAuto);
+    } finally {
+      ctrl.stop();
+    }
+  });
+
+  it("supports choosing active host target with lock preservation/transfer and rejects offline Windows switches", async () => {
+    const ops: Array<{ locked: boolean; target: string }> = [];
+    let currentScreen = "macmini";
+    let windowsConnected = false;
+
+    const ctrl = createKvmGameLockController({
+      paths: FAKE_PATHS,
+      pollIntervalMs: 60_000,
+      readLogTail: () =>
+        currentScreen === "AKLKBQX"
+          ? '[2026-12-09T21:00:00] INFO: switch from "macmini" to "AKLKBQX" at 0,500'
+          : '[2026-12-09T21:00:00] INFO: accepted client connection',
+      applyCursorControl: async ({ locked, target }) => {
+        ops.push({ locked, target });
+        if (target === "windows") currentScreen = "AKLKBQX";
+        if (target === "mac") currentScreen = "macmini";
+        return { ok: true, activeScreen: currentScreen, locked };
+      },
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ ok: true, shouldLock: false }), { status: 200 })) as unknown as typeof fetch,
+    });
+
+    try {
+      ctrl.syncContext({
+        split: BASE_SPLIT,
+        peerRelay: BASE_PEER,
+        serverRunning: true,
+        windowsClientConnected: false,
+      });
+
+      // Cannot switch cursor to Windows while client is disconnected
+      const offlineRes = await ctrl.setManualLock("keep", BASE_SPLIT, BASE_PEER, "windows");
+      expect(offlineRes.ok).toBe(false);
+      expect(offlineRes.error).toBe("windows_client_disconnected");
+
+      windowsConnected = true;
+      ctrl.syncContext({
+        split: BASE_SPLIT,
+        peerRelay: BASE_PEER,
+        serverRunning: true,
+        windowsClientConnected: windowsConnected,
+      });
+
+      // Lock current screen ("macmini") cleanly without jumping to Windows
+      const lockMac = await ctrl.setManualLock("on", BASE_SPLIT, BASE_PEER, "current");
+      expect(lockMac.ok).toBe(true);
+      expect(lockMac.gameLock.activeScreen).toBe("macmini");
+      expect(lockMac.gameLock.lockedScreen).toBe("macmini");
+      expect(lockMac.gameLock.locked).toBe(true);
+
+      // Selecting Windows while locked moves control to AKLKBQX AND keeps lock engaged on AKLKBQX
+      const moveLockedToWin = await ctrl.setManualLock("keep", BASE_SPLIT, BASE_PEER, "windows");
+      expect(moveLockedToWin.ok).toBe(true);
+      expect(moveLockedToWin.gameLock.activeScreen).toBe("AKLKBQX");
+      expect(moveLockedToWin.gameLock.lockedScreen).toBe("AKLKBQX");
+      expect(moveLockedToWin.gameLock.locked).toBe(true);
+
+      // Selecting Mac while unlocked moves control cleanly back to macmini
+      await ctrl.setManualLock("off", BASE_SPLIT, BASE_PEER, "current");
+      const moveFreeToMac = await ctrl.setManualLock("keep", BASE_SPLIT, BASE_PEER, "mac");
+      expect(moveFreeToMac.ok).toBe(true);
+      expect(moveFreeToMac.gameLock.activeScreen).toBe("macmini");
+      expect(moveFreeToMac.gameLock.locked).toBe(false);
+      expect(moveFreeToMac.gameLock.lockedScreen).toBeNull();
+
+      expect(ops).toEqual([
+        { locked: true, target: "current" },
+        { locked: true, target: "windows" },
+        { locked: false, target: "current" },
+        { locked: false, target: "mac" },
+      ]);
     } finally {
       ctrl.stop();
     }

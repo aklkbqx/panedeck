@@ -127,6 +127,7 @@ export function BridgesView() {
             peerHost ? void actions.handleWakeHost(peerHost.id) : void actions.handleWakeWindows()
           }
           onSwapLayout={() => void actions.handleSwapLayout()}
+          onSetCursorLock={(mode, target) => void actions.handleSetCursorLock(mode, target)}
         />
         <AudioBridgeCard
           state={state}

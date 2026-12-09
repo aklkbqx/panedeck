@@ -6,6 +6,7 @@ import { createAudioController, type AudioController } from "../src/audio";
 import { defaultAudioConfig, defaultSplitConfig, sanitizeSplit } from "../src/config";
 import { type DdcRunner, type DisplaySummary } from "../src/ddc";
 import { createPbpWatcher } from "../src/kvm";
+import { inferPhysicalSplitLayout } from "../src/server/mode/split-layout";
 import { makeDisplay, makeMockAudio, makeMockKvm, tempCfg } from "./helpers";
 
 describe("PaneDeck Mode Orchestration & USB-C KVM Workflows", () => {
@@ -1556,6 +1557,174 @@ describe("PaneDeck Mode Orchestration & USB-C KVM Workflows", () => {
         { code: "0XA5", value: 512 },
         { code: "0XE8", value: 17 },
       ]);
+    } finally {
+      rmSync(cfg, { force: true });
+    }
+  });
+
+  it("waits for delayed hubAttachedToMac=false before 0xA5=512, guards drifted mac-right exits, and auto-repairs Split after Windows exit from mac-right", async () => {
+    const cfg = tempCfg();
+    const writes: Array<{ code: string; value: number }> = [];
+    let pbpActive = true;
+    let mainInput = 17;
+    let savedSubInput = 16;
+    let usbOnMac = false;
+    let delayedDetachPolls = 0;
+    let assertUsbDetachedOnPbp = false;
+
+    const app = createApp({
+      ddc: {
+        run: async (args) => {
+          if (args[0] === "get" && args[1] === "0x60") {
+            return { ok: true, current: pbpActive ? 16 : mainInput };
+          }
+          if (args[0] === "get" && args[1] === "0xA5") {
+            return { ok: true, current: pbpActive ? 256 : 0 };
+          }
+          if (args[0] === "set") {
+            const code = args[1]!.toUpperCase();
+            const val = Number(args[2]);
+            writes.push({ code, value: val });
+            if (code === "0XA5" && val === 512) {
+              // Must not fire 0xA5=512 while hub is still attached to Mac during delayed 0x60=17 transition
+              if (assertUsbDetachedOnPbp) expect(usbOnMac).toBe(false);
+              pbpActive = true;
+            } else if (code === "0XA5" && val === 0) {
+              pbpActive = false;
+            } else if (code === "0XF6" && val === 1 && pbpActive) {
+              const prevMain = mainInput;
+              mainInput = savedSubInput;
+              savedSubInput = prevMain;
+              usbOnMac = mainInput === 16;
+            } else if (code === "0X60") {
+              mainInput = val;
+              if (val === 17) {
+                delayedDetachPolls = 3;
+              } else {
+                usbOnMac = true;
+              }
+            }
+            return { ok: true };
+          }
+          if (args[0] === "status") {
+            return {
+              ok: true,
+              values: {
+                "0x60": { code: 0x60, current: pbpActive ? 16 : mainInput, max: 19, type: 0 },
+                "0xA5": { code: 0xa5, current: pbpActive ? 256 : 0, max: 512, type: 0 },
+              },
+            };
+          }
+          return { ok: true };
+        },
+      },
+      displayInspector: async () =>
+        makeDisplay(pbpActive ? { pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true } : {}),
+      usbInspector: async () => {
+        if (delayedDetachPolls > 0) {
+          delayedDetachPolls -= 1;
+          if (delayedDetachPolls === 0) usbOnMac = false;
+        }
+        return {
+          hubAttachedToMac: usbOnMac,
+          webcamDetected: usbOnMac,
+          monitorLanDetected: usbOnMac,
+          peripherals: usbOnMac ? ["USB Keyboard"] : [],
+        };
+      },
+      kvm: makeMockKvm(true).controller,
+      audio: makeMockAudio(false).controller,
+      authDisabled: true,
+      configPath: cfg,
+      sleepMs: async () => {},
+    });
+
+    try {
+      // 1. Even if layout drifted to mac-left while 0x60 reads phantom 16, mode/mac sees hubAttachedToMac=false and swaps 0xF6=1 before 0xA5=0
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            modes: { mac: { inputVcp: 16, usbBounceInputVcp: null }, windows: { inputVcp: 17 } },
+            split: { layout: "mac-left", pbpOnVcp: "0xA5", pbpOnValue: 512, pbpOffVcp: "0xA5", pbpOffValue: 0, pbpSwapVcp: "0xF6", pbpSwapValue: 1 },
+          }),
+        })
+      );
+      writes.length = 0;
+      const macExitRes = await app.handle(new Request("http://localhost/api/mode/mac?sync=1", { method: "POST" }));
+      expect(macExitRes.status).toBe(200);
+      expect(writes.slice(0, 2)).toEqual([
+        { code: "0XF6", value: 1 },
+        { code: "0XA5", value: 0 },
+      ]);
+      expect(savedSubInput).toBe(17);
+
+      // 2. Exit from mac-right to Windows flags pbpSubRepairNeeded so subsequent Mac -> Split self-heals via 0x60=17 -> wait(!hubAttachedToMac) -> 0xA5=512 -> 0xF6=1
+      pbpActive = true;
+      mainInput = 17;
+      savedSubInput = 16;
+      usbOnMac = false;
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ split: { layout: "mac-right" } }),
+        })
+      );
+      writes.length = 0;
+      const winRes = await app.handle(new Request("http://localhost/api/mode/windows?sync=1", { method: "POST" }));
+      expect(winRes.status).toBe(200);
+      expect(writes.some((w) => w.code === "0XF6")).toBe(false);
+
+      // Switch to Mac full, then back to Split: auto-heals once despite layout=mac-left and delayed USB detach
+      pbpActive = false;
+      mainInput = 16;
+      usbOnMac = true;
+      savedSubInput = 16;
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ split: { layout: "mac-left" } }),
+        })
+      );
+      writes.length = 0;
+      assertUsbDetachedOnPbp = true;
+      const healedSplitRes = await app.handle(new Request("http://localhost/api/mode/split?sync=1", { method: "POST" }));
+      assertUsbDetachedOnPbp = false;
+      expect(healedSplitRes.status).toBe(200);
+      const healedJson = (await healedSplitRes.json()) as { ok: boolean; layout: string; pbpDetected: boolean };
+      expect(healedJson.ok).toBe(true);
+      expect(healedJson.layout).toBe("mac-left");
+      expect(healedJson.pbpDetected).toBe(true);
+      expect(writes).toEqual([
+        { code: "0X60", value: 17 },
+        { code: "0XA5", value: 512 },
+        { code: "0XF6", value: 1 },
+      ]);
+      expect(mainInput).toBe(16);
+      expect(savedSubInput).toBe(17);
+
+      // Philips 499P9H 0x60=16 while hubAttachedToMac=false (mac-right) must return null rather than falsely overwriting mac-right -> mac-left
+      const cfgNow = (await (await app.handle(new Request("http://localhost/api/state"))).json()) as {
+        config: Parameters<typeof inferPhysicalSplitLayout>[0]["config"];
+      };
+      expect(
+        inferPhysicalSplitLayout({ config: cfgNow.config, mainInput: 16, via: "windows-relay", hubAttachedToMac: false })
+      ).toBeNull();
+      expect(
+        inferPhysicalSplitLayout({ config: cfgNow.config, mainInput: 16, via: "windows-relay", hubAttachedToMac: true })
+      ).toBe("mac-left");
+
+      // Next normal Mac -> Split does NOT re-run reverse/repair (no 0x60=17 or 0xF6=1) once pbpSubRepairNeeded is cleared
+      pbpActive = false;
+      writes.length = 0;
+      const normalSplitRes = await app.handle(new Request("http://localhost/api/mode/split?sync=1", { method: "POST" }));
+      expect(normalSplitRes.status).toBe(200);
+      expect(writes.some((w) => w.code === "0X60" && w.value === 17)).toBe(false);
+      expect(writes.some((w) => w.code === "0XF6")).toBe(false);
+      expect(writes).toContainEqual({ code: "0XA5", value: 512 });
     } finally {
       rmSync(cfg, { force: true });
     }

@@ -79,6 +79,18 @@ async function exitPbpIfActive(
   // Philips 499P9H retains the inactive Sub input in NVRAM on 0xA5=0; if Main was Windows (mac-right),
   // swap Mac into Main via 0xF6=1 before exiting PBP so SavedSub stores Windows instead of colliding with Main.
   const isSecondary = typeof input.serviceIndex === "number" && input.serviceIndex > 0;
+  const osdKvmAuto =
+    !config.modes.mac.usbVcp &&
+    !config.modes.windows.usbVcp &&
+    config.modes.mac.usbBounceInputVcp == null;
+  const usbBeforeExit =
+    !isSecondary && osdKvmAuto && config.split.layout !== "mac-right"
+      ? await ctx.checkUsb()
+      : null;
+  if (input.isStale()) return { pbpExited, localDdcSilent };
+  const physicallyMacRight =
+    config.split.layout === "mac-right" ||
+    (usbBeforeExit !== null && !usbBeforeExit.hubAttachedToMac);
   const swapCodeNum =
     config.split.pbpSwapVcp && config.split.pbpSwapValue !== null && config.split.pbpSwapValue !== undefined
       ? parseIntStrict(config.split.pbpSwapVcp, 0, 255)
@@ -86,7 +98,7 @@ async function exitPbpIfActive(
   const canSwapBeforeExit =
     !isSecondary &&
     modeId === "mac" &&
-    config.split.layout === "mac-right" &&
+    physicallyMacRight &&
     swapCodeNum !== null &&
     config.split.pbpSwapValue !== null &&
     config.split.pbpSwapValue !== undefined &&
@@ -98,6 +110,7 @@ async function exitPbpIfActive(
     if (swapRes.ok) {
       if (swapRes.via === "windows-relay") localDdcSilent = true;
       applySyncedSplitLayout(ctx, "mac-left");
+      ctx.runtime.pbpSubRepairNeeded = false;
       if (!(await dispatcher.waitFor(900))) return { pbpExited, localDdcSilent };
     }
   }
@@ -106,9 +119,12 @@ async function exitPbpIfActive(
   const offRes = await dispatcher.runStep(config.split.pbpOffVcp, config.split.pbpOffValue, localDdcSilent);
   if (offRes.ok && !input.isStale()) {
     pbpExited = true;
+    if (!isSecondary && modeId === "windows" && physicallyMacRight) {
+      ctx.runtime.pbpSubRepairNeeded = true;
+    }
     if (offRes.via === "windows-relay") localDdcSilent = true;
     notifyTransition();
-    if (modeId === "windows" || (modeId === "mac" && config.split.layout === "mac-right")) {
+    if (modeId === "windows" || (modeId === "mac" && physicallyMacRight)) {
       await dispatcher.waitFor(1100);
     } else {
       await dispatcher.waitUntil(750, 350, 7, async () => {

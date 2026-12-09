@@ -144,6 +144,8 @@ export interface StageTelemetry {
   kvmModuleEnabled: boolean;
   kvmRunning: boolean;
   kvmLive: boolean;
+  cursorActiveHost: "mac" | "windows" | null;
+  cursorLocked: boolean;
   audioModuleEnabled: boolean;
   audioActive: boolean;
   audioLive: boolean;
@@ -300,10 +302,26 @@ function deriveBridgeTelemetry(state: MonitorStatePayload | null) {
         ? "Win → Mac"
         : null;
 
+  const kvmRunning = Boolean(state?.kvm?.serverRunning);
+  const kvmLive = Boolean(kvmRunning && state?.kvm?.windowsClientConnected);
+  const gl = state?.kvm?.gameLock;
+  const activeScreen = gl?.activeScreen?.trim();
+  const winScreen = state?.config.split?.windowsScreenName;
+  const macScreen = state?.config.split?.macScreenName;
+  const cursorActiveHost: "mac" | "windows" | null = !kvmRunning
+    ? null
+    : kvmLive && ((activeScreen && winScreen && activeScreen === winScreen) || gl?.lockedScreen === winScreen)
+      ? "windows"
+      : activeScreen && macScreen && activeScreen === macScreen
+        ? "mac"
+        : "mac";
+
   return {
     kvmModuleEnabled,
-    kvmRunning: Boolean(state?.kvm?.serverRunning),
-    kvmLive: Boolean(state?.kvm?.serverRunning && state?.kvm?.windowsClientConnected),
+    kvmRunning,
+    kvmLive,
+    cursorActiveHost,
+    cursorLocked: Boolean(kvmRunning && gl?.locked),
     audioModuleEnabled,
     audioActive: Boolean(state?.audio?.active),
     audioLive: state?.audio?.state === "streaming",

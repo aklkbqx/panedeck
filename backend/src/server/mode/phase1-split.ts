@@ -186,6 +186,101 @@ function canUseReverseSwapSplit(config: MonitorConfig): boolean {
   );
 }
 
+function isOsdKvmAuto(config: MonitorConfig): boolean {
+  return !config.modes.mac.usbVcp && !config.modes.windows.usbVcp && config.modes.mac.usbBounceInputVcp == null;
+}
+
+async function waitForReverseSwitchSettle(
+  input: SplitPhase1Input,
+  winInput: number,
+  winStepVia: "local" | "windows-relay",
+  osdAuto: boolean
+): Promise<void> {
+  const { ctx, config, dispatcher, isStale } = input;
+  if (osdAuto) {
+    const isHubMovedToPeer = async () => !(await ctx.checkUsb()).hubAttachedToMac;
+    if (winStepVia === "local" && ctx.isPeerRelayFastAvailable(config)) {
+      const movedQuick = await dispatcher.waitUntil(1000, 500, 6, isHubMovedToPeer);
+      if (!movedQuick && !isStale() && ctx.isPeerRelayFastAvailable(config)) {
+        await dispatcher.runStep("0x60", winInput, true);
+        if (!isStale()) await dispatcher.waitUntil(500, 500, 8, isHubMovedToPeer);
+      }
+      return;
+    }
+    await dispatcher.waitUntil(1000, 500, 14, isHubMovedToPeer);
+    return;
+  }
+
+  const confirmed = await dispatcher.waitUntil(900, 400, 6, async () => {
+    const p = await ctx.readBestVcp(config, "0x60", {
+      timeoutMs: 900,
+      ...(ctx.isPeerRelayFastAvailable(config) ? { preferPeer: true } : {}),
+    });
+    return p.ok && p.current === winInput;
+  });
+  if (!confirmed && !isStale()) await dispatcher.waitFor(300);
+}
+
+async function enableReversePbpAndSwap(
+  input: SplitPhase1Input,
+  notifyTransition: () => void
+): Promise<{ aborted: boolean; pbpVcpSent: boolean; swappedToMacLeft: boolean }> {
+  const { ctx, config, startedAt, dispatcher, isStale } = input;
+  if (isStale() || !config.split.pbpOnVcp || config.split.pbpOnValue === null) {
+    return { aborted: isStale(), pbpVcpSent: false, swappedToMacLeft: false };
+  }
+
+  ctx.emitProgress("mode:split", "enabling_pbp", startedAt);
+  const runPbp = () =>
+    dispatcher.runStep(
+      config.split.pbpOnVcp!,
+      config.split.pbpOnValue!,
+      ctx.isPeerRelayFastAvailable(config)
+    );
+  const isPbpActiveNow = async () => (await ctx.checkDisplay()).pbpDetected;
+
+  let pbpStep = await runPbp();
+  if (!pbpStep.ok && !isStale()) {
+    if (!(await dispatcher.waitFor(900))) return { aborted: true, pbpVcpSent: false, swappedToMacLeft: false };
+    pbpStep = await runPbp();
+  }
+  let pbpVcpSent = pbpStep.ok;
+  if (!pbpStep.ok || isStale()) {
+    return { aborted: isStale(), pbpVcpSent, swappedToMacLeft: false };
+  }
+
+  notifyTransition();
+  const activeAfterFirst = await dispatcher.waitUntil(1500, 500, 14, isPbpActiveNow);
+  if (isStale()) return { aborted: true, pbpVcpSent, swappedToMacLeft: false };
+
+  if (!activeAfterFirst && !(await isPbpActiveNow())) {
+    const retryStep = await runPbp();
+    pbpVcpSent = pbpVcpSent || retryStep.ok;
+    if (retryStep.ok && !isStale()) {
+      await dispatcher.waitUntil(1500, 500, 10, isPbpActiveNow);
+      if (isStale()) return { aborted: true, pbpVcpSent, swappedToMacLeft: false };
+    }
+  }
+
+  let swappedToMacLeft = false;
+  if (pbpVcpSent && !isStale() && config.split.pbpSwapVcp && config.split.pbpSwapValue !== null) {
+    const swapStep = await dispatcher.runStep(
+      config.split.pbpSwapVcp,
+      config.split.pbpSwapValue,
+      ctx.isPeerRelayFastAvailable(config)
+    );
+    if (isStale()) return { aborted: true, pbpVcpSent, swappedToMacLeft: false };
+    if (swapStep.ok) {
+      swappedToMacLeft = true;
+      applySyncedSplitLayout(ctx, "mac-left");
+      await dispatcher.waitUntil(700, 400, 10, async () => (await ctx.checkUsb()).hubAttachedToMac);
+      if (!isStale()) ctx.runtime.pbpSubRepairNeeded = false;
+    }
+    await sendOptionalPbpSubInput(input, ctx.isPeerRelayFastAvailable(config));
+  }
+  return { aborted: isStale(), pbpVcpSent, swappedToMacLeft };
+}
+
 async function runReverseOrRepairSplitEntry(
   input: SplitPhase1Input,
   initDisp: DisplaySummary,
@@ -200,6 +295,14 @@ async function runReverseOrRepairSplitEntry(
   const { ctx, config, startedAt, dispatcher, timings, isStale } = input;
   const winInput = config.modes.windows.inputVcp;
   const peerFast = ctx.isPeerRelayFastAvailable(config);
+  const osdAuto = isOsdKvmAuto(config);
+  const earlyAbort = (d: DisplaySummary) => ({
+    aborted: true,
+    inputOk: false,
+    pbpVcpSent: false,
+    swappedToMacLeft: false,
+    displayBefore: d,
+  });
 
   const tStart = Date.now();
   if (input.repairSources && initDisp.pbpDetected && config.split.pbpOffVcp && config.split.pbpOffValue !== null) {
@@ -209,21 +312,24 @@ async function runReverseOrRepairSplitEntry(
       config.split.pbpOffValue,
       ctx.isLocalDdcSilentFast(config)
     );
-    if (isStale()) return { aborted: true, inputOk: false, pbpVcpSent: false, swappedToMacLeft: false, displayBefore: initDisp };
+    if (isStale()) return earlyAbort(initDisp);
     if (offRes.ok) {
-      await dispatcher.waitUntil(750, 300, 6, async () => !(await ctx.checkDisplay()).pbpDetected);
-      if (isStale()) return { aborted: true, inputOk: false, pbpVcpSent: false, swappedToMacLeft: false, displayBefore: initDisp };
+      await dispatcher.waitUntil(900, 400, 10, async () => !(await ctx.checkDisplay()).pbpDetected);
+      if (isStale()) return earlyAbort(initDisp);
     }
   }
 
   let inputOk = true;
+  const usbBeforeSwitch = await ctx.checkUsb();
+  if (isStale()) return earlyAbort(initDisp);
   const probe = await ctx.readBestVcp(config, "0x60", {
-    timeoutMs: 900,
+    timeoutMs: 1200,
     ...(peerFast ? { preferPeer: true } : {}),
   });
-  if (isStale()) return { aborted: true, inputOk: false, pbpVcpSent: false, swappedToMacLeft: false, displayBefore: initDisp };
+  if (isStale()) return earlyAbort(initDisp);
   const curIn = typeof probe.current === "number" ? probe.current : null;
-  if (!probe.ok || curIn !== winInput) {
+  const needsSwitch = !probe.ok || curIn !== winInput || (osdAuto && usbBeforeSwitch.hubAttachedToMac);
+  if (needsSwitch) {
     ctx.armLocalDdcQuietWindow(5500);
     ctx.emitProgress("mode:split", "switching_input", startedAt);
     const preferPeerSwitch =
@@ -235,57 +341,21 @@ async function runReverseOrRepairSplitEntry(
         ctx.isLocalDdcQuiet());
     const winStep = await dispatcher.runStep("0x60", winInput, preferPeerSwitch);
     inputOk = winStep.ok;
-    if (isStale()) return { aborted: true, inputOk: false, pbpVcpSent: false, swappedToMacLeft: false, displayBefore: initDisp };
-    if (winStep.ok && !(await dispatcher.waitFor(1200))) {
-      return { aborted: true, inputOk: false, pbpVcpSent: false, swappedToMacLeft: false, displayBefore: initDisp };
+    if (isStale()) return earlyAbort(initDisp);
+    if (winStep.ok) {
+      await waitForReverseSwitchSettle(input, winInput, winStep.via, osdAuto);
+      if (isStale()) return earlyAbort(initDisp);
     }
   }
   timings.usbAndInputMs = Date.now() - tStart;
 
   const tPbp = Date.now();
   const displayBefore = await ctx.checkDisplay();
-  let pbpVcpSent = false;
-  let swappedToMacLeft = false;
-  const preferPeerPbp = ctx.isPeerRelayFastAvailable(config);
-  if (inputOk && !isStale() && config.split.pbpOnVcp && config.split.pbpOnValue !== null) {
-    ctx.emitProgress("mode:split", "enabling_pbp", startedAt);
-    let pbpStep = await dispatcher.runStep(config.split.pbpOnVcp, config.split.pbpOnValue, preferPeerPbp);
-    pbpVcpSent = pbpStep.ok;
-    if (pbpStep.ok && !isStale()) {
-      notifyTransition();
-      const activeAfterFirst = await dispatcher.waitUntil(
-        750,
-        350,
-        8,
-        async () => (await ctx.checkDisplay()).pbpDetected
-      );
-      if (isStale()) return { aborted: true, inputOk: false, pbpVcpSent, swappedToMacLeft: false, displayBefore };
-      if (!activeAfterFirst && !(await ctx.checkDisplay()).pbpDetected) {
-        pbpStep = await dispatcher.runStep(config.split.pbpOnVcp, config.split.pbpOnValue, preferPeerPbp);
-        pbpVcpSent = pbpVcpSent || pbpStep.ok;
-        if (pbpStep.ok && !isStale()) {
-          await dispatcher.waitUntil(750, 350, 6, async () => (await ctx.checkDisplay()).pbpDetected);
-          if (isStale()) return { aborted: true, inputOk: false, pbpVcpSent, swappedToMacLeft: false, displayBefore };
-        }
-      }
-    }
-    if (pbpVcpSent && !isStale() && config.split.pbpSwapVcp && config.split.pbpSwapValue !== null) {
-      const swapStep = await dispatcher.runStep(
-        config.split.pbpSwapVcp,
-        config.split.pbpSwapValue,
-        preferPeerPbp
-      );
-      if (isStale()) return { aborted: true, inputOk: false, pbpVcpSent, swappedToMacLeft: false, displayBefore };
-      if (swapStep.ok) {
-        swappedToMacLeft = true;
-        applySyncedSplitLayout(ctx, "mac-left");
-        await dispatcher.waitUntil(500, 350, 8, async () => (await ctx.checkUsb()).hubAttachedToMac);
-      }
-      await sendOptionalPbpSubInput(input, preferPeerPbp);
-    }
-  }
+  const pbpRes = inputOk
+    ? await enableReversePbpAndSwap(input, notifyTransition)
+    : { aborted: isStale(), pbpVcpSent: false, swappedToMacLeft: false };
   timings.pbpMs = Date.now() - tPbp;
-  return { aborted: isStale(), inputOk, pbpVcpSent, swappedToMacLeft, displayBefore };
+  return { aborted: pbpRes.aborted, inputOk, pbpVcpSent: pbpRes.pbpVcpSent, swappedToMacLeft: pbpRes.swappedToMacLeft, displayBefore };
 }
 
 async function enablePbpIfNeeded(
@@ -413,8 +483,8 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
     canUseReverseSwapSplit(config) &&
     (Boolean(input.repairSources) ||
       (!prep.displayBefore.pbpDetected &&
-        config.split.layout === "mac-right" &&
-        config.modes.mac.usbBounceInputVcp == null));
+        (Boolean(ctx.runtime.pbpSubRepairNeeded) ||
+          (config.split.layout === "mac-right" && config.modes.mac.usbBounceInputVcp == null))));
 
   let usbBounced = false;
   let inputOk = true;

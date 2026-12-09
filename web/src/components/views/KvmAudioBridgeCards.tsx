@@ -7,7 +7,8 @@ import {
   PowerOff,
 } from "lucide-react";
 import { useI18n } from "../../i18n";
-import type { ModeSyncState, MonitorStatePayload } from "../../lib/api";
+import type { CursorLockMode, CursorTargetScreen, ModeSyncState, MonitorStatePayload } from "../../lib/api";
+import { KvmFocusControlBar } from "../deck/KvmFocusControlBar";
 import { buildSelectableAudioOutputs } from "../stage/stage-helpers";
 import { ActionButton } from "../ui/Button";
 import { SelectField } from "../ui/SelectField";
@@ -21,6 +22,7 @@ export function KvmBridgeCard({
   onToggleDeskflow,
   onWakeWindows,
   onSwapLayout,
+  onSetCursorLock,
 }: {
   state: MonitorStatePayload | null;
   busyAction: string | null;
@@ -28,6 +30,7 @@ export function KvmBridgeCard({
   onToggleDeskflow: () => void;
   onWakeWindows: () => void;
   onSwapLayout?: () => void;
+  onSetCursorLock?: (mode: CursorLockMode, target?: CursorTargetScreen) => void;
 }) {
   const { t } = useI18n();
   const isBusy = busyAction !== null;
@@ -146,6 +149,21 @@ export function KvmBridgeCard({
           <span>{wakeBusy ? t("kvmLab.sending") : t("bridges.wolButton")}</span>
         </ActionButton>
       </div>
+
+      {kvm?.serverRunning && onSetCursorLock && (
+        <KvmFocusControlBar
+          macLabel={state?.config.modes.mac.label ?? "Mac"}
+          winLabel={state?.config.modes.windows.label ?? "Windows"}
+          macScreenName={state?.config.split?.macScreenName ?? "mac"}
+          windowsScreenName={state?.config.split?.windowsScreenName ?? "windows"}
+          layout={kvm.layout ?? "mac-left"}
+          connected={Boolean(kvm.windowsClientConnected)}
+          disabled={isBusy || kvmSyncing}
+          lockBusy={busyAction === "kvm:lock"}
+          gameLock={kvm.gameLock}
+          onSetCursorLock={onSetCursorLock}
+        />
+      )}
     </section>
   );
 }

@@ -20,8 +20,10 @@ export function createVcpRoutingHelpers(opts: {
   ddc: DdcRunner;
   fetchImpl: typeof fetch;
   runtime: VcpRoutingRuntime;
+  waitMs?: (ms: number) => Promise<void>;
 }) {
   const { ddc, fetchImpl, runtime } = opts;
+  const sleepMs = opts.waitMs ?? ((ms: number) => Bun.sleep(ms));
 
   const invalidateDdcCache = () => {
     runtime.cachedFastDdc = null;
@@ -106,12 +108,18 @@ export function createVcpRoutingHelpers(opts: {
   };
 
   const writePeerVcpTracked = async (config: MonitorConfig, codeHex: string, value: number) => {
-    const res = await callPeerRelayAction(config.peerRelay, "/vcp", {
-      method: "POST",
-      body: { code: codeHex, value },
-      timeoutMs: 2500,
-      fetchImpl,
-    });
+    const attempt = () =>
+      callPeerRelayAction(config.peerRelay, "/vcp", {
+        method: "POST",
+        body: { code: codeHex, value },
+        timeoutMs: 5000,
+        fetchImpl,
+      });
+    let res = await attempt();
+    if (res.status === 502 && res.data?.error === "no_ddc_monitor_responded") {
+      await sleepMs(1000);
+      res = await attempt();
+    }
     if (res.status === 0) markPeerUnreachable(config, res.error);
     else if (res.ok) markPeerAlive();
     return res;

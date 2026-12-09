@@ -295,6 +295,32 @@ describe("Peer Relay unreachable backoff & Hub -> Agent mode switch", () => {
     expect(helpers.isPeerRelayFastAvailable(updatedCfg)).toBe(false);
     helpers.markPeerAlive();
     expect(helpers.isPeerRelayFastAvailable(updatedCfg)).toBe(true);
+
+    // 7. Transient HTTP 502 no_ddc_monitor_responded during HPD retries once without arming backoff
+    let hpdAttempts = 0;
+    const hpdHelpers = createVcpRoutingHelpers({
+      ddc: mockDdc,
+      runtime: { ...runtime, peerUnreachableUntil: 0 },
+      waitMs: async () => {},
+      fetchImpl: (async () => {
+        hpdAttempts += 1;
+        if (hpdAttempts === 1) {
+          return new Response(JSON.stringify({ ok: false, error: "no_ddc_monitor_responded" }), {
+            status: 502,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, code: 0xa5, current: 512, written: 512 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+    const wHpd = await hpdHelpers.writeBestVcp(updatedCfg, "0xA5", 512, { preferPeer: true, peerOnly: true });
+    expect(wHpd.ok).toBe(true);
+    expect(wHpd.via).toBe("windows-relay");
+    expect(hpdAttempts).toBe(2);
+    expect(hpdHelpers.isPeerRelayFastAvailable(updatedCfg)).toBe(true);
   });
 
   test("Hub POST /api/mode/mac against asleep Primary Agent + unreachable Peer Relay switches without self-block and hits Peer at most once", async () => {

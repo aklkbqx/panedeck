@@ -3,7 +3,7 @@ import type { AudioController, AudioStatus } from "./audio";
 import { DANGEROUS_VCP_CODES, parseIntStrict, toHexByte, type MonitorConfig } from "./config";
 import type { ConnectedDisplay, DdcRunner, DisplaySummary, DiscoveredPeer, VcpValueEntry } from "./ddc";
 import { createHostPowerManager, type HostPowerManager } from "./hosts/power-manager";
-import type { CursorLockMode, KvmController, KvmGameLockStatus, KvmStatus, PbpWatcherState } from "./kvm";
+import type { CursorLockMode, CursorTargetScreen, KvmController, KvmGameLockStatus, KvmStatus, PbpWatcherState } from "./kvm";
 import type { SystemLogger } from "./logger";
 
 /**
@@ -41,13 +41,16 @@ export function createDemoDeps(): Omit<AppDeps, "configPath" | "authDisabled" | 
   let currentOutput = "Studio Monitors";
   let demoGameLocked = false;
   let demoManualLock: "on" | "off" | null = null;
+  let demoActiveScreen = "peer-host";
+  let demoLockedScreen: string | null = null;
   const buildDemoGameLock = (enabled = true): KvmGameLockStatus => ({
     enabled,
     locked: demoGameLocked,
     reason: demoGameLocked ? (demoManualLock === "on" ? "manual" : "cursor_clipped") : null,
     processName: demoGameLocked && demoManualLock !== "on" ? "DemoGame" : null,
     manualOverride: demoManualLock,
-    activeScreen: "peer-host",
+    activeScreen: demoActiveScreen,
+    lockedScreen: demoGameLocked ? (demoLockedScreen ?? demoActiveScreen) : null,
   });
 
   const parseServiceFlag = (args: string[]): number => {
@@ -285,14 +288,21 @@ export function createDemoDeps(): Omit<AppDeps, "configPath" | "authDisabled" | 
     noteWatcherState: (st) => {
       watcherState = st;
     },
-    async setCursorLock(mode: CursorLockMode, split) {
-      if (mode === "auto") {
+    async setCursorLock(mode: CursorLockMode, split, _peerRelay, target?: CursorTargetScreen) {
+      if (target === "mac") demoActiveScreen = split?.macScreenName ?? "primary-host";
+      else if (target === "windows") demoActiveScreen = split?.windowsScreenName ?? "peer-host";
+      if (mode === "keep") {
+        demoGameLocked = demoManualLock === "on";
+        demoLockedScreen = demoGameLocked ? demoActiveScreen : null;
+      } else if (mode === "auto") {
         demoManualLock = null;
         demoGameLocked = false;
+        demoLockedScreen = null;
       } else {
         const next = mode === "toggle" ? !demoGameLocked : mode === "on";
         demoManualLock = next ? "on" : "off";
         demoGameLocked = next;
+        demoLockedScreen = next ? demoActiveScreen : null;
       }
       return { ok: true, gameLock: buildDemoGameLock(split ? split.autoGameLock !== false : true) };
     },

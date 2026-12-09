@@ -169,7 +169,7 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
         busyAction={busyAction}
         syncState={syncState}
         onToggleDeskflow={() => void actions.handleToggleDeskflow()}
-        onSetCursorLock={(mode) => void actions.handleSetCursorLock(mode)}
+        onSetCursorLock={(mode, target) => void actions.handleSetCursorLock(mode, target)}
         onToggleAudio={() => void actions.handleToggleAudio()}
         onSelectAudioOutput={(dev) => void actions.handleSelectAudioOutput(dev)}
         onStopAllWorkflow={() => void handleStopAllWithConfirm()}

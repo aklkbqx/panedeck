@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import {
   type CursorLockMode,
+  type CursorTargetScreen,
   postAudioStart,
   postAudioStop,
   postKvmCursorLock,
@@ -168,13 +169,17 @@ export async function runSwapLayout(cs: ConsoleActionDeps, opts?: { layoutOnly?:
   }
 }
 
-export async function runCursorLock(cs: ConsoleActionDeps, mode: CursorLockMode) {
-  const { t, busyAction, setBusyAction, setState, scheduleQuietRefresh } = cs;
+export async function runCursorLock(
+  cs: ConsoleActionDeps,
+  mode: CursorLockMode,
+  target: CursorTargetScreen = "current"
+) {
+  const { state, t, busyAction, setBusyAction, setState, scheduleQuietRefresh } = cs;
   if (busyAction) return;
   setBusyAction("kvm:lock");
   let res: Awaited<ReturnType<typeof postKvmCursorLock>>;
   try {
-    res = await postKvmCursorLock(mode);
+    res = await postKvmCursorLock(mode, target);
   } catch {
     res = { ok: false, error: "network_error" };
   } finally {
@@ -189,14 +194,31 @@ export async function runCursorLock(cs: ConsoleActionDeps, mode: CursorLockMode)
           }
         : prev
     );
+    const macScreen = state?.config.split?.macScreenName ?? "mac";
+    const winScreen = state?.config.split?.windowsScreenName ?? "windows";
+    const macLabel = state?.config.modes.mac.label ?? "Primary";
+    const winLabel = state?.config.modes.windows.label ?? "Peer";
+    const screen = res.gameLock?.activeScreen;
+    const activeLabel =
+      target === "mac" || (screen && screen === macScreen)
+        ? macLabel
+        : target === "windows" || (screen && screen === winScreen)
+          ? winLabel
+          : screen || macLabel;
     const locked = res.gameLock?.locked;
-    toast.success(
-      mode === "auto"
-        ? t("appToast.cursorLockAuto")
-        : locked
-          ? t("appToast.cursorLocked")
-          : t("appToast.cursorUnlocked")
-    );
+    if (mode === "keep") {
+      toast.success(
+        locked
+          ? t("appToast.cursorLockedOn", { host: activeLabel })
+          : t("appToast.cursorMovedTo", { host: activeLabel })
+      );
+    } else if (mode === "auto") {
+      toast.success(t("appToast.cursorLockAuto"));
+    } else if (locked) {
+      toast.success(t("appToast.cursorLockedOn", { host: activeLabel }));
+    } else {
+      toast.success(t("appToast.cursorUnlocked"));
+    }
     scheduleQuietRefresh(300);
   } else {
     toast.error(t("appToast.cursorLockFailed", { error: res.error ?? "cursor_lock_failed" }));

@@ -48,6 +48,7 @@ import {
 import {
   createKvmController,
   type CursorLockMode,
+  type CursorTargetScreen,
   type KvmController,
   type PbpWatcherState,
 } from "./kvm";
@@ -200,7 +201,11 @@ function createKvmRoutesPlugin(kvm: KvmController) {
       t.Literal("off"),
       t.Literal("toggle"),
       t.Literal("auto"),
+      t.Literal("keep"),
     ]),
+    target: t.Optional(
+      t.Union([t.Literal("current"), t.Literal("mac"), t.Literal("windows")])
+    ),
     split: t.Optional(t.Record(t.String(), t.Unknown())),
     peerRelay: t.Optional(t.Record(t.String(), t.Unknown())),
   });
@@ -290,7 +295,8 @@ function createKvmRoutesPlugin(kvm: KvmController) {
         return kvm.setCursorLock(
           body.mode as CursorLockMode,
           body.split ? safeSplit(body.split) : undefined,
-          sanitizeAgentPeerRelay(body.peerRelay)
+          sanitizeAgentPeerRelay(body.peerRelay),
+          (body.target as CursorTargetScreen | undefined) ?? "current"
         );
       },
       { body: cursorLockBody }

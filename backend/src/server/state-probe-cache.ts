@@ -187,7 +187,7 @@ export async function readCachedPeerHealth(ctx: AppContext, config: MonitorConfi
     const value = await promise;
     if (value.reachable) {
       ctx.markPeerAlive();
-    } else {
+    } else if (!ctx.runtime.activeSyncState.active && !ctx.isLocalDdcQuiet()) {
       ctx.markPeerUnreachable(config, value.error, PEER_OFFLINE_CACHE_TTL_MS);
     }
     if (cache.epoch === startEpoch && ctx.runtime.transitionGen === startGen) {

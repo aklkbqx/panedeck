@@ -1,6 +1,6 @@
 import { Elysia } from "elysia";
 import type { HostPowerManager } from "../../hosts/power-manager";
-import type { CursorLockMode } from "../../kvm";
+import type { CursorLockMode, CursorTargetScreen } from "../../kvm";
 import { sendLanWolPacket } from "../../remote-primary";
 import type { AppContext } from "../context";
 import { invalidateBridgeProbeCaches } from "../state-probe-cache";
@@ -316,9 +316,20 @@ export function createBridgeRoutes(ctx: BridgeRouteContext) {
       return handleKvmSwapLayout(ctx, set, { layoutOnly: rec?.layoutOnly === true });
     })
     .post("/kvm/cursor-lock", async ({ body, set }) => {
-      const rec = body && typeof body === "object" ? (body as { mode?: unknown }) : {};
-      const mode = rec.mode;
-      if (mode !== "on" && mode !== "off" && mode !== "toggle" && mode !== "auto") {
+      const rec = body && typeof body === "object" ? (body as { mode?: unknown; target?: unknown }) : {};
+      const targetRaw = rec.target === undefined ? "current" : rec.target;
+      if (targetRaw !== "current" && targetRaw !== "mac" && targetRaw !== "windows") {
+        set.status = 400;
+        return { ok: false as const, error: "invalid_cursor_lock_target" };
+      }
+      const modeRaw = rec.mode === undefined && targetRaw !== "current" ? "keep" : rec.mode;
+      if (
+        modeRaw !== "on" &&
+        modeRaw !== "off" &&
+        modeRaw !== "toggle" &&
+        modeRaw !== "auto" &&
+        modeRaw !== "keep"
+      ) {
         set.status = 400;
         return { ok: false as const, error: "invalid_cursor_lock_mode" };
       }
@@ -326,16 +337,18 @@ export function createBridgeRoutes(ctx: BridgeRouteContext) {
         set.status = 501;
         return { ok: false as const, error: "cursor_lock_unsupported" };
       }
+      const mode = modeRaw as CursorLockMode;
+      const target = targetRaw as CursorTargetScreen;
       const config = store.read();
-      const res = await kvm.setCursorLock(mode as CursorLockMode, config.split, config.peerRelay);
+      const res = await kvm.setCursorLock(mode, config.split, config.peerRelay, target);
       if (!res.ok) set.status = 502;
       invalidateBridgeProbeCaches(ctx.runtime);
       const kvmStatus =
         config.modules.kvmProvider !== "deskflow"
           ? await kvm.getStatus(config.split, config.modules.kvmProvider, config.peerRelay)
           : await kvm.getStatus(config.split, undefined, config.peerRelay);
-      ctx.emitEvent("kvm_changed", { action: "cursor_lock", mode, kvm: kvmStatus });
-      ctx.emitEvent("state_changed", { reason: "kvm_cursor_lock", mode });
+      ctx.emitEvent("kvm_changed", { action: "cursor_lock", mode, target, kvm: kvmStatus });
+      ctx.emitEvent("state_changed", { reason: "kvm_cursor_lock", mode, target });
       return {
         ok: res.ok,
         gameLock: res.gameLock,

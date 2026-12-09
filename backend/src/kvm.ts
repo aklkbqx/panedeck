@@ -26,9 +26,13 @@ import {
 import {
   createKvmGameLockController,
   parseDeskflowActiveScreen,
+  parseDeskflowCursorState,
+  readDeskflowLogTail,
   type CursorLockMode,
+  type CursorTargetScreen,
   type KvmGameLockStatus,
 } from "./kvm-game-lock";
+import { executeZeroRestartCursorControl } from "./kvm-cursor-control";
 import { createPbpWatcher } from "./pbp-watcher";
 import { createPlatformAdapter, type PlatformAdapter, type PlatformId } from "./platform";
 import { execPlatformQuiet, sanitizeTaskOrUnitName } from "./platform/types";
@@ -37,6 +41,7 @@ export {
   createKvmGameLockController,
   createPbpWatcher,
   parseDeskflowActiveScreen,
+  parseDeskflowCursorState,
   parseNetstatTcp,
   parseNetstatUdp,
   probeHostOnline,
@@ -45,6 +50,7 @@ export {
   renderDeskflowSettings,
   renderInputLeapLayout,
   type CursorLockMode,
+  type CursorTargetScreen,
   type KvmGameLockStatus,
 };
 
@@ -156,7 +162,8 @@ export interface KvmController {
   setCursorLock?(
     mode: CursorLockMode,
     split?: SplitModeConfig,
-    peerRelay?: PeerRelayConfig
+    peerRelay?: PeerRelayConfig,
+    target?: CursorTargetScreen
   ): Promise<{ ok: boolean; gameLock: KvmGameLockStatus; error?: string }>;
   stopGameLock?(): void;
 }
@@ -329,49 +336,75 @@ export function createKvmController(opts?: {
     return { ok: true };
   };
 
-  const applyLockState = (targetLocked: boolean, split: SplitModeConfig) =>
-    enqueue(async () => {
-      const provider = activeProvider;
-      if (provider === "hardware-usb" || provider === "none") return false;
-      await writeConfigsImpl(split, provider, targetLocked);
-      const label = resolveKvmLabel(split, provider, platform.platform);
-      if (useCustomExecOrExists || (platform.platform === "darwin" && provider === "deskflow")) {
-        restartingService = true;
-        try {
-          const kick = await fastKickstartDarwinService(label, provider);
-          if (!kick.ok) {
-            invalidateNetstatSnapshotCache(exec);
-            return false;
-          }
-          pendingConfigReload = false;
-          await waitMs(220);
-          invalidateNetstatSnapshotCache(exec);
-          let listening = await isPortListening(split.deskflowPort);
-          if (!listening) {
-            for (let i = 0; i < 5; i++) {
-              await waitMs(200);
-              invalidateNetstatSnapshotCache(exec);
-              listening = await isPortListening(split.deskflowPort);
-              if (listening) break;
-            }
-          }
-          return listening;
-        } finally {
-          restartingService = false;
-        }
-      }
+  const applyLockStateLocked = async (targetLocked: boolean, split: SplitModeConfig): Promise<boolean> => {
+    const provider = activeProvider;
+    if (provider === "hardware-usb" || provider === "none") return false;
+    await writeConfigsImpl(split, provider, targetLocked);
+    const label = resolveKvmLabel(split, provider, platform.platform);
+    if (useCustomExecOrExists || (platform.platform === "darwin" && provider === "deskflow")) {
       restartingService = true;
       try {
-        const res = await platform.startKvmService(label, provider, split);
+        const kick = await fastKickstartDarwinService(label, provider);
+        if (!kick.ok) {
+          invalidateNetstatSnapshotCache(exec);
+          return false;
+        }
+        pendingConfigReload = false;
+        await waitMs(220);
         invalidateNetstatSnapshotCache(exec);
-        if (res.ok) pendingConfigReload = false;
-        return res.ok;
+        let listening = await isPortListening(split.deskflowPort);
+        if (!listening) {
+          for (let i = 0; i < 5; i++) {
+            await waitMs(200);
+            invalidateNetstatSnapshotCache(exec);
+            listening = await isPortListening(split.deskflowPort);
+            if (listening) break;
+          }
+        }
+        return listening;
       } finally {
         restartingService = false;
       }
+    }
+    restartingService = true;
+    try {
+      const res = await platform.startKvmService(label, provider, split);
+      invalidateNetstatSnapshotCache(exec);
+      if (res.ok) pendingConfigReload = false;
+      return res.ok;
+    } finally {
+      restartingService = false;
+    }
+  };
+
+  const applyCursorControl = (req: {
+    locked: boolean;
+    target: CursorTargetScreen;
+    split: SplitModeConfig;
+  }) =>
+    enqueue(async () => {
+      const provider = activeProvider;
+      if (provider === "hardware-usb" || provider === "none") {
+        return { ok: false, error: "kvm_provider_no_cursor_control" };
+      }
+      if (opts?.ddc && platform.platform === "darwin" && provider === "deskflow") {
+        return executeZeroRestartCursorControl({
+          ddc: opts.ddc,
+          split: req.split,
+          target: req.target,
+          targetLocked: req.locked,
+          readLogTail: () => readDeskflowLogTail(join(paths.dir, "deskflow-server.log")),
+          waitMs,
+        });
+      }
+      if (req.target !== "current") {
+        return { ok: false, error: "screen_switch_requires_native_input" };
+      }
+      const ok = await applyLockStateLocked(req.locked, req.split);
+      return { ok, locked: ok ? req.locked : undefined };
     });
 
-  const gameLock = createKvmGameLockController({ paths, applyLockState, fetchImpl });
+  const gameLock = createKvmGameLockController({ paths, applyCursorControl, fetchImpl });
 
   const writeConfigs = (split: SplitModeConfig, provider: KvmProvider = "deskflow") =>
     enqueue(() => writeConfigsImpl(split, provider));

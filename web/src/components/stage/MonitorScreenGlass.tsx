@@ -1,4 +1,4 @@
-import { ArrowLeftRight } from "lucide-react";
+import { ArrowLeftRight, Lock, MousePointer2 } from "lucide-react";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { useI18n } from "../../i18n";
 import { SPRING_STAGE } from "../../lib/motion";
@@ -24,6 +24,8 @@ interface GlassPaneProps {
   subMeta: string;
   accentTone: "signal" | "lock";
   isActiveOwner: boolean;
+  cursorBadge?: "free" | "locked" | null;
+  cursorBadgeLabel?: string;
   seamPaddingClass: string;
   contentOpacity: number;
   clickable: boolean;
@@ -42,6 +44,8 @@ function GlassPane({
   subMeta,
   accentTone,
   isActiveOwner,
+  cursorBadge = null,
+  cursorBadgeLabel,
   seamPaddingClass,
   contentOpacity,
   clickable,
@@ -73,8 +77,27 @@ function GlassPane({
             {portLabel}
           </span>
         </span>
-        <span className="shrink-0 font-mono text-[11.5px] text-white/65 tabular-nums">
-          {subMeta}
+        <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11.5px] text-white/65 tabular-nums">
+          {cursorBadge && (
+            <span
+              title={cursorBadgeLabel}
+              aria-label={cursorBadgeLabel}
+              className={`inline-flex items-center rounded-[5px] px-1.5 py-0.5 ${
+                cursorBadge === "locked"
+                  ? "bg-[#d99b52]/20 text-[#e6b376]"
+                  : accentTone === "signal"
+                    ? "bg-[#caa278]/15 text-[#caa278]"
+                    : "bg-[#7bb395]/15 text-[#7bb395]"
+              }`}
+            >
+              {cursorBadge === "locked" ? (
+                <Lock className="h-2.5 w-2.5" />
+              ) : (
+                <MousePointer2 className="h-2.5 w-2.5" />
+              )}
+            </span>
+          )}
+          <span>{subMeta}</span>
         </span>
       </motion.div>
 
@@ -167,6 +190,8 @@ export function MonitorScreenGlass({
     macPortLabel,
     winPortLabel,
     hubOnMac,
+    cursorActiveHost,
+    cursorLocked,
     hz,
     resDisplay,
     splitResWide,
@@ -207,6 +232,10 @@ export function MonitorScreenGlass({
       subMeta={isSplit ? "50%" : opticalRightMeta}
       accentTone="signal"
       isActiveOwner={!isSplit || hubOnMac}
+      cursorBadge={
+        isSplit && cursorActiveHost === "mac" ? (cursorLocked ? "locked" : "free") : null
+      }
+      cursorBadgeLabel={cursorLocked ? t("stage.cursorLockedHere") : t("stage.cursorHere")}
       seamPaddingClass={primarySeamPad}
       contentOpacity={optics.contentOpacity}
       clickable={isSplit && Boolean(onActivateMode)}
@@ -228,6 +257,10 @@ export function MonitorScreenGlass({
       subMeta={isSplit ? "50%" : opticalRightMeta}
       accentTone="lock"
       isActiveOwner={!isSplit || !hubOnMac}
+      cursorBadge={
+        isSplit && cursorActiveHost === "windows" ? (cursorLocked ? "locked" : "free") : null
+      }
+      cursorBadgeLabel={cursorLocked ? t("stage.cursorLockedHere") : t("stage.cursorHere")}
       seamPaddingClass={peerSeamPad}
       contentOpacity={optics.contentOpacity}
       clickable={isSplit && Boolean(onActivateMode)}

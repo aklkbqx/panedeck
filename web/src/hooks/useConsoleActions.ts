@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { toast } from "sonner";
 import { useI18n } from "../i18n";
-import type { CursorLockMode, HostPowerAction, InputEntry, PresetEntry } from "../lib/api";
+import type {
+  CursorLockMode,
+  CursorTargetScreen,
+  HostPowerAction,
+  InputEntry,
+  PresetEntry,
+} from "../lib/api";
 import { postHostPower, postHostWake } from "../lib/api-remote";
 import { useConfirm, useConsoleAuth, useConsoleControls, useConsoleNav, useConsoleTelemetry } from "../state";
 import {
@@ -296,7 +302,7 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     [guarded]
   );
   const handleSetCursorLock = useCallback(
-    (mode: CursorLockMode) => runCursorLock(depsRef.current, mode),
+    (mode: CursorLockMode, target?: CursorTargetScreen) => runCursorLock(depsRef.current, mode, target),
     []
   );
   const handleWakeWindows = useCallback(

@@ -315,11 +315,16 @@ describe("Windows Relay & Bridge Script Contracts", () => {
     expect(syntaxCheck.status).toBe(0);
   });
 
-  it("exposes /kvm/game-state with Win32 cursor clip, cursor visibility, and D3D fullscreen checks", () => {
+  it("exposes /kvm/game-state with Win32 cursor clip, cursor visibility, and D3D fullscreen checks excluding non-game browsers", () => {
     expect(monitorRelay).toContain("public static class PaneDeckWinGameState");
     expect(monitorRelay).toContain("GetClipCursor");
     expect(monitorRelay).toContain("GetCursorInfo");
     expect(monitorRelay).toContain("SHQueryUserNotificationState");
+    expect(monitorRelay).toContain("bool nonGame = _nonGameProcesses.Contains(proc);");
+    expect(monitorRelay).toContain("(ci.flags & CURSOR_SHOWING) == 0u && !nonGame");
+    expect(monitorRelay).toContain("(narrower || shorter) && !nonGame");
+    expect(monitorRelay).toContain("(quns == 3 && !nonGame)");
+    expect(monitorRelay).not.toContain("_shellClipIgnore");
     expect(monitorRelay).toContain('"/kvm/game-state"');
     expect(monitorRelay).toContain('"game-state"');
   });

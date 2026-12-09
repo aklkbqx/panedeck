@@ -232,4 +232,43 @@ describe("Browser-Only DemoTransport", () => {
       body: JSON.stringify({ action: "sleep" }),
     });
   });
+
+  it("updates demo cursor activeScreen and lockedScreen cleanly via POST /api/kvm/cursor-lock", async () => {
+    const moveMac = await demoFetch("/api/kvm/cursor-lock", {
+      method: "POST",
+      body: JSON.stringify({ mode: "on", target: "mac" }),
+    });
+    expect(moveMac.status).toBe(200);
+    const macJson = (await moveMac.json()) as {
+      ok: boolean;
+      gameLock: { locked: boolean; activeScreen: string; lockedScreen: string | null; manualOverride: string | null };
+    };
+    expect(macJson.ok).toBe(true);
+    expect(macJson.gameLock.locked).toBe(true);
+    expect(macJson.gameLock.lockedScreen).toBe(macJson.gameLock.activeScreen);
+
+    const moveWin = await demoFetch("/api/kvm/cursor-lock", {
+      method: "POST",
+      body: JSON.stringify({ mode: "keep", target: "windows" }),
+    });
+    expect(moveWin.status).toBe(200);
+    const winJson = (await moveWin.json()) as {
+      gameLock: { locked: boolean; activeScreen: string; lockedScreen: string | null };
+    };
+    expect(winJson.gameLock.locked).toBe(true);
+    expect(winJson.gameLock.lockedScreen).toBe(winJson.gameLock.activeScreen);
+    expect(winJson.gameLock.activeScreen).not.toBe(macJson.gameLock.activeScreen);
+
+    const backAuto = await demoFetch("/api/kvm/cursor-lock", {
+      method: "POST",
+      body: JSON.stringify({ mode: "auto", target: "current" }),
+    });
+    expect(backAuto.status).toBe(200);
+    const autoJson = (await backAuto.json()) as {
+      gameLock: { locked: boolean; lockedScreen: string | null; manualOverride: string | null };
+    };
+    expect(autoJson.gameLock.locked).toBe(false);
+    expect(autoJson.gameLock.lockedScreen).toBeNull();
+    expect(autoJson.gameLock.manualOverride).toBeNull();
+  });
 });

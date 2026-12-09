@@ -6,8 +6,13 @@ import {
   type PeerRelayConfig,
   type SplitModeConfig,
 } from "./config";
+import {
+  parseDeskflowCursorState,
+  type CursorTargetScreen,
+} from "./kvm-cursor-control";
 
-export type CursorLockMode = "on" | "off" | "toggle" | "auto";
+export { parseDeskflowCursorState, type CursorTargetScreen };
+export type CursorLockMode = "on" | "off" | "toggle" | "auto" | "keep";
 
 export interface KvmGameLockStatus {
   enabled: boolean;
@@ -16,11 +21,25 @@ export interface KvmGameLockStatus {
   processName: string | null;
   manualOverride: "on" | "off" | null;
   activeScreen: string | null;
+  lockedScreen: string | null;
+}
+
+export interface KvmCursorControlResult {
+  ok: boolean;
+  activeScreen?: string | null;
+  locked?: boolean;
+  error?: string;
 }
 
 export interface KvmGameLockDeps {
   paths: ReturnType<typeof getDeskflowPaths>;
-  applyLockState: (
+  applyCursorControl?: (req: {
+    locked: boolean;
+    target: CursorTargetScreen;
+    split: SplitModeConfig;
+    peerRelay?: PeerRelayConfig;
+  }) => Promise<KvmCursorControlResult>;
+  applyLockState?: (
     locked: boolean,
     split: SplitModeConfig,
     peerRelay?: PeerRelayConfig
@@ -63,23 +82,48 @@ export function readDeskflowLogTail(logFilePath: string, maxBytes = LOG_TAIL_BYT
   }
 }
 
-/** Parses the currently active screen from Deskflow server log tail (`switch from "..." to "..."`). */
+/** Parses the currently active screen from Deskflow server log tail. */
 export function parseDeskflowActiveScreen(logContent: string | null | undefined, fallback: string): string {
-  if (!logContent) return fallback;
+  return parseDeskflowCursorState(logContent, fallback).activeScreen;
+}
+
+function findLastLockLineSignature(logContent: string | null | undefined): string | null {
+  if (!logContent) return null;
   const lines = logContent.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i] ?? "";
-    const m = line.match(/switch from "[^"]+" to "([^"]+)"/);
-    if (m?.[1]) return m[1];
     if (
-      line.includes("started server, waiting for clients") ||
-      line.includes("accepted client connection") ||
-      line.includes("stopped server")
+      line.includes("cursor locked to current computer") ||
+      line.includes("cursor unlocked from current computer")
     ) {
-      return fallback;
+      return line;
+    }
+    if (line.includes("started server, waiting for clients") || line.includes("stopped server")) {
+      return null;
     }
   }
-  return fallback;
+  return null;
+}
+
+async function fetchWindowsGameState(
+  peerRelay: PeerRelayConfig,
+  fetchImpl: typeof fetch
+): Promise<WinGameStateResponse | null> {
+  const baseUrl = normalizeAllowedPeerUrl(peerRelay.windowsUrl);
+  if (!baseUrl) return null;
+  try {
+    const headers: Record<string, string> = {};
+    if (peerRelay.token?.trim()) headers["X-Relay-Token"] = peerRelay.token.trim();
+    const res = await fetchImpl(`${baseUrl}/kvm/game-state`, {
+      headers,
+      signal: AbortSignal.timeout(450),
+    });
+    if (!res.ok) return null;
+    const gs = (await res.json()) as WinGameStateResponse;
+    return gs && gs.ok !== false ? gs : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createKvmGameLockController(deps: KvmGameLockDeps) {
@@ -102,6 +146,8 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
   let processName: string | null = null;
   let manualOverride: "on" | "off" | null = null;
   let activeScreen: string | null = null;
+  let lockedScreen: string | null = null;
+  let lastObservedLockSig: string | null = null;
   let lastGameSeenAt = 0;
   let lastFailedApplyAt = 0;
 
@@ -122,9 +168,50 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
     reason = null;
     processName = null;
     activeScreen = null;
+    lockedScreen = null;
+    lastObservedLockSig = null;
     lastGameSeenAt = 0;
     lastFailedApplyAt = 0;
     if (clearManual) manualOverride = null;
+  };
+
+  const refreshLogState = (fallbackScreen: string) => {
+    const tail = readTail(logFilePath);
+    const parsed = parseDeskflowCursorState(tail, fallbackScreen);
+    activeScreen = parsed.activeScreen;
+    const sig = findLastLockLineSignature(tail);
+    if (sig && sig !== lastObservedLockSig) {
+      lastObservedLockSig = sig;
+      locked = sig.includes("cursor locked to current computer");
+      lockedScreen = locked ? activeScreen : null;
+    }
+    return parsed;
+  };
+
+  const invokeControl = async (
+    targetLocked: boolean,
+    target: CursorTargetScreen,
+    split: SplitModeConfig,
+    peerRelay?: PeerRelayConfig
+  ): Promise<KvmCursorControlResult> => {
+    if (deps.applyCursorControl) {
+      return deps.applyCursorControl({ locked: targetLocked, target, split, peerRelay });
+    }
+    if (!deps.applyLockState) {
+      return { ok: false, error: "cursor_lock_unimplemented" };
+    }
+    if (target !== "current") {
+      return { ok: false, error: "screen_switch_unsupported" };
+    }
+    const ok = await deps.applyLockState(targetLocked, split, peerRelay);
+    return { ok };
+  };
+
+  const clearUnlockedFields = () => {
+    locked = false;
+    lockedScreen = null;
+    reason = null;
+    processName = null;
   };
 
   const getStatus = (): KvmGameLockStatus => ({
@@ -134,89 +221,81 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
     processName,
     manualOverride,
     activeScreen,
+    lockedScreen,
   });
 
-  const tickOnce = async (opts?: {
-    forceImmediateUnlock?: boolean;
-  }): Promise<"ok" | "apply_failed" | "skipped"> => {
+  const canPollAuto = (split: SplitModeConfig, peerRelay?: PeerRelayConfig) =>
+    serverRunning &&
+    windowsClientConnected &&
+    split.autoGameLock !== false &&
+    Boolean(peerRelay?.enabled && normalizeAllowedPeerUrl(peerRelay.windowsUrl));
+
+  const tryApplyAutoLock = async (
+    nextLocked: boolean,
+    split: SplitModeConfig,
+    peerRelay: PeerRelayConfig | undefined,
+    forceImmediateUnlock: boolean
+  ): Promise<boolean> => {
+    if (!forceImmediateUnlock && lastFailedApplyAt > 0 && now() - lastFailedApplyAt < retryBackoffMs) {
+      return false;
+    }
+    const res = await invokeControl(nextLocked, "current", split, peerRelay);
+    if (!res.ok) {
+      lastFailedApplyAt = now();
+      return false;
+    }
+    lastFailedApplyAt = 0;
+    lastObservedLockSig = findLastLockLineSignature(readTail(logFilePath));
+    return true;
+  };
+
+  const tickOnce = async (opts?: { forceImmediateUnlock?: boolean }): Promise<"ok" | "apply_failed" | "skipped"> => {
     const split = lastSplit;
     const peerRelay = lastPeerRelay;
     if (!split || !serverRunning) return "skipped";
 
-    activeScreen = parseDeskflowActiveScreen(readTail(logFilePath), split.macScreenName);
+    refreshLogState(split.macScreenName);
+    if (manualOverride !== null || !canPollAuto(split, peerRelay) || !peerRelay) return "skipped";
 
-    if (manualOverride !== null) return "skipped";
-    if (split.autoGameLock === false || !windowsClientConnected || !peerRelay?.enabled) {
-      return "skipped";
-    }
-    const baseUrl = normalizeAllowedPeerUrl(peerRelay.windowsUrl);
-    if (!baseUrl) return "skipped";
-
-    let gs: WinGameStateResponse | null = null;
-    try {
-      const headers: Record<string, string> = {};
-      if (peerRelay.token?.trim()) headers["X-Relay-Token"] = peerRelay.token.trim();
-      const res = await fetchImpl(`${baseUrl}/kvm/game-state`, {
-        headers,
-        signal: AbortSignal.timeout(450),
-      });
-      if (!res.ok) return "skipped";
-      gs = (await res.json()) as WinGameStateResponse;
-    } catch {
-      return "skipped";
-    }
-
-    if (!gs || gs.ok === false) return "skipped";
+    const gs = await fetchWindowsGameState(peerRelay, fetchImpl);
+    if (!gs) return "skipped";
 
     if (gs.shouldLock) {
       lastGameSeenAt = now();
       const nextReason = typeof gs.reason === "string" && gs.reason && gs.reason !== "none" ? gs.reason : "game";
       const nextProc = typeof gs.processName === "string" && gs.processName.trim() ? gs.processName.trim() : null;
-      if (!locked) {
-        if (!opts?.forceImmediateUnlock && lastFailedApplyAt > 0 && now() - lastFailedApplyAt < retryBackoffMs) {
-          return "skipped";
-        }
-        const ok = await deps.applyLockState(true, split, peerRelay);
-        if (ok) {
-          lastFailedApplyAt = 0;
-          locked = true;
-          reason = nextReason;
-          processName = nextProc;
-          return "ok";
-        }
-        lastFailedApplyAt = now();
-        return "apply_failed";
+      const cursorOnWindows = activeScreen === split.windowsScreenName;
+
+      if (!cursorOnWindows) {
+        if (!locked) return "ok";
+        if (!await tryApplyAutoLock(false, split, peerRelay, true)) return "apply_failed";
+        clearUnlockedFields();
+        return "ok";
       }
+
+      if (!locked) {
+        if (!await tryApplyAutoLock(true, split, peerRelay, Boolean(opts?.forceImmediateUnlock))) {
+          return lastFailedApplyAt > 0 ? "apply_failed" : "skipped";
+        }
+        locked = true;
+      }
+      lockedScreen = split.windowsScreenName;
       reason = nextReason;
       processName = nextProc;
       return "ok";
     }
 
     if (locked && (opts?.forceImmediateUnlock || now() - lastGameSeenAt >= unlockDebounceMs)) {
-      if (!opts?.forceImmediateUnlock && lastFailedApplyAt > 0 && now() - lastFailedApplyAt < retryBackoffMs) {
-        return "skipped";
+      if (!await tryApplyAutoLock(false, split, peerRelay, Boolean(opts?.forceImmediateUnlock))) {
+        return lastFailedApplyAt > 0 ? "apply_failed" : "skipped";
       }
-      const ok = await deps.applyLockState(false, split, peerRelay);
-      if (ok) {
-        lastFailedApplyAt = 0;
-        locked = false;
-        reason = null;
-        processName = null;
-        return "ok";
-      }
-      lastFailedApplyAt = now();
-      return "apply_failed";
+      clearUnlockedFields();
     }
-
     return "ok";
   };
 
   const ensureTimer = () => {
-    const shouldPoll =
-      serverRunning &&
-      windowsClientConnected &&
-      Boolean(lastSplit && lastSplit.autoGameLock !== false) &&
-      Boolean(lastPeerRelay?.enabled && normalizeAllowedPeerUrl(lastPeerRelay.windowsUrl));
+    const shouldPoll = Boolean(lastSplit && canPollAuto(lastSplit, lastPeerRelay));
     if (!shouldPoll) {
       stopTimer();
       return;
@@ -244,109 +323,115 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
 
     if (!serverRunning) {
       stopTimer();
-      if (wasRunning || locked || manualOverride !== null) {
-        resetState(true);
-      }
+      if (wasRunning || locked || manualOverride !== null) resetState(true);
       return;
     }
 
-    activeScreen = parseDeskflowActiveScreen(readTail(logFilePath), ctx.split.macScreenName);
+    refreshLogState(ctx.split.macScreenName);
     if (!windowsClientConnected && locked && manualOverride === null) {
-      locked = false;
-      reason = null;
-      processName = null;
+      clearUnlockedFields();
     }
     if (ctx.split.autoGameLock === false && locked && manualOverride === null) {
       const targetSplit = ctx.split;
       const targetPeer = ctx.peerRelay;
       void enqueue(async () => {
-        const ok = await deps.applyLockState(false, targetSplit, targetPeer);
-        if (ok) {
-          locked = false;
-          reason = null;
-          processName = null;
-        }
+        const res = await invokeControl(false, "current", targetSplit, targetPeer);
+        if (res.ok) clearUnlockedFields();
       });
     }
     ensureTimer();
   };
 
+  const resolveScreenName = (target: CursorTargetScreen, split: SplitModeConfig) =>
+    target === "mac" ? split.macScreenName : target === "windows" ? split.windowsScreenName : (activeScreen ?? split.macScreenName);
+
   const setManualLock = (
     mode: CursorLockMode,
     split?: SplitModeConfig,
-    peerRelay?: PeerRelayConfig
+    peerRelay?: PeerRelayConfig,
+    target: CursorTargetScreen = "current"
   ): Promise<{ ok: boolean; gameLock: KvmGameLockStatus; error?: string }> =>
     enqueue(async () => {
       if (split) lastSplit = split;
       if (peerRelay !== undefined) lastPeerRelay = peerRelay;
       const effSplit = lastSplit;
-      if (!effSplit) {
-        return { ok: false, gameLock: getStatus(), error: "split_config_missing" };
+      if (!effSplit) return { ok: false, gameLock: getStatus(), error: "split_config_missing" };
+      if (serverRunning) refreshLogState(effSplit.macScreenName);
+      if (target === "windows" && !windowsClientConnected) {
+        return { ok: false, gameLock: getStatus(), error: "windows_client_disconnected" };
       }
-      if (mode === "auto") {
-        manualOverride = null;
-        lastFailedApplyAt = 0;
-        const canAutoPoll =
-          serverRunning &&
-          windowsClientConnected &&
-          effSplit.autoGameLock !== false &&
-          Boolean(lastPeerRelay?.enabled && normalizeAllowedPeerUrl(lastPeerRelay.windowsUrl));
-        if (canAutoPoll) {
-          const outcome = await tickOnce({ forceImmediateUnlock: true });
-          if (outcome === "apply_failed") {
-            return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
-          }
-          if (outcome === "skipped" && locked && reason === "manual") {
-            const ok = await deps.applyLockState(false, effSplit, lastPeerRelay);
-            if (!ok) {
-              return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
-            }
-            locked = false;
-            reason = null;
-            processName = null;
-          }
-        } else if (locked) {
-          const ok = await deps.applyLockState(false, effSplit, lastPeerRelay);
-          if (!ok) {
-            return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
-          }
-          locked = false;
+
+      const nextScreen = resolveScreenName(target, effSplit);
+
+      if (mode === "keep") {
+        const desiredLocked = manualOverride === "on";
+        const res = await invokeControl(desiredLocked, target, effSplit, lastPeerRelay);
+        if (!res.ok) return { ok: false, gameLock: getStatus(), error: res.error ?? "cursor_control_failed" };
+        lastObservedLockSig = findLastLockLineSignature(readTail(logFilePath));
+        activeScreen = res.activeScreen ?? nextScreen;
+        locked = res.locked ?? desiredLocked;
+        lockedScreen = locked ? activeScreen : null;
+        if (!locked) {
           reason = null;
           processName = null;
+          if (manualOverride === null && target === "windows" && canPollAuto(effSplit, lastPeerRelay)) {
+            await tickOnce();
+          }
         }
         ensureTimer();
         return { ok: true, gameLock: getStatus() };
       }
-      const targetLocked = mode === "toggle" ? !locked : mode === "on";
-      const ok = await deps.applyLockState(targetLocked, effSplit, lastPeerRelay);
-      if (!ok) {
-        return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
+
+      if (mode === "auto") {
+        manualOverride = null;
+        lastFailedApplyAt = 0;
+        if (target !== "current") {
+          const sw = await invokeControl(false, target, effSplit, lastPeerRelay);
+          if (!sw.ok) return { ok: false, gameLock: getStatus(), error: sw.error ?? "cursor_control_failed" };
+          activeScreen = sw.activeScreen ?? nextScreen;
+          clearUnlockedFields();
+        }
+        if (canPollAuto(effSplit, lastPeerRelay)) {
+          const outcome = await tickOnce({ forceImmediateUnlock: true });
+          if (outcome === "apply_failed") return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
+          if (outcome === "skipped" && locked && reason === "manual") {
+            const un = await invokeControl(false, "current", effSplit, lastPeerRelay);
+            if (!un.ok) return { ok: false, gameLock: getStatus(), error: un.error ?? "cursor_lock_apply_failed" };
+            clearUnlockedFields();
+          }
+        } else if (locked) {
+          const un = await invokeControl(false, "current", effSplit, lastPeerRelay);
+          if (!un.ok) return { ok: false, gameLock: getStatus(), error: un.error ?? "cursor_lock_apply_failed" };
+          clearUnlockedFields();
+        }
+        lastObservedLockSig = findLastLockLineSignature(readTail(logFilePath));
+        ensureTimer();
+        return { ok: true, gameLock: getStatus() };
       }
+
+      const targetLocked = mode === "toggle" ? !locked : mode === "on";
+      const res = await invokeControl(targetLocked, target, effSplit, lastPeerRelay);
+      if (!res.ok) return { ok: false, gameLock: getStatus(), error: res.error ?? "cursor_lock_apply_failed" };
       lastFailedApplyAt = 0;
+      lastObservedLockSig = findLastLockLineSignature(readTail(logFilePath));
       manualOverride = targetLocked ? "on" : "off";
       locked = targetLocked;
+      activeScreen = res.activeScreen ?? nextScreen;
+      lockedScreen = targetLocked ? activeScreen : null;
       reason = targetLocked ? "manual" : null;
       processName = null;
       ensureTimer();
       return { ok: true, gameLock: getStatus() };
     });
 
-  const tick = async (): Promise<void> => {
-    await enqueue(() => tickOnce());
-  };
-
-  const stop = () => {
-    stopTimer();
-    resetState(true);
-  };
-
   return {
     syncContext,
     setManualLock,
     getStatus,
-    tick,
-    stop,
+    tick: () => enqueue(() => tickOnce()).then(() => undefined),
+    stop: () => {
+      stopTimer();
+      resetState(true);
+    },
   };
 }
-
-export type KvmGameLockController = ReturnType<typeof createKvmGameLockController>;

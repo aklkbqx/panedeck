@@ -1,26 +1,28 @@
-import { ChevronRight, Headphones, Loader2, Lock, MousePointer2, Square, Unlock } from "lucide-react";
+import { ChevronRight, Headphones, Loader2, MousePointer2, Square } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useI18n } from "../../i18n";
 import type {
   CursorLockMode,
+  CursorTargetScreen,
   KvmGameLockStatus,
   ModeSyncState,
   MonitorStatePayload,
+  SplitLayout,
 } from "../../lib/api";
 import { EASE_OUT } from "../../lib/motion";
 import { useConsoleNav } from "../../state";
 import { ActionButton } from "../ui/Button";
 import { SelectField } from "../ui/SelectField";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
-import { HintTooltip } from "../ui/Tooltip";
 import { buildSelectableAudioOutputs } from "../views/KvmAudioBridgeCards";
+import { KvmFocusControlBar } from "./KvmFocusControlBar";
 
 interface BridgeQuickStripProps {
   state: MonitorStatePayload | null;
   busyAction: string | null;
   syncState: ModeSyncState | null;
   onToggleDeskflow: () => void;
-  onSetCursorLock?: (mode: CursorLockMode) => void;
+  onSetCursorLock?: (mode: CursorLockMode, target?: CursorTargetScreen) => void;
   onToggleAudio: () => void;
   onSelectAudioOutput: (deviceName: string) => void;
   onStopAllWorkflow: () => void;
@@ -30,6 +32,11 @@ function KvmQuickRow({
   title,
   statusLabel,
   layoutLabel,
+  layout,
+  macLabel,
+  winLabel,
+  macScreenName,
+  windowsScreenName,
   running,
   connected,
   loading,
@@ -42,6 +49,11 @@ function KvmQuickRow({
   title: string;
   statusLabel: string;
   layoutLabel: string;
+  layout: SplitLayout;
+  macLabel: string;
+  winLabel: string;
+  macScreenName: string;
+  windowsScreenName: string;
   running: boolean;
   connected: boolean;
   loading: boolean;
@@ -49,9 +61,8 @@ function KvmQuickRow({
   lockBusy: boolean;
   gameLock?: KvmGameLockStatus;
   onToggle: () => void;
-  onSetCursorLock?: (mode: CursorLockMode) => void;
+  onSetCursorLock?: (mode: CursorLockMode, target?: CursorTargetScreen) => void;
 }) {
-  const { t } = useI18n();
   const statusTone = loading
     ? "text-signal"
     : running && connected
@@ -67,73 +78,24 @@ function KvmQuickRow({
         ? "bg-signal"
         : "bg-ink-4";
 
-  const isLocked = Boolean(gameLock?.locked);
-  const manualMode = gameLock?.manualOverride ?? null;
-  const lockLabel = isLocked
-    ? gameLock?.processName
-      ? t("bridges.gameLockLockedProc", { proc: gameLock.processName })
-      : t("bridges.gameLockLocked")
-    : manualMode === "off"
-      ? t("bridges.gameLockUnlocked")
-      : gameLock?.enabled === false
-        ? t("bridges.gameLockOff")
-        : t("bridges.gameLockAuto");
-
   return (
-    <div className="flex min-h-[56px] items-center justify-between gap-2.5 rounded-[12px] bg-well/80 px-3.5 py-2.5">
-      <div className="flex min-w-0 items-center gap-2.5">
-        <MousePointer2 className="h-4 w-4 shrink-0 text-ink-2" />
-        <div className="min-w-0">
-          <div className="truncate text-[13px] font-medium text-ink">{title}</div>
-          <div className="flex items-center gap-1.5 truncate text-[11.5px]">
-            {loading ? (
-              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-signal" />
-            ) : (
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
-            )}
-            <span className={`truncate font-medium ${statusTone}`}>{statusLabel}</span>
-            <span className="hidden truncate text-ink-4 xl:inline">· {layoutLabel}</span>
+    <div className="flex min-h-[56px] flex-col justify-center gap-1.5 rounded-[12px] bg-well/80 px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <MousePointer2 className="h-4 w-4 shrink-0 text-ink-2" />
+          <div className="min-w-0">
+            <div className="truncate text-[13px] font-medium text-ink">{title}</div>
+            <div className="flex items-center gap-1.5 truncate text-[11.5px]">
+              {loading ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin text-signal" />
+              ) : (
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
+              )}
+              <span className={`truncate font-medium ${statusTone}`}>{statusLabel}</span>
+              <span className="hidden truncate text-ink-4 xl:inline">· {layoutLabel}</span>
+            </div>
           </div>
         </div>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1.5">
-        {running && onSetCursorLock && (
-          <div className="flex items-center gap-1">
-            <HintTooltip content={t("bridges.gameLockTooltip")}>
-              <ActionButton
-                variant={isLocked ? "signal-soft" : "bay"}
-                size="xs"
-                disabled={disabled || lockBusy}
-                loading={lockBusy}
-                onClick={() => onSetCursorLock(isLocked ? "off" : "on")}
-                aria-pressed={isLocked}
-                className="h-7 min-h-[28px] max-w-[140px] gap-1 rounded-[7px] px-2 text-[11px]"
-              >
-                {!lockBusy &&
-                  (isLocked ? (
-                    <Lock className="h-3 w-3 shrink-0 text-signal" />
-                  ) : (
-                    <Unlock className="h-3 w-3 shrink-0 text-ink-3" />
-                  ))}
-                <span className="truncate">{lockLabel}</span>
-              </ActionButton>
-            </HintTooltip>
-            {manualMode !== null && (
-              <HintTooltip content={t("bridges.gameLockReturnAutoHint")}>
-                <ActionButton
-                  variant="ghost"
-                  size="xs"
-                  disabled={disabled || lockBusy}
-                  onClick={() => onSetCursorLock("auto")}
-                  className="h-7 min-h-[28px] rounded-[7px] px-1.5 text-[11px] text-ink-3 hover:text-ink"
-                >
-                  <span>Auto</span>
-                </ActionButton>
-              </HintTooltip>
-            )}
-          </div>
-        )}
 
         <ToggleSwitch
           variant="braun"
@@ -145,6 +107,21 @@ function KvmQuickRow({
           ariaLabel={title}
         />
       </div>
+
+      {running && onSetCursorLock && (
+        <KvmFocusControlBar
+          macLabel={macLabel}
+          winLabel={winLabel}
+          macScreenName={macScreenName}
+          windowsScreenName={windowsScreenName}
+          layout={layout}
+          connected={connected}
+          disabled={disabled}
+          lockBusy={lockBusy}
+          gameLock={gameLock}
+          onSetCursorLock={onSetCursorLock}
+        />
+      )}
     </div>
   );
 }
@@ -388,6 +365,11 @@ export function BridgeQuickStrip({
             }
             statusLabel={kvmStatusLabel}
             layoutLabel={layout === "mac-left" ? "Mac → Win" : "Win → Mac"}
+            layout={layout}
+            macLabel={state?.config.modes.mac.label ?? "Mac"}
+            winLabel={state?.config.modes.windows.label ?? "Windows"}
+            macScreenName={state?.config.split?.macScreenName ?? "mac"}
+            windowsScreenName={state?.config.split?.windowsScreenName ?? "windows"}
             running={kvmRunning}
             connected={kvmConnected}
             loading={kvmBusy || kvmSyncing}

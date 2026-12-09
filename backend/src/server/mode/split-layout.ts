@@ -26,6 +26,14 @@ export function inferPhysicalSplitLayout(params: {
     (typeof config.modes.mac.usbBounceInputVcp === "number" &&
       mainInput === config.modes.mac.usbBounceInputVcp)
   ) {
+    // Philips 499P9H reports 0x60=16 on both ports in active Split PBP even when mac-right (hubAttachedToMac=false).
+    const osdKvmAuto =
+      !config.modes.mac.usbVcp &&
+      !config.modes.windows.usbVcp &&
+      config.modes.mac.usbBounceInputVcp == null;
+    if (osdKvmAuto && !hubAttachedToMac) {
+      return null;
+    }
     return "mac-left";
   }
   if (mainInput === config.modes.windows.inputVcp) {

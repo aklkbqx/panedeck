@@ -23,6 +23,7 @@ import { sendStaggeredWolUdp } from "./hosts/network-probes";
 import {
   probeHostOnline,
   type CursorLockMode,
+  type CursorTargetScreen,
   type KvmController,
   type KvmGameLockStatus,
   type KvmManualOverride,
@@ -564,14 +565,24 @@ export function createRemotePrimaryDeps(opts: {
         timeoutMs: 2000,
       }).catch(() => undefined);
     },
-    async setCursorLock(mode: CursorLockMode, split?: SplitModeConfig, peerRelay?: PeerRelayConfig) {
+    async setCursorLock(
+      mode: CursorLockMode,
+      split?: SplitModeConfig,
+      peerRelay?: PeerRelayConfig,
+      target?: CursorTargetScreen
+    ) {
       const res = await callTrackedPrimary<{
         ok: boolean;
         gameLock: KvmGameLockStatus;
         error?: string;
       }>(getRelay(), "/kvm/cursor-lock", {
         method: "POST",
-        body: { mode, ...(split ? { split } : {}), ...(peerRelay ? { peerRelay } : {}) },
+        body: {
+          mode,
+          ...(target ? { target } : {}),
+          ...(split ? { split } : {}),
+          ...(peerRelay ? { peerRelay } : {}),
+        },
         timeoutMs: 3000,
       });
       if (res.ok && res.data) return res.data;
@@ -584,6 +595,7 @@ export function createRemotePrimaryDeps(opts: {
           processName: null,
           manualOverride: null,
           activeScreen: null,
+          lockedScreen: null,
         },
         error: res.error ?? "primary_relay_unreachable",
       };

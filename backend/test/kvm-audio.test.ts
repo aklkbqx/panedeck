@@ -1017,7 +1017,9 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
     expect(lockedSettings).toContain("defaultLockToComputerState=true");
 
     const layout = renderDeskflowLayout(split);
+    expect(layout).toContain("keystroke(F13) = switchToScreen(macmini)");
     expect(layout).toContain("keystroke(F14) = lockCursorToScreen(toggle)");
+    expect(layout).toContain("keystroke(F15) = switchToScreen(AKLKBQX)");
     expect(layout).toContain("keystroke(alt+control+l) = lockCursorToScreen(toggle)");
     expect(layout).toContain("keystroke(control+super+right) = switchInDirection(right)");
     expect(layout).toContain("keystroke(control+super+left) = switchInDirection(left)");
@@ -1487,11 +1489,71 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
 
       // Never use `launchctl kickstart -k` (which hits Deskflow's 15s SIGTERM ExitTimeOut stall)
       expect(cmds.some((c) => c[0] === "launchctl" && c[1] === "kickstart" && c.includes("-k"))).toBe(false);
-      expect(cmds.filter((c) => c[0] === "launchctl" && c[1] === "kill" && c[2] === "SIGKILL").length).toBeGreaterThanOrEqual(3);
+      expect(cmds.filter((c) => c[0] === "launchctl" && c[1] === "kill" && c.includes("SIGKILL")).length).toBeGreaterThanOrEqual(3);
       expect(cmds.filter((c) => c[0] === "launchctl" && c[1] === "kickstart" && !c.includes("-k")).length).toBeGreaterThanOrEqual(3);
     } finally {
       kvm.stopGameLock?.();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates and forwards POST /api/kvm/cursor-lock mode and target parameters", async () => {
+    const cfg = tempCfg();
+    const calls: Array<{ mode: string; target?: string }> = [];
+    const baseKvm = makeMockKvm(true).controller;
+    const app = createApp({
+      authDisabled: true,
+      configPath: cfg,
+      kvm: {
+        ...baseKvm,
+        setCursorLock: async (mode, split, _peer, target) => {
+          calls.push({ mode, target });
+          const activeScreen =
+            target === "windows" ? (split?.windowsScreenName ?? "AKLKBQX") : (split?.macScreenName ?? "macmini");
+          const locked = mode === "on";
+          return {
+            ok: true,
+            gameLock: {
+              enabled: true,
+              locked,
+              reason: locked ? "manual" : null,
+              processName: null,
+              manualOverride: locked ? "on" : mode === "off" ? "off" : null,
+              activeScreen,
+              lockedScreen: locked ? activeScreen : null,
+            },
+          };
+        },
+      },
+      audio: makeMockAudio(false).controller,
+    });
+
+    try {
+      const badTarget = await app.handle(
+        new Request("http://localhost/api/kvm/cursor-lock", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ mode: "keep", target: "linux" }),
+        })
+      );
+      expect(badTarget.status).toBe(400);
+
+      const winSwitch = await app.handle(
+        new Request("http://localhost/api/kvm/cursor-lock", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ target: "windows" }),
+        })
+      );
+      expect(winSwitch.status).toBe(200);
+      const winJson = (await winSwitch.json()) as {
+        ok: boolean;
+        gameLock: { activeScreen: string };
+      };
+      expect(winJson.ok).toBe(true);
+      expect(calls).toEqual([{ mode: "keep", target: "windows" }]);
+    } finally {
+      rmSync(cfg, { force: true });
     }
   });
 });

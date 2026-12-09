@@ -1651,11 +1651,6 @@ public static class PaneDeckWinGameState {
         "mstsc", "deskflow", "deskflow-core", "deskflow-client", "sonobus"
     };
 
-    private static readonly HashSet<string> _shellClipIgnore = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-        "explorer", "searchhost", "shellexperiencehost", "startmenuexperiencehost",
-        "lockapp", "logonui", "deskflow", "deskflow-core", "deskflow-client"
-    };
-
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
@@ -1714,11 +1709,12 @@ public static class PaneDeckWinGameState {
             IntPtr fg = GetForegroundWindow();
             string proc = ResolveForegroundProcessName(fg);
             snap.processName = proc;
+            bool nonGame = _nonGameProcesses.Contains(proc);
 
             CURSORINFO ci = new CURSORINFO();
             ci.cbSize = (uint)Marshal.SizeOf(typeof(CURSORINFO));
             if (GetCursorInfo(ref ci)) {
-                if ((ci.flags & CURSOR_SHOWING) == 0u && !_shellClipIgnore.Contains(proc)) {
+                if ((ci.flags & CURSOR_SHOWING) == 0u && !nonGame) {
                     snap.cursorHidden = true;
                 }
             }
@@ -1734,7 +1730,7 @@ public static class PaneDeckWinGameState {
                     int clipH = clipRect.bottom - clipRect.top;
                     bool narrower = (clipRect.left > vx + 4) || (clipRect.right < vx + vw - 4) || (clipW < vw - 8);
                     bool shorter = (clipRect.top > vy + 4) || (clipRect.bottom < vy + vh - 4) || (clipH < vh - 8);
-                    if ((narrower || shorter) && !_shellClipIgnore.Contains(proc)) {
+                    if ((narrower || shorter) && !nonGame) {
                         snap.cursorClipped = true;
                     }
                 }
@@ -1742,7 +1738,7 @@ public static class PaneDeckWinGameState {
 
             int quns = 0;
             if (SHQueryUserNotificationState(out quns) == 0) {
-                if (quns == 3) {
+                if (quns == 3 && !nonGame) {
                     snap.d3dFullscreen = true;
                 }
             }

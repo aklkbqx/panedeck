@@ -45,7 +45,7 @@ import type {
   UsbDeviceInfo,
   UsbHubStatus,
 } from "../../../backend/src/ddc";
-import type { CursorLockMode, KvmGameLockStatus, KvmStatus } from "../../../backend/src/kvm";
+import type { CursorLockMode, CursorTargetScreen, KvmGameLockStatus, KvmStatus } from "../../../backend/src/kvm";
 import type { AudioDeviceInventory } from "../../../backend/src/platform";
 import type {
   MonitorProfile,
@@ -69,6 +69,7 @@ export type {
   DisplayConfig,
   DisplaySummary,
   CursorLockMode,
+  CursorTargetScreen,
   HostOs,
   InputEntry,
   KvmGameLockStatus,

@@ -174,7 +174,7 @@ export function createAppContext(deps: AppDeps = {}) {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const ddc = deps.ddc ?? createNativeDdcRunner();
   const platform = deps.platformAdapter ?? createPlatformAdapter(process.platform, { ddc });
-  const kvm = deps.kvm ?? createKvmController({ fetchImpl, platformAdapter: platform });
+  const kvm = deps.kvm ?? createKvmController({ ddc, fetchImpl, platformAdapter: platform });
   const audio = deps.audio ?? createAudioController({ fetchImpl, platformAdapter: platform });
   const port = deps.port ?? Number(process.env.PORT ?? 3190);
   const store = createConfigStore(deps.configPath);
@@ -270,6 +270,7 @@ export function createAppContext(deps: AppDeps = {}) {
     inflightState: new Map<string, Promise<Record<string, unknown>>>(),
     lastConfirmedMode: null as ActiveMode,
     transitionGen: 0,
+    pbpSubRepairNeeded: false,
     activeSyncState: {
       active: false, syncId: 0, mode: null, phase: null, startedAt: null,
       targets: { usb: false, kvm: false, audio: false },
@@ -283,7 +284,7 @@ export function createAppContext(deps: AppDeps = {}) {
     cachedDisplays: null as { key: string; value: ConnectedDisplay[]; at: number } | null,
   };
 
-  const vcpRouting = createVcpRoutingHelpers({ ddc, fetchImpl, runtime });
+  const vcpRouting = createVcpRoutingHelpers({ ddc, fetchImpl, runtime, waitMs });
   const dimStatePath = deps.configPath ? "" : join(getDefaultAuthDirs().stateDir, "monitor-dim-state.json");
   const monitorPowerSave = createMonitorPowerSaveController({
     getConfig: () => store.read(),
