@@ -177,4 +177,66 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
       ctrl.stop();
     }
   });
+
+  it("applies retry backoff on failed applyLockState and avoids double-restart when switching manual on to auto during active game", async () => {
+    let clockMs = 30_000;
+    const gameState = { ok: true, shouldLock: true, reason: "cursor_clipped", processName: "javaw" };
+    let failApply = true;
+    const appliedLocks: boolean[] = [];
+
+    const ctrl = createKvmGameLockController({
+      paths: FAKE_PATHS,
+      now: () => clockMs,
+      pollIntervalMs: 60_000,
+      unlockDebounceMs: 4000,
+      retryBackoffMs: 3000,
+      readLogTail: () => '[2026-12-09T19:00:05] INFO: switch from "macmini" to "AKLKBQX" at 0,500',
+      applyLockState: async (locked) => {
+        appliedLocks.push(locked);
+        return !failApply;
+      },
+      fetchImpl: (async () =>
+        new Response(JSON.stringify(gameState), { status: 200 })) as unknown as typeof fetch,
+    });
+
+    try {
+      ctrl.syncContext({
+        split: BASE_SPLIT,
+        peerRelay: BASE_PEER,
+        serverRunning: true,
+        windowsClientConnected: true,
+      });
+
+      // Failed apply triggers 3000ms backoff -> subsequent ticks before 3000ms skip applyLockState
+      await ctrl.tick();
+      expect(appliedLocks).toEqual([true]);
+      expect(ctrl.getStatus().locked).toBe(false);
+
+      clockMs += 1500;
+      await ctrl.tick();
+      expect(appliedLocks).toEqual([true]);
+
+      // Past backoff window -> retries and locks
+      failApply = false;
+      clockMs += 1600;
+      await ctrl.tick();
+      expect(appliedLocks).toEqual([true, true]);
+      expect(ctrl.getStatus().locked).toBe(true);
+
+      // Unlock via manual "off", then manual "on", then switch to "auto" while game is still active:
+      // switching to "auto" while already locked must adopt game state with ZERO extra applyLockState restarts
+      await ctrl.setManualLock("off", BASE_SPLIT, BASE_PEER);
+      await ctrl.setManualLock("on", BASE_SPLIT, BASE_PEER);
+      const countBeforeAuto = appliedLocks.length;
+      const autoRes = await ctrl.setManualLock("auto", BASE_SPLIT, BASE_PEER);
+      expect(autoRes.ok).toBe(true);
+      expect(autoRes.gameLock.manualOverride).toBeNull();
+      expect(autoRes.gameLock.locked).toBe(true);
+      expect(autoRes.gameLock.reason).toBe("cursor_clipped");
+      expect(autoRes.gameLock.processName).toBe("javaw");
+      expect(appliedLocks.length).toBe(countBeforeAuto);
+    } finally {
+      ctrl.stop();
+    }
+  });
 });

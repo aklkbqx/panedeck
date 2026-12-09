@@ -30,6 +30,7 @@ export interface KvmGameLockDeps {
   now?: () => number;
   pollIntervalMs?: number;
   unlockDebounceMs?: number;
+  retryBackoffMs?: number;
 }
 
 const LOG_TAIL_BYTES = 8192;
@@ -86,6 +87,7 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
   const now = deps.now ?? (() => Date.now());
   const pollIntervalMs = deps.pollIntervalMs ?? 750;
   const unlockDebounceMs = deps.unlockDebounceMs ?? 4000;
+  const retryBackoffMs = deps.retryBackoffMs ?? 3000;
   const logFilePath = join(deps.paths.dir, "deskflow-server.log");
   const readTail = deps.readLogTail ?? ((p: string) => readDeskflowLogTail(p));
 
@@ -101,6 +103,7 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
   let manualOverride: "on" | "off" | null = null;
   let activeScreen: string | null = null;
   let lastGameSeenAt = 0;
+  let lastFailedApplyAt = 0;
 
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = queue.then(fn, fn);
@@ -120,6 +123,7 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
     processName = null;
     activeScreen = null;
     lastGameSeenAt = 0;
+    lastFailedApplyAt = 0;
     if (clearManual) manualOverride = null;
   };
 
@@ -132,19 +136,21 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
     activeScreen,
   });
 
-  const tickOnce = async (): Promise<void> => {
+  const tickOnce = async (opts?: {
+    forceImmediateUnlock?: boolean;
+  }): Promise<"ok" | "apply_failed" | "skipped"> => {
     const split = lastSplit;
     const peerRelay = lastPeerRelay;
-    if (!split || !serverRunning) return;
+    if (!split || !serverRunning) return "skipped";
 
     activeScreen = parseDeskflowActiveScreen(readTail(logFilePath), split.macScreenName);
 
-    if (manualOverride !== null) return;
+    if (manualOverride !== null) return "skipped";
     if (split.autoGameLock === false || !windowsClientConnected || !peerRelay?.enabled) {
-      return;
+      return "skipped";
     }
     const baseUrl = normalizeAllowedPeerUrl(peerRelay.windowsUrl);
-    if (!baseUrl) return;
+    if (!baseUrl) return "skipped";
 
     let gs: WinGameStateResponse | null = null;
     try {
@@ -154,40 +160,55 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
         headers,
         signal: AbortSignal.timeout(450),
       });
-      if (!res.ok) return;
+      if (!res.ok) return "skipped";
       gs = (await res.json()) as WinGameStateResponse;
     } catch {
-      return;
+      return "skipped";
     }
 
-    if (!gs || gs.ok === false) return;
+    if (!gs || gs.ok === false) return "skipped";
 
     if (gs.shouldLock) {
       lastGameSeenAt = now();
       const nextReason = typeof gs.reason === "string" && gs.reason && gs.reason !== "none" ? gs.reason : "game";
       const nextProc = typeof gs.processName === "string" && gs.processName.trim() ? gs.processName.trim() : null;
       if (!locked) {
+        if (!opts?.forceImmediateUnlock && lastFailedApplyAt > 0 && now() - lastFailedApplyAt < retryBackoffMs) {
+          return "skipped";
+        }
         const ok = await deps.applyLockState(true, split, peerRelay);
         if (ok) {
+          lastFailedApplyAt = 0;
           locked = true;
           reason = nextReason;
           processName = nextProc;
+          return "ok";
         }
-      } else {
-        reason = nextReason;
-        processName = nextProc;
+        lastFailedApplyAt = now();
+        return "apply_failed";
       }
-      return;
+      reason = nextReason;
+      processName = nextProc;
+      return "ok";
     }
 
-    if (locked && now() - lastGameSeenAt >= unlockDebounceMs) {
+    if (locked && (opts?.forceImmediateUnlock || now() - lastGameSeenAt >= unlockDebounceMs)) {
+      if (!opts?.forceImmediateUnlock && lastFailedApplyAt > 0 && now() - lastFailedApplyAt < retryBackoffMs) {
+        return "skipped";
+      }
       const ok = await deps.applyLockState(false, split, peerRelay);
       if (ok) {
+        lastFailedApplyAt = 0;
         locked = false;
         reason = null;
         processName = null;
+        return "ok";
       }
+      lastFailedApplyAt = now();
+      return "apply_failed";
     }
+
+    return "ok";
   };
 
   const ensureTimer = () => {
@@ -264,7 +285,27 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
       }
       if (mode === "auto") {
         manualOverride = null;
-        if (locked) {
+        lastFailedApplyAt = 0;
+        const canAutoPoll =
+          serverRunning &&
+          windowsClientConnected &&
+          effSplit.autoGameLock !== false &&
+          Boolean(lastPeerRelay?.enabled && normalizeAllowedPeerUrl(lastPeerRelay.windowsUrl));
+        if (canAutoPoll) {
+          const outcome = await tickOnce({ forceImmediateUnlock: true });
+          if (outcome === "apply_failed") {
+            return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
+          }
+          if (outcome === "skipped" && locked && reason === "manual") {
+            const ok = await deps.applyLockState(false, effSplit, lastPeerRelay);
+            if (!ok) {
+              return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
+            }
+            locked = false;
+            reason = null;
+            processName = null;
+          }
+        } else if (locked) {
           const ok = await deps.applyLockState(false, effSplit, lastPeerRelay);
           if (!ok) {
             return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
@@ -273,7 +314,6 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
           reason = null;
           processName = null;
         }
-        await tickOnce();
         ensureTimer();
         return { ok: true, gameLock: getStatus() };
       }
@@ -282,6 +322,7 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
       if (!ok) {
         return { ok: false, gameLock: getStatus(), error: "cursor_lock_apply_failed" };
       }
+      lastFailedApplyAt = 0;
       manualOverride = targetLocked ? "on" : "off";
       locked = targetLocked;
       reason = targetLocked ? "manual" : null;
@@ -290,7 +331,9 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
       return { ok: true, gameLock: getStatus() };
     });
 
-  const tick = () => enqueue(tickOnce);
+  const tick = async (): Promise<void> => {
+    await enqueue(() => tickOnce());
+  };
 
   const stop = () => {
     stopTimer();

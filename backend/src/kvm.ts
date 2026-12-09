@@ -289,6 +289,45 @@ export function createKvmController(opts?: {
     return { ok: true, settingsFile: paths.settingsFile, layoutFile: paths.layoutFile };
   };
 
+  const fastKickstartDarwinService = async (
+    label: string,
+    provider: KvmProvider
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const target = serviceTarget(label);
+    const printRes = await exec(["launchctl", "print", target], 2500);
+    const bootstrapped = printRes.code === 0;
+    const runningViaLaunchd = bootstrapped && /state\s*=\s*running/i.test(printRes.stdout);
+    const pg = runningViaLaunchd ? null : await exec(["pgrep", "-f", processPatternFor(provider)], 2000);
+    const wasRunning = runningViaLaunchd || Boolean(pg && pg.code === 0 && pg.stdout.length > 0);
+    if (wasRunning) {
+      // deskflow-core v1.27 stalls on SIGTERM, causing `launchctl kickstart -k` to hit launchd's 15s ExitTimeOut
+      await exec(["launchctl", "kill", "SIGKILL", target], 2000);
+      await waitMs(100);
+      for (let i = 0; i < 4; i++) {
+        if (!(await isRunning(label, provider))) break;
+        if (i === 1) {
+          await exec(["pkill", "-KILL", "-f", processPatternFor(provider)], 1500);
+        }
+        await waitMs(80);
+      }
+    }
+    if (!bootstrapped) {
+      const boot = await exec(["launchctl", "bootstrap", domain(), paths.plistPath], 3000);
+      if (boot.code !== 0 && !/already|exists/i.test(boot.stderr)) {
+        return { ok: false, error: boot.stderr || "launchctl_bootstrap_failed" };
+      }
+    }
+    let kick = await exec(["launchctl", "kickstart", target], 5000);
+    if (kick.code !== 0) {
+      await waitMs(150);
+      kick = await exec(["launchctl", "kickstart", target], 5000);
+    }
+    if (kick.code !== 0) {
+      return { ok: false, error: kick.stderr || "launchctl_kickstart_failed" };
+    }
+    return { ok: true };
+  };
+
   const applyLockState = (targetLocked: boolean, split: SplitModeConfig) =>
     enqueue(async () => {
       const provider = activeProvider;
@@ -296,17 +335,24 @@ export function createKvmController(opts?: {
       await writeConfigsImpl(split, provider, targetLocked);
       const label = resolveKvmLabel(split, provider, platform.platform);
       if (useCustomExecOrExists || (platform.platform === "darwin" && provider === "deskflow")) {
-        const check = await exec(["launchctl", "print", serviceTarget(label)], 2500);
-        if (check.code !== 0) {
-          const boot = await exec(["launchctl", "bootstrap", domain(), paths.plistPath], 3000);
-          if (boot.code !== 0 && !/already|exists/i.test(boot.stderr)) {
-            return false;
+        const kick = await fastKickstartDarwinService(label, provider);
+        if (!kick.ok) {
+          invalidateNetstatSnapshotCache(exec);
+          return false;
+        }
+        pendingConfigReload = false;
+        await waitMs(220);
+        invalidateNetstatSnapshotCache(exec);
+        let listening = await isPortListening(split.deskflowPort);
+        if (!listening) {
+          for (let i = 0; i < 5; i++) {
+            await waitMs(200);
+            invalidateNetstatSnapshotCache(exec);
+            listening = await isPortListening(split.deskflowPort);
+            if (listening) break;
           }
         }
-        const kick = await exec(["launchctl", "kickstart", "-k", serviceTarget(label)], 3000);
-        invalidateNetstatSnapshotCache(exec);
-        if (kick.code === 0) pendingConfigReload = false;
-        return kick.code === 0;
+        return listening;
       }
       const res = await platform.startKvmService(label, provider, split);
       invalidateNetstatSnapshotCache(exec);
@@ -386,16 +432,27 @@ export function createKvmController(opts?: {
     };
   };
 
-  const kickstartAndWaitForPort = async (label: string, split: SplitModeConfig, peerHost: string) => {
-    const kick = await exec(["launchctl", "kickstart", "-k", serviceTarget(label)], 3000);
-    if (kick.code !== 0) {
-      return { ok: false as const, error: kick.stderr || "launchctl_kickstart_failed", tcp: { listening: false, clientConnected: false } };
+  const kickstartAndWaitForPort = async (
+    label: string,
+    provider: KvmProvider,
+    split: SplitModeConfig,
+    peerHost: string
+  ) => {
+    const kick = await fastKickstartDarwinService(label, provider);
+    if (!kick.ok) {
+      return {
+        ok: false as const,
+        error: kick.error,
+        tcp: { listening: false, clientConnected: false },
+      };
     }
     await waitMs(220);
+    invalidateNetstatSnapshotCache(exec);
     let tcp = await inspectTcpPort(split.deskflowPort, peerHost);
     if (!tcp.listening) {
       for (let i = 0; i < 5; i++) {
         await waitMs(200);
+        invalidateNetstatSnapshotCache(exec);
         tcp = await inspectTcpPort(split.deskflowPort, peerHost);
         if (tcp.listening) break;
       }
@@ -580,15 +637,7 @@ export function createKvmController(opts?: {
       }
     }
 
-    const check = await exec(["launchctl", "print", serviceTarget(label)], 2500);
-    if (check.code !== 0) {
-      const boot = await exec(["launchctl", "bootstrap", domain(), paths.plistPath], 3000);
-      if (boot.code !== 0 && !/already|exists/i.test(boot.stderr)) {
-        return { ok: false, running: false, error: boot.stderr || "launchctl_bootstrap_failed" };
-      }
-    }
-
-    let attempt = await kickstartAndWaitForPort(label, split, effectiveHost);
+    let attempt = await kickstartAndWaitForPort(label, provider, split, effectiveHost);
     invalidateNetstatSnapshotCache(exec);
     if (!attempt.ok) {
       return { ok: false, running: false, error: attempt.error };
@@ -596,7 +645,7 @@ export function createKvmController(opts?: {
     // Auto-retry once if Deskflow crashed on startup (e.g. macOS event queue not ready during PBP display/USB re-attach)
     if (!attempt.tcp.listening) {
       await waitMs(650);
-      const retry = await kickstartAndWaitForPort(label, split, effectiveHost);
+      const retry = await kickstartAndWaitForPort(label, provider, split, effectiveHost);
       if (retry.ok) attempt = retry;
     }
     pendingConfigReload = false;

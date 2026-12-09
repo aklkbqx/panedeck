@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app";
@@ -1412,6 +1412,72 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
       expect(stateAfterPbpVcp.config.split.layout).toBe("mac-left");
     } finally {
       rmSync(cfg, { force: true });
+    }
+  });
+
+  it("restarts Deskflow and applies cursor lock via launchctl kill SIGKILL + kickstart without -k", async () => {
+    const split: SplitModeConfig = {
+      ...defaultSplitConfig(),
+      macScreenName: "macmini",
+      windowsScreenName: "AKLKBQX",
+    };
+    const dir = join(tmpdir(), `panedeck-kvm-fastkick-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const cmds: string[][] = [];
+    let running = true;
+    const settingsFile = join(dir, "Deskflow.conf");
+
+    const kvm = createKvmController({
+      paths: {
+        dir,
+        settingsFile,
+        layoutFile: join(dir, "deskflow-server.conf"),
+        plistPath: join(dir, "org.deskflow.server.plist"),
+      },
+      exists: () => true,
+      sleepMs: async () => {},
+      probeHost: async () => false,
+      exec: async (cmd) => {
+        cmds.push(cmd);
+        if (cmd[0] === "launchctl" && cmd[1] === "print") {
+          return { code: 0, stdout: running ? "state = running" : "state = waiting", stderr: "" };
+        }
+        if (cmd[0] === "launchctl" && cmd[1] === "kill" && cmd[2] === "SIGKILL") {
+          running = false;
+          return { code: 0, stdout: "", stderr: "" };
+        }
+        if (cmd[0] === "launchctl" && cmd[1] === "kickstart") {
+          running = true;
+          return { code: 0, stdout: "", stderr: "" };
+        }
+        if (cmd[0] === "netstat" && cmd[3] === "tcp") {
+          return {
+            code: 0,
+            stdout: running ? "tcp4 0 0 *.24800 *.* LISTEN" : "",
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+
+    try {
+      const restartRes = await kvm.restart(split, { manual: true });
+      expect(restartRes.ok).toBe(true);
+      expect(restartRes.running).toBe(true);
+
+      const lockRes = await kvm.setCursorLock?.("on", split);
+      expect(lockRes?.ok).toBe(true);
+      expect(lockRes?.gameLock.locked).toBe(true);
+      expect(readFileSync(settingsFile, "utf8")).toContain("defaultLockToComputerState=true");
+
+      // Never use `launchctl kickstart -k` (which hits Deskflow's 15s SIGTERM ExitTimeOut stall)
+      expect(cmds.some((c) => c[0] === "launchctl" && c[1] === "kickstart" && c.includes("-k"))).toBe(false);
+      expect(cmds.filter((c) => c[0] === "launchctl" && c[1] === "kill" && c[2] === "SIGKILL").length).toBeGreaterThanOrEqual(2);
+      expect(cmds.filter((c) => c[0] === "launchctl" && c[1] === "kickstart" && !c.includes("-k")).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      kvm.stopGameLock?.();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
