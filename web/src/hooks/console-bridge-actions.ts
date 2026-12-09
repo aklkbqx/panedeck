@@ -119,7 +119,7 @@ export async function runStopAllWorkflow(cs: ConsoleActionDeps) {
   }
 }
 
-export async function runSwapLayout(cs: ConsoleActionDeps) {
+export async function runSwapLayout(cs: ConsoleActionDeps, opts?: { layoutOnly?: boolean }) {
   const { t, busyAction, setBusyAction, setProgressPhase, setState, scheduleQuietRefresh } = cs;
   if (busyAction) return;
   setBusyAction("kvm:swap");
@@ -127,13 +127,13 @@ export async function runSwapLayout(cs: ConsoleActionDeps) {
   const toastId = toast.loading(t("appToast.swapLoading"));
   let res: Awaited<ReturnType<typeof postKvmSwapLayout>>;
   try {
-    res = await postKvmSwapLayout();
+    res = await postKvmSwapLayout(opts);
   } catch {
     res = { ok: false, error: "network_error" };
   } finally {
     setBusyAction(null);
   }
-  if (res.ok && res.pbpSwapped !== false) {
+  if (res.ok && (res.pbpSwapped !== false || res.layoutOnly)) {
     setState((prev) =>
       prev
         ? {

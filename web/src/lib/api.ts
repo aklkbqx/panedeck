@@ -332,18 +332,22 @@ export async function postWorkflowStopAll() {
   return data;
 }
 
-export async function postKvmSwapLayout() {
+export async function postKvmSwapLayout(opts?: { layoutOnly?: boolean }) {
   const { data } = await deckFetch<{
     ok: boolean;
     layout?: SplitLayout;
     pbpSwapped?: boolean;
+    layoutOnly?: boolean;
     usbMovedToPeer?: boolean;
     usbHub?: UsbHubStatus;
     audio?: AudioStatus;
     kvm?: KvmStatus;
     config?: PublicMonitorConfig;
     error?: string;
-  }>("/api/kvm/swap-layout", { method: "POST" });
+  }>("/api/kvm/swap-layout", {
+    method: "POST",
+    ...(opts?.layoutOnly ? { body: JSON.stringify({ layoutOnly: true }) } : {}),
+  });
   return data;
 }
 

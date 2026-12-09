@@ -408,6 +408,8 @@
   "mode.splitAudioOnly": "50:50 · Audio",
   "mode.winFull": "Windows full",
   "mode.swapSides": "Swap sides",
+  "mode.syncLayoutOnly": "Flip UI",
+  "mode.syncLayoutOnlyHint": "Align UI & KVM edges with physical monitor without sending hardware PBP swap",
   "mode.directInput": "Direct input:",
   "bridges.title": "KVM & audio bridges",
   "bridges.stopAll": "Stop KVM & audio",

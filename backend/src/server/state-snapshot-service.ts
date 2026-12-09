@@ -12,6 +12,7 @@ import {
 import type { KnownRelayHealth } from "../hosts/status-probe";
 import { matchMonitorProfile, resolveEffectiveDisplayName, type MonitorProfile } from "../profiles";
 import { hostLabel, isPbpVcpActive, type ActiveMode, type AppContext } from "./context";
+import { applySyncedSplitLayout, inferPhysicalSplitLayout } from "./mode/split-layout";
 import {
   BRIDGE_CACHE_TTL_MS,
   DISPLAYS_CACHE_TTL_MS,
@@ -528,7 +529,7 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
 
   const ddcArgs = opts.full ? ["status"] : ["status", "--fast"];
   if (opts.svc) ddcArgs.push("--service", opts.svc);
-  const config = ctx.store.read();
+  let config = ctx.store.read();
   const requestedSvc = opts.svc ? Number.parseInt(opts.svc, 10) : null;
   const isPrimaryQuery = requestedSvc === null || requestedSvc === 0;
   const pbpKey = config.split.pbpOnVcp?.trim().toUpperCase().replace(/^0X/, "0x");
@@ -637,6 +638,35 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
 
   const hostsStatusR = await hostsStatusP;
   const activeMode = resolveActiveMode(ctx, config, finalStatus, display, usbR.value, pbpKey);
+  if (
+    activeMode === "split" &&
+    !ctx.runtime.activeSyncState &&
+    finalStatus.ok &&
+    (requestedSvc === null || requestedSvc === 0)
+  ) {
+    const inferredLayout = inferPhysicalSplitLayout({
+      config,
+      mainInput: finalStatus.values?.["0x60"]?.current ?? null,
+      via: finalStatus.via,
+      hubAttachedToMac: usbR.value.hubAttachedToMac,
+    });
+    if (inferredLayout && inferredLayout !== config.split.layout) {
+      config = applySyncedSplitLayout(ctx, inferredLayout);
+      await ctx.kvm.writeConfigs(config.split, config.modules.kvmProvider);
+      if (kvmR.value.serverRunning) {
+        const providerOpt =
+          config.modules.kvmProvider !== "deskflow" ? { provider: config.modules.kvmProvider } : {};
+        void ctx.kvm.restart(config.split, {
+          windowsSshAlias: config.audio.windowsSshAlias,
+          peerRelay: config.peerRelay,
+          ...providerOpt,
+        }).catch(() => {});
+      }
+      ctx.logger.info("kvm", "kvm.layout_reconciled", `Reconciled Split PBP layout to ${inferredLayout} from live telemetry`, {
+        meta: { layout: inferredLayout, via: finalStatus.via, hubAttachedToMac: usbR.value.hubAttachedToMac },
+      });
+    }
+  }
   const resolvedServiceIndex =
     requestedSvc !== null ? requestedSvc : selectedDisp?.serviceIndex ?? (typeof finalStatus.serviceIndex === "number" ? finalStatus.serviceIndex : null);
   const totalMs = Date.now() - startedAt;

@@ -1003,13 +1003,21 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
     };
     const settings = renderDeskflowSettings(split);
     expect(settings).toContain("enableSwitchDelay=true");
-    expect(settings).toContain("switchDelay=80");
+    expect(settings).toContain("switchDelay=150");
     expect(settings).toContain("enableHeartbeat=true");
     expect(settings).toContain("heartbeat=5000");
-    expect(settings).toContain("win32KeepForeground=false");
+    expect(settings).toContain("relativeMouseMoves=true");
+    expect(settings).toContain("win32KeepForeground=true");
     expect(settings).toContain("switchCornerSize=24");
     expect(settings).toContain("switchCornerTopLeft=true");
     expect(settings).toContain("switchCornerBottomRight=true");
+
+    const layout = renderDeskflowLayout(split);
+    expect(layout).toContain("switchDelay = 150");
+    expect(layout).toContain("switchCorners = all");
+    expect(layout).toContain("switchCornerSize = 24");
+    expect(layout).toContain("relativeMouseMoves = true");
+    expect(layout).toContain("win32KeepForeground = true");
 
     const dir = join(tmpdir(), `panedeck-kvm-retry-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
@@ -1259,5 +1267,106 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
     mockAudio.setWindowsReachable(true);
     await watcher.tick();
     expect(mockAudio.events).toContain("audio:sync-win");
+  });
+
+  it("supports layoutOnly flip without hardware 0xF6 write and reconciles Split PBP layout from Peer Relay", async () => {
+    const cfg = join(tmpdir(), `panedeck-layout-sync-${Date.now()}.json`);
+    const mockKvm = makeMockKvm(true);
+    let ddcWriteCount = 0;
+
+    const app = createApp({
+      port: 0,
+      ddc: {
+        async run(args) {
+          if (args[0] === "set") ddcWriteCount++;
+          if (args[0] === "status") {
+            return {
+              ok: true,
+              values: {
+                "0x60": { code: 0x60, current: 17, max: 19, type: 0 },
+                "0xA5": { code: 0xa5, current: 256, max: 65535, type: 0 },
+              },
+            };
+          }
+          return { ok: true };
+        },
+      },
+      kvm: mockKvm.controller,
+      audio: makeMockAudio(false).controller,
+      authDisabled: true,
+      configPath: cfg,
+      displayInspector: async () =>
+        makeDisplay({ pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true }),
+      usbInspector: async () => ({
+        hubAttachedToMac: true,
+        webcamDetected: true,
+        monitorLanDetected: false,
+        peripherals: ["Keychron"],
+      }),
+      fetchImpl: (async (url: string | URL) => {
+        const u = String(url);
+        if (u.endsWith("/health")) {
+          return new Response(JSON.stringify({ ok: true, version: "3.3.0" }), { status: 200 });
+        }
+        if (u.includes("/vcp?code=0x60") || u.includes("/vcp/batch")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              code: 0x60,
+              current: 17,
+              max: 19,
+              values: {
+                "0x60": { code: 0x60, current: 17, max: 19, type: 0 },
+                "0xA5": { code: 0xa5, current: 256, max: 65535, type: 0 },
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    try {
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            modes: { mac: { inputVcp: 16 }, windows: { inputVcp: 17 } },
+            split: { layout: "mac-left" },
+          }),
+        })
+      );
+
+      // 1. Local phantom 0x60=17 with hubAttachedToMac=true must NOT flip mac-left to mac-right
+      const localStateRes = await app.handle(new Request("http://localhost/api/state"));
+      expect(localStateRes.status).toBe(200);
+      const localState = (await localStateRes.json()) as { config: { split: { layout: string } } };
+      expect(localState.config.split.layout).toBe("mac-left");
+
+      // 2. layoutOnly swap flips UI/KVM layout without sending any DDC set command
+      const flipRes = await app.handle(
+        new Request("http://localhost/api/kvm/swap-layout", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ layoutOnly: true }),
+        })
+      );
+      expect(flipRes.status).toBe(200);
+      const flipJson = (await flipRes.json()) as {
+        ok: boolean;
+        layout: string;
+        layoutOnly?: boolean;
+        pbpSwapped: boolean;
+      };
+      expect(flipJson.ok).toBe(true);
+      expect(flipJson.layoutOnly).toBe(true);
+      expect(flipJson.pbpSwapped).toBe(false);
+      expect(flipJson.layout).toBe("mac-right");
+      expect(ddcWriteCount).toBe(0);
+    } finally {
+      rmSync(cfg, { force: true });
+    }
   });
 });

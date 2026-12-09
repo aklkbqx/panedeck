@@ -2,6 +2,7 @@ import { DANGEROUS_VCP_CODES, parseIntStrict, toHexByte, type MonitorConfig } fr
 import type { DisplaySummary } from "../../ddc";
 import type { AppContext } from "../context";
 import { buildSplitFailureResponse, staleAbortPayload } from "./responses";
+import { applySyncedSplitLayout, inferPhysicalSplitLayout } from "./split-layout";
 import type { ModeStepEntry, ModeVcpDispatcher, ModeWakeGuard } from "./vcp-dispatch";
 
 export interface SplitPhase1Input {
@@ -181,14 +182,6 @@ async function enablePbpIfNeeded(
   return { displayBefore, pbpVcpSent };
 }
 
-const DEFAULT_SPLIT_SUBTITLES = new Set([
-  "",
-  "Primary Left · Peer Right + LAN KVM",
-  "Peer Left · Primary Right + LAN KVM",
-  "Mac Left · Windows Right + Deskflow",
-  "Windows Left · Mac Right + Deskflow",
-]);
-
 async function syncPhysicalSplitLayout(
   ctx: AppContext,
   config: MonitorConfig,
@@ -208,34 +201,14 @@ async function syncPhysicalSplitLayout(
     }),
   ]);
   const leftInput = typeof post60.current === "number" ? post60.current : null;
-  let physicalLayout: MonitorConfig["split"]["layout"] | null = null;
-  if (
-    leftInput === config.modes.mac.inputVcp ||
-    (typeof config.modes.mac.usbBounceInputVcp === "number" &&
-      leftInput === config.modes.mac.usbBounceInputVcp)
-  ) {
-    physicalLayout = "mac-left";
-  } else if (leftInput === config.modes.windows.inputVcp) {
-    // Apple Silicon USB-C DDC returns phantom 0x60=17 in Split PBP even when Primary owns Left + USB hub;
-    // never flip to mac-right from a local-only read when monitor USB hub is still attached to Primary.
-    physicalLayout = post60.via === "local" && usbAfter.hubAttachedToMac ? "mac-left" : "mac-right";
-  }
+  const physicalLayout = inferPhysicalSplitLayout({
+    config,
+    mainInput: leftInput,
+    via: post60.via,
+    hubAttachedToMac: usbAfter.hubAttachedToMac,
+  });
   if (physicalLayout && physicalLayout !== activeSplit.layout) {
-    const synced = ctx.store.update((latest) => {
-      const keepCustomSubtitle = !DEFAULT_SPLIT_SUBTITLES.has((latest.split.subtitle ?? "").trim());
-      return {
-        split: {
-          ...latest.split,
-          layout: physicalLayout,
-          subtitle: keepCustomSubtitle
-            ? latest.split.subtitle
-            : physicalLayout === "mac-left"
-              ? "Primary Left · Peer Right + LAN KVM"
-              : "Peer Left · Primary Right + LAN KVM",
-        },
-      };
-    });
-    activeSplit = synced.split;
+    activeSplit = applySyncedSplitLayout(ctx, physicalLayout).split;
   }
   return activeSplit;
 }

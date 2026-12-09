@@ -102,6 +102,7 @@ interface ModeSwitcherBarProps {
   windowsOnline: boolean;
   onActivateMode: (modeId: "mac" | "split" | "windows") => void;
   onSwapLayout: () => void;
+  onSyncLayoutOnly?: () => void;
   onWakeWindows: () => void;
 }
 
@@ -122,6 +123,7 @@ export function ModeSwitcherBar({
   windowsOnline,
   onActivateMode,
   onSwapLayout,
+  onSyncLayoutOnly,
   onWakeWindows,
 }: ModeSwitcherBarProps) {
   const { t } = useI18n();
@@ -189,19 +191,34 @@ export function ModeSwitcherBar({
       {((pbpEnabled && activeMode === "split") || peerConfigured || hasHosts) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           {pbpEnabled && activeMode === "split" ? (
-            <ActionButton
-              variant="ghost"
-              size="xs"
-              disabled={isBusy}
-              loading={swapBusy}
-              onClick={onSwapLayout}
-              className="min-h-[44px] rounded-[8px] px-2.5 text-[12.5px] text-ink-2 hover:text-ink lg:min-h-[32px]"
-            >
-              {!swapBusy && <RefreshCw className="h-3.5 w-3.5 text-ink-3" />}
-              <span>
-                {t("mode.swapSides")} ({layout === "mac-left" ? "Mac | Win" : "Win | Mac"})
-              </span>
-            </ActionButton>
+            <div className="flex flex-wrap items-center gap-1">
+              <ActionButton
+                variant="ghost"
+                size="xs"
+                disabled={isBusy}
+                loading={swapBusy}
+                onClick={onSwapLayout}
+                className="min-h-[44px] rounded-[8px] px-2.5 text-[12.5px] text-ink-2 hover:text-ink lg:min-h-[32px]"
+              >
+                {!swapBusy && <RefreshCw className="h-3.5 w-3.5 text-ink-3" />}
+                <span>
+                  {t("mode.swapSides")} ({layout === "mac-left" ? "Mac | Win" : "Win | Mac"})
+                </span>
+              </ActionButton>
+              {onSyncLayoutOnly && (
+                <HintTooltip content={t("mode.syncLayoutOnlyHint")}>
+                  <ActionButton
+                    variant="ghost"
+                    size="xs"
+                    disabled={isBusy}
+                    onClick={onSyncLayoutOnly}
+                    className="min-h-[44px] rounded-[8px] px-2 text-[11.5px] text-ink-3 hover:text-ink lg:min-h-[32px]"
+                  >
+                    <span>{t("mode.syncLayoutOnly")}</span>
+                  </ActionButton>
+                </HintTooltip>
+              )}
+            </div>
           ) : (
             <span />
           )}

@@ -283,6 +283,10 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     () => guarded(buildSimpleActionConfirm(depsRef.current, "swapLayout"), () => runSwapLayout(depsRef.current)),
     [guarded]
   );
+  const handleSyncLayoutOnly = useCallback(
+    () => runSwapLayout(depsRef.current, { layoutOnly: true }),
+    []
+  );
   const handleWakeWindows = useCallback(
     () => guarded(buildSimpleActionConfirm(depsRef.current, "wakeWindows"), () => runWakeWindows(depsRef.current)),
     [guarded]
@@ -342,6 +346,7 @@ export function useConsoleActions(cs?: ConsoleStateHandle) {
     handleToggleAudio,
     handleStopAllWorkflow,
     handleSwapLayout,
+    handleSyncLayoutOnly,
     handleWakeWindows,
     handleWakeHost,
     handleHostPower,

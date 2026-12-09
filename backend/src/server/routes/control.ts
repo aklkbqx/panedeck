@@ -10,6 +10,7 @@ import { sanitizeHosts } from "../../config-sanitize";
 import { statusServiceIdxFrom, type AppContext } from "../context";
 import { monitorKeyFor, cancelPhase2, withPhase1Lock } from "../mode/concurrency";
 import { clearStaleActiveSyncForMonitor } from "../mode/phase2-sync";
+import { applySyncedSplitLayout } from "../mode/split-layout";
 import { executeModeSwitch } from "../mode-orchestrator";
 import { invalidateStateProbeCaches, readConnectedDisplays } from "../state-probe-cache";
 import { handlePostUsbRoute } from "./control-usb-route";
@@ -150,6 +151,34 @@ async function handlePostVcp(
     let syncedCount = res.ok ? 1 : 0;
     if (code === 0x10 && body.syncAllDisplays === true) {
       syncedCount += await syncBrightnessToOtherDisplays(ctx, value, body.serviceIndex, written.raw);
+    }
+
+    if (res.ok && (body.serviceIndex === undefined || body.serviceIndex === 0)) {
+      const cur = ctx.store.read();
+      const swapCode = cur.split.pbpSwapVcp ? parseIntStrict(cur.split.pbpSwapVcp, 0, 255) : null;
+      if (
+        swapCode !== null &&
+        code === swapCode &&
+        (cur.split.pbpSwapValue === null || cur.split.pbpSwapValue === value)
+      ) {
+        const nextLayout = cur.split.layout === "mac-left" ? "mac-right" : "mac-left";
+        const next = applySyncedSplitLayout(ctx, nextLayout);
+        await ctx.kvm.writeConfigs(next.split, next.modules.kvmProvider);
+        const kvmStatus =
+          next.modules.kvmProvider !== "deskflow"
+            ? await ctx.kvm.getStatus(next.split, next.modules.kvmProvider, next.peerRelay)
+            : await ctx.kvm.getStatus(next.split, undefined, next.peerRelay);
+        if (kvmStatus.serverRunning) {
+          const providerOpt =
+            next.modules.kvmProvider !== "deskflow" ? { provider: next.modules.kvmProvider } : {};
+          void ctx.kvm.restart(next.split, {
+            windowsSshAlias: next.audio.windowsSshAlias,
+            peerRelay: next.peerRelay,
+            ...providerOpt,
+          }).catch(() => {});
+        }
+        ctx.emitEvent("state_changed", { reason: "vcp_pbp_swap", layout: nextLayout });
+      }
     }
 
     ctx.invalidateDdcCache();

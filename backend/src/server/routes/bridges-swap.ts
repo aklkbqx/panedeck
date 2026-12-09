@@ -11,16 +11,9 @@ import type { UsbHubStatus } from "../../ddc";
 import type { AppContext } from "../context";
 import { cancelPhase2, withPhase1Lock } from "../mode/concurrency";
 import { clearStaleActiveSyncForMonitor, restoreMacAudioOutput } from "../mode/phase2-sync";
+import { applySyncedSplitLayout, inferPhysicalSplitLayout } from "../mode/split-layout";
 import { createModeVcpDispatcher } from "../mode/vcp-dispatch";
 import { invalidateStateProbeCaches } from "../state-probe-cache";
-
-const DEFAULT_SPLIT_SUBTITLES = new Set([
-  "",
-  "Primary Left · Peer Right + LAN KVM",
-  "Peer Left · Primary Right + LAN KVM",
-  "Mac Left · Windows Right + Deskflow",
-  "Windows Left · Mac Right + Deskflow",
-]);
 
 async function resolvePostSwapLayout(
   ctx: AppContext,
@@ -44,20 +37,14 @@ async function resolvePostSwapLayout(
     learnSilent: true,
   });
   const mainInput = typeof cur60.current === "number" ? cur60.current : null;
-  if (
-    mainInput === cur.modes.mac.inputVcp ||
-    (typeof cur.modes.mac.usbBounceInputVcp === "number" && mainInput === cur.modes.mac.usbBounceInputVcp)
-  ) {
-    return "mac-left";
-  }
-  if (mainInput === cur.modes.windows.inputVcp) {
-    // Never let degraded Apple Silicon local phantom 0x60=17 lock mac-right while monitor USB hub stays on Primary
-    if (cur60.via === "local" && usbAfter.hubAttachedToMac) {
-      return toggledLayout;
-    }
-    return "mac-right";
-  }
-  return toggledLayout;
+  return (
+    inferPhysicalSplitLayout({
+      config: cur,
+      mainInput,
+      via: cur60.via,
+      hubAttachedToMac: usbAfter.hubAttachedToMac,
+    }) ?? toggledLayout
+  );
 }
 
 async function triggerHardwarePbpSwap(
@@ -147,8 +134,10 @@ async function resyncAudioAfterSwap(
 /** Swaps Split PBP sides atomically under the primary monitor lock, syncing Deskflow/Input Leap & Audio. */
 export async function handleKvmSwapLayout(
   ctx: AppContext,
-  set?: { status?: number | string }
+  set?: { status?: number | string },
+  opts?: { layoutOnly?: boolean }
 ) {
+  const layoutOnly = Boolean(opts?.layoutOnly);
   let swapSucceeded = false;
   ctx.deps.onModeTransitionStart?.("split");
   cancelPhase2(ctx.runtime, "svc:0");
@@ -166,50 +155,41 @@ export async function handleKvmSwapLayout(
       const toggledLayout: SplitLayout = cur.split.layout === "mac-left" ? "mac-right" : "mac-left";
       const usbBefore = await checkUsb();
 
-      const pbpSwapConfigured = Boolean(cur.split.pbpSwapVcp && cur.split.pbpSwapValue !== null);
-      const swapOutcome = await triggerHardwarePbpSwap(ctx, cur);
-      const pbpSwapped = swapOutcome.swapped;
+      let pbpSwapped = false;
+      if (!layoutOnly) {
+        const pbpSwapConfigured = Boolean(cur.split.pbpSwapVcp && cur.split.pbpSwapValue !== null);
+        const swapOutcome = await triggerHardwarePbpSwap(ctx, cur);
+        pbpSwapped = swapOutcome.swapped;
 
-      if (pbpSwapConfigured && !pbpSwapped) {
-        const error = swapOutcome.inPbp ? "pbp_swap_ddc_failed" : "not_in_pbp_mode";
-        if (set) set.status = swapOutcome.inPbp ? 502 : 409;
-        invalidateDdcCache();
-        invalidateStateProbeCaches(ctx.runtime);
-        const durationMs = Date.now() - startedAt;
-        logger.warn("kvm", "kvm.swap_failed", `Aborted PBP layout swap (${error}) without changing KVM layout`, {
-          ok: false,
-          durationMs,
-          meta: { layout: cur.split.layout, inPbp: swapOutcome.inPbp, error },
-        });
-        return {
-          ok: false as const,
-          layout: cur.split.layout,
-          pbpSwapped: false,
-          error,
-          durationMs,
-        };
+        if (pbpSwapConfigured && !pbpSwapped) {
+          const error = swapOutcome.inPbp ? "pbp_swap_ddc_failed" : "not_in_pbp_mode";
+          if (set) set.status = swapOutcome.inPbp ? 502 : 409;
+          invalidateDdcCache();
+          invalidateStateProbeCaches(ctx.runtime);
+          const durationMs = Date.now() - startedAt;
+          logger.warn("kvm", "kvm.swap_failed", `Aborted PBP layout swap (${error}) without changing KVM layout`, {
+            ok: false,
+            durationMs,
+            meta: { layout: cur.split.layout, inPbp: swapOutcome.inPbp, error },
+          });
+          return {
+            ok: false as const,
+            layout: cur.split.layout,
+            pbpSwapped: false,
+            error,
+            durationMs,
+          };
+        }
       }
 
-      const usbAfter = await waitPostSwapUsb(ctx, pbpSwapped, usbBefore);
-      const nextLayout: SplitLayout = pbpSwapped
-        ? await resolvePostSwapLayout(ctx, cur, toggledLayout, usbBefore, usbAfter)
-        : toggledLayout;
+      const usbAfter = layoutOnly ? usbBefore : await waitPostSwapUsb(ctx, pbpSwapped, usbBefore);
+      const nextLayout: SplitLayout =
+        !layoutOnly && pbpSwapped
+          ? await resolvePostSwapLayout(ctx, cur, toggledLayout, usbBefore, usbAfter)
+          : toggledLayout;
       const usbMovedToPeer = Boolean(pbpSwapped && nextLayout === "mac-right" && !usbAfter.hubAttachedToMac);
 
-      const next = store.update((latest) => {
-        const keepCustomSubtitle = !DEFAULT_SPLIT_SUBTITLES.has((latest.split.subtitle ?? "").trim());
-        return {
-          split: {
-            ...latest.split,
-            layout: nextLayout,
-            subtitle: keepCustomSubtitle
-              ? latest.split.subtitle
-              : nextLayout === "mac-left"
-                ? "Primary Left · Peer Right + LAN KVM"
-                : "Peer Left · Primary Right + LAN KVM",
-          },
-        };
-      });
+      const next = applySyncedSplitLayout(ctx, nextLayout);
 
       const providerOpt =
         next.modules.kvmProvider !== "deskflow" ? { provider: next.modules.kvmProvider } : {};
@@ -255,6 +235,7 @@ export async function handleKvmSwapLayout(
         ok: true as const,
         layout: nextLayout,
         pbpSwapped,
+        ...(layoutOnly ? { layoutOnly: true as const } : {}),
         usbMovedToPeer,
         usbHub: usbAfter,
         ...(afterAudio ? { audio: afterAudio } : {}),

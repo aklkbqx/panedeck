@@ -158,6 +158,7 @@ export function ModeDeck({ compactStage = false }: ModeDeckProps = {}) {
         windowsOnline={windowsOnline}
         onActivateMode={(modeId) => void actions.handleActivateMode(modeId)}
         onSwapLayout={() => void actions.handleSwapLayout()}
+        onSyncLayoutOnly={() => void actions.handleSyncLayoutOnly()}
         onWakeWindows={() => void actions.handleWakeWindows()}
       />
 

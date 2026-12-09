@@ -8,7 +8,7 @@ import {
   type SplitModeConfig,
 } from "./config";
 
-export const DESKFLOW_SWITCH_DELAY_MS = 80;
+export const DESKFLOW_SWITCH_DELAY_MS = 150;
 export const DESKFLOW_SWITCH_CORNER_PX = 24;
 export const DESKFLOW_HEARTBEAT_MS = 5000;
 
@@ -49,6 +49,13 @@ export function renderDeskflowLayout(split: SplitModeConfig): string {
     `end`,
     ``,
     `section: options`,
+    `\tswitchDelay = ${DESKFLOW_SWITCH_DELAY_MS}`,
+    `\tswitchCorners = all`,
+    `\tswitchCornerSize = ${DESKFLOW_SWITCH_CORNER_PX}`,
+    `\theartbeat = ${DESKFLOW_HEARTBEAT_MS}`,
+    `\trelativeMouseMoves = true`,
+    `\twin32KeepForeground = true`,
+    `\tscreenSaverSync = false`,
     `\tkeystroke(alt+control+l) = lockCursorToScreen(toggle)`,
     `\tkeystroke(control+super+right) = switchInDirection(right)`,
     `\tkeystroke(control+super+left) = switchInDirection(left)`,
@@ -104,8 +111,8 @@ export function renderDeskflowSettings(
     `switchDelay=${DESKFLOW_SWITCH_DELAY_MS}`,
     `enableHeartbeat=true`,
     `heartbeat=${DESKFLOW_HEARTBEAT_MS}`,
-    `relativeMouseMoves=false`,
-    `win32KeepForeground=false`,
+    `relativeMouseMoves=true`,
+    `win32KeepForeground=true`,
     ``,
     `[computer_${mac}]`,
     `name=${mac}`,
@@ -158,6 +165,8 @@ export function renderInputLeapLayout(split: SplitModeConfig): string {
     `\tswitchCorners = all`,
     `\tswitchCornerSize = ${DESKFLOW_SWITCH_CORNER_PX}`,
     `\theartbeat = ${DESKFLOW_HEARTBEAT_MS}`,
+    `\trelativeMouseMoves = true`,
+    `\twin32KeepForeground = true`,
     `\tscreenSaverSync = false`,
     `\tkeystroke(alt+control+l) = lockCursorToScreen(toggle)`,
     `end`,

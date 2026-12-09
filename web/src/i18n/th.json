@@ -408,6 +408,8 @@
   "mode.splitAudioOnly": "50:50 · แชร์เสียง",
   "mode.winFull": "Windows เต็มจอ",
   "mode.swapSides": "สลับฝั่งซ้าย-ขวา",
+  "mode.syncLayoutOnly": "กลับฝั่งใน UI",
+  "mode.syncLayoutOnlyHint": "ปรับฝั่งใน UI และขอบเมาส์ KVM ให้ตรงกับจอจริงโดยไม่ส่งคำสั่งสลับจอ",
   "mode.directInput": "พอร์ตภาพตรง:",
   "bridges.title": "สะพานเชื่อมต่อ KVM และเสียง",
   "bridges.stopAll": "ปิด KVM และเสียงทั้งหมด",

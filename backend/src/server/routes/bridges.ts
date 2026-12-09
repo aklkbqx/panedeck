@@ -310,7 +310,10 @@ export function createBridgeRoutes(ctx: BridgeRouteContext) {
     .post("/audio/start", ({ set }) => handleAudioStart(ctx, set))
     .post("/audio/stop", ({ set }) => handleAudioStop(ctx, set))
     .post("/workflow/stop-all", ({ set }) => handleWorkflowStopAll(ctx, set))
-    .post("/kvm/swap-layout", ({ set }) => handleKvmSwapLayout(ctx, set))
+    .post("/kvm/swap-layout", ({ body, set }) => {
+      const rec = body && typeof body === "object" ? (body as { layoutOnly?: unknown }) : undefined;
+      return handleKvmSwapLayout(ctx, set, { layoutOnly: rec?.layoutOnly === true });
+    })
     .post("/windows/wake", ({ request, server, set }) => handleWindowsWake(ctx, request, server, set))
     .post("/primary/wake", ({ request, server, set }) => handlePrimaryWake(ctx, request, server, set));
 }
