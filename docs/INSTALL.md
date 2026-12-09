@@ -67,9 +67,16 @@ On any Windows, macOS, or Linux peer workstation, start the lightweight Rust pee
 panedeck-hw relay --port 3850 --pair
 ```
 
-To allow remote input (`touchpad-only` provider) or host power actions (`lock` / `sleep` / `reboot` / `shutdown`) on that peer relay, pass opt-in flags:
+To allow remote input (`touchpad-only` or video remote input), opt-in desktop video streaming (`ffmpeg` + `/video/stream`), or host power actions (`lock` / `sleep` / `reboot` / `shutdown`) on that peer relay, pass opt-in flags:
 
 ```bash
+# Node Agent (macOS / Linux / Bun):
+PANEDECK_AGENT_ALLOW_POWER=1 PANEDECK_AGENT_ALLOW_INPUT=1 PANEDECK_AGENT_ALLOW_VIDEO=1 bun run backend/src/index.ts --agent --port 3850
+
+# Windows Peer Relay (setup-peer-relay.ps1 / monitor-relay.ps1):
+.\windows\setup-peer-relay.ps1 -AllowPower -AllowInput -AllowVideo
+
+# Lightweight Rust WoL / input relay:
 panedeck-hw relay --port 3850 --allow-power --allow-input --pair
 ```
 
@@ -88,7 +95,7 @@ For always-on Hub deployments with external Web Remote (`apollo-webrtc`, `sunshi
 - [docs/examples/docker-compose.hub.yml](examples/docker-compose.hub.yml) — Isolated bridge Hub (`PANEDECK_RUNTIME_MODE=hub`) + optional hardened Coturn sidecar
 - [docs/examples/turnserver.conf.example](examples/turnserver.conf.example) — Ephemeral HMAC-SHA1 TURN config with default-deny IPv4/IPv6 SSRF filters
 - [docs/examples/nginx-panedeck.conf.example](examples/nginx-panedeck.conf.example) — Nginx reverse proxy forwarding `/api/ws`, `/api/remote/signal`, and `/api/events`
-- Set `PANEDECK_REMOTE_GATEWAY_URL` (`http://127.0.0.1:3860` or `unix:///...`) server-side to connect an out-of-process media gateway; gateway URLs and OS passwords are never editable or stored in the browser UI.
+- The Hub image enables the built-in out-of-process loopback Remote Video Gateway (`PANEDECK_MANAGED_GATEWAY=1` via `backend/src/hub-supervisor.ts`, `WSS-WebCodecs H.264`). For local/custom setups, run `bun run backend/src/index.ts --gateway --port 3860` and set `PANEDECK_REMOTE_GATEWAY_URL=http://127.0.0.1:3860` (`http://127.0.0.1:3860` or `unix:///...`) server-side; gateway URLs and OS passwords are never editable or stored in the browser UI.
 
 Run `panedeck doctor` to inspect gateway status, host WoL readiness, active sessions, and OS permissions (Linux `/dev/uinput` / `i2c`, macOS Accessibility & Screen Recording, Windows Session-0 capture).
 

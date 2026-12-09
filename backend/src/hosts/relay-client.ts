@@ -36,6 +36,7 @@ export interface RemoteHealthInfo {
   capabilities?: string[];
   powerCapabilities?: HostPowerCapability[];
   inputEnabled?: boolean;
+  videoEnabled?: boolean;
   openRemotePorts?: number[];
   remoteReady?: boolean;
   lockScreenActive?: boolean | null;

@@ -28,11 +28,14 @@ export async function handleAgentRemoteHealth(opts: {
   baseCapabilities: string[];
   allowPower: boolean;
   allowInput: boolean;
+  allowVideo?: boolean;
+  videoAvailable?: boolean;
   platform?: NodeJS.Platform;
   getQuietUntilMs?: () => number;
 }) {
   const osPlatform = opts.platform ?? process.platform;
   const inputSupported = opts.allowInput && osPlatform !== "linux";
+  const videoEnabled = Boolean(opts.allowVideo && opts.videoAvailable);
   const remoteProbePorts = [47984, 47989, 3389, 5900] as const;
   const [streamPorts, display] = await Promise.all([
     Promise.all(remoteProbePorts.map((p) => probeTcpDetailed("127.0.0.1", p, 180))),
@@ -50,8 +53,9 @@ export async function handleAgentRemoteHealth(opts: {
     macAddresses: collectLocalMacAddresses(),
     powerCapabilities: opts.allowPower ? (["lock", "sleep", "reboot", "shutdown"] as const) : [],
     inputEnabled: inputSupported,
+    videoEnabled,
     openRemotePorts,
-    remoteReady: streamDaemonOpen || inputSupported,
+    remoteReady: streamDaemonOpen || inputSupported || videoEnabled,
     lockScreenActive: null as boolean | null,
     ...quietFields(opts.getQuietUntilMs),
     ...(display?.pixelWidth && display?.pixelHeight

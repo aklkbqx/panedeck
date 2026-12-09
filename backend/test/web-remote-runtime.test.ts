@@ -89,13 +89,19 @@ afterEach(() => {
 function createRecordingHandlers() {
   const events = {
     authenticated: [] as boolean[],
+    authTransports: [] as Array<string | undefined>,
+    transportChanges: [] as string[],
     signalErrors: [] as string[],
     nonFatalErrors: [] as string[],
     killed: [] as string[],
     dropped: [] as SocketDroppedInfo[],
   };
   const handlers: RemoteSignalHandlers = {
-    onAuthenticated: (isResume) => events.authenticated.push(isResume),
+    onAuthenticated: (isResume, transport) => {
+      events.authenticated.push(isResume);
+      events.authTransports.push(transport);
+    },
+    onTransportChanged: (transport) => events.transportChanges.push(transport),
     onSignalError: (reason) => events.signalErrors.push(reason),
     onNonFatalError: (reason) => events.nonFatalErrors.push(reason),
     onAnswer: () => undefined,
@@ -518,6 +524,64 @@ describe("remote-decode.worker async init / close race", () => {
         if (origGpuDesc) Object.defineProperty(navObj, "gpu", origGpuDesc);
         else delete navObj.gpu;
       }
+    }
+  });
+
+  it("activates WSS-WebCodecs immediately on authenticated transport without creating an RTCPeerConnection", () => {
+    installFakeWebSocket();
+    const gObj = globalThis as unknown as Record<string, unknown>;
+    const hadRtc = "RTCPeerConnection" in gObj;
+    const origRtc = gObj.RTCPeerConnection;
+    let rtcCreated = 0;
+    gObj.RTCPeerConnection = class FakeRtcPeerConnection {
+      constructor() {
+        rtcCreated++;
+      }
+    };
+
+    const { events, handlers } = createRecordingHandlers();
+    const transport = new RemoteSignalTransport(handlers);
+    transport.open("tkt_wss_1", false);
+    const sigWs = FakeWebSocket.instances[0]!;
+    sigWs.emitOpen();
+    sigWs.emitJson({ type: "authenticated", transport: "wss-webcodecs" });
+    sigWs.emitJson({ type: "transport_changed", transport: "wss-webcodecs" });
+    expect(events.authTransports).toEqual(["wss-webcodecs"]);
+    expect(events.transportChanges).toEqual(["wss-webcodecs"]);
+
+    const states: Array<{ state: RemoteClientConnectionState; reason?: string }> = [];
+    const wssChanges: boolean[] = [];
+    const client = new RemoteWebRtcClient({
+      sessionId: "rsess_wss_1",
+      ticket: "tkt_wss_2",
+      provider: "apollo-webrtc",
+      iceServers: [],
+      audioMuted: true,
+      callbacks: {
+        onStateChange: (state, reason) => states.push({ state, reason }),
+        onWssFallbackChange: (active) => wssChanges.push(active),
+        onDisplayInfo: () => undefined,
+        onTelemetry: () => undefined,
+      },
+    });
+
+    try {
+      client.connect();
+      const ws = FakeWebSocket.instances[1]!;
+      ws.emitOpen();
+      ws.emitJson({ type: "authenticated", transport: "wss-webcodecs" });
+      expect(rtcCreated).toBe(0);
+      expect(wssChanges).toContain(true);
+      expect(states.at(-1)?.state).toBe("connected");
+      const sentTypes = ws.sent
+        .filter((s): s is string => typeof s === "string")
+        .map((s) => (JSON.parse(s) as { type?: string }).type);
+      expect(sentTypes).toContain("wss_fallback_activate");
+      expect(sentTypes).toContain("request_pli");
+    } finally {
+      client.close();
+      if (hadRtc) gObj.RTCPeerConnection = origRtc;
+      else delete gObj.RTCPeerConnection;
     }
   });
 });

@@ -120,7 +120,10 @@ export class HostPowerManager {
       }));
     this.getGatewayHealthUrl =
       deps.getGatewayHealthUrl ??
-      (() => process.env.PANEDECK_REMOTE_GATEWAY_URL?.trim() || null);
+      (() =>
+        process.env.PANEDECK_REMOTE_GATEWAY_URL?.trim() ||
+        process.env.PANEDECK_RDP_SIDECAR_URL?.trim() ||
+        null);
     this.getGatewayToken = deps.getGatewayToken;
     this.allowLocalPower = deps.allowLocalPower ?? (process.env.PANEDECK_ALLOW_LOCAL_POWER === "1");
     this.localPowerExec = deps.localPowerExec ?? spawnDetachedPowerCommand;

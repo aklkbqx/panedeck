@@ -23,7 +23,8 @@ export interface SocketDroppedInfo {
 }
 
 export interface RemoteSignalHandlers {
-  onAuthenticated: (isResume: boolean) => void;
+  onAuthenticated: (isResume: boolean, transport?: string) => void;
+  onTransportChanged?: (transport: string) => void;
   onSignalError: (reason: string) => void;
   onNonFatalError?: (reason: string) => void;
   onAnswer: (sdp: string) => void;
@@ -216,7 +217,8 @@ export class RemoteSignalTransport {
     const type = String(msg.type ?? "");
     if (type === "authenticated" || type === "auth_ok") {
       this.authenticated = true;
-      this.handlers.onAuthenticated(isResume);
+      const transport = typeof msg.transport === "string" ? msg.transport : undefined;
+      this.handlers.onAuthenticated(isResume, transport);
       return;
     }
     if (type === "auth_error") {
@@ -268,6 +270,8 @@ export class RemoteSignalTransport {
             ? msg.secondsRemaining
             : 60;
       this.handlers.onIdleWarning(remaining);
+    } else if (type === "transport_changed" && typeof msg.transport === "string") {
+      this.handlers.onTransportChanged?.(msg.transport);
     } else if (type === "killed" || type === "session_evicted") {
       this.handlers.onSessionKilled(String(msg.reason ?? type));
     }

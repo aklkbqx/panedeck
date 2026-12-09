@@ -15,6 +15,7 @@ param(
   [string[]]$AllowedRemoteIps = @(),
   [switch]$AllowPower,
   [switch]$AllowInput,
+  [switch]$AllowVideo,
   [switch]$NoStart,
   [switch]$Json
 )
@@ -107,6 +108,7 @@ $vbsPath = Join-Path $InstallDir "start-peer-relay-hidden.vbs"
 $extraRelayFlags = ""
 if ($AllowPower) { $extraRelayFlags += " -AllowPower" }
 if ($AllowInput) { $extraRelayFlags += " -AllowInput" }
+if ($AllowVideo) { $extraRelayFlags += " -AllowVideo" }
 $vbsContent = @"
 Set sh = CreateObject("WScript.Shell")
 rc = sh.Run("powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$relayScript"" -Port $Port -TokenFile ""$tokenFile""$extraRelayFlags", 0, True)

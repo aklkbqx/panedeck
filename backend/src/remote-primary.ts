@@ -176,6 +176,7 @@ export async function probePrimaryRelayHealth(
     ...(health.capabilities ? { capabilities: health.capabilities } : {}),
     ...(health.powerCapabilities !== undefined ? { powerCapabilities: health.powerCapabilities } : {}),
     ...(health.inputEnabled !== undefined ? { inputEnabled: health.inputEnabled } : {}),
+    ...(health.videoEnabled !== undefined ? { videoEnabled: health.videoEnabled } : {}),
     ...(health.openRemotePorts !== undefined ? { openRemotePorts: health.openRemotePorts } : {}),
     ...(health.remoteReady !== undefined ? { remoteReady: health.remoteReady } : {}),
     ...(health.lockScreenActive !== undefined ? { lockScreenActive: health.lockScreenActive } : {}),

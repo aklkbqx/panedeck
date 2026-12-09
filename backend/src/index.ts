@@ -7,6 +7,7 @@ import { createAudioController } from "./audio";
 import { createConfigStore } from "./config";
 import { createNativeDdcRunner, inspectDisplaySummary, inspectUsbHub } from "./ddc";
 import { createDemoDeps, createDemoPowerManager } from "./demo";
+import { createRemoteGatewayApp } from "./gateway";
 import { createKvmController, createPbpWatcher } from "./kvm";
 import { SystemLogger } from "./logger";
 import { loadCommunityProfiles } from "./profiles";
@@ -24,9 +25,27 @@ function readPortArg(): number | null {
   return Number.isInteger(p) && p > 0 && p < 65536 ? p : null;
 }
 
-const isAgent = process.argv.includes("--agent") || process.env.PANEDECK_RUNTIME_MODE === "agent";
+const isGateway =
+  process.argv.includes("--gateway") || process.env.PANEDECK_RUNTIME_MODE === "gateway";
+const isAgent =
+  !isGateway && (process.argv.includes("--agent") || process.env.PANEDECK_RUNTIME_MODE === "agent");
 
-if (isAgent) {
+if (isGateway) {
+  const gatewayPort = readPortArg() ?? (Number(process.env.PANEDECK_GATEWAY_PORT ?? 3860) || 3860);
+  const tokenFilePath = readArgValue("--token-file") ?? undefined;
+  const gateway = createRemoteGatewayApp({ tokenFilePath });
+  gateway.app.listen({ port: gatewayPort, hostname: "127.0.0.1" });
+  console.log(
+    `\n  PaneDeck Remote Video Gateway listening on http://127.0.0.1:${gatewayPort} (loopback-only, X-Gateway-Token protected)\n`
+  );
+  const stopGateway = async () => {
+    gateway.close();
+    await gateway.app.stop();
+    process.exit(0);
+  };
+  process.on("SIGTERM", stopGateway);
+  process.on("SIGINT", stopGateway);
+} else if (isAgent) {
   const agentPort = readPortArg() ?? Number(process.env.PANEDECK_AGENT_PORT ?? process.env.PORT ?? 3850);
   const agentHost = readArgValue("--host") ?? process.env.HOST ?? "0.0.0.0";
   const tokenFilePath = readArgValue("--token-file") ?? undefined;

@@ -1,4 +1,5 @@
 import type { HostNode, MonitorConfig } from "../../config";
+import { resolveHostRelayEndpoint } from "../../hosts/relay-client";
 import {
   DEFAULT_MOONLIGHT_PORT,
   DEFAULT_REMOTE_BITRATE_KBPS,
@@ -9,6 +10,7 @@ import {
   type RemoteProviderHealth,
   type RemoteProviderOpenParams,
   type RemoteSessionCapabilities,
+  type RemoteTransportKind,
 } from "../types";
 import {
   attachGatewayWsListeners,
@@ -155,10 +157,12 @@ export function createMoonlightWebRtcProvider(
       const token = resolveToken();
       const netCfg = resolveMediaGatewayNetworkConfig();
       const certPin = normalizeCertPin(params.remoteConfig.certFingerprintSha256);
+      const relay = resolveHostRelayEndpoint(params.config, params.host);
 
       const createRes = await gatewayFetch<{
         ok?: boolean;
         wsPath?: string;
+        transport?: string;
         initialSignal?: Record<string, unknown>;
       }>(endpoint, token, "/internal/sessions", {
         method: "POST",
@@ -167,6 +171,8 @@ export function createMoonlightWebRtcProvider(
           provider: params.provider,
           targetHost,
           streamPort,
+          hostOs: params.host.os,
+          ...(relay.url ? { agentUrl: relay.url, ...(relay.token ? { agentToken: relay.token } : {}) } : {}),
           ...(certPin ? { certFingerprintSha256: certPin } : {}),
           virtualDisplay:
             params.provider === "apollo-webrtc"
@@ -231,6 +237,11 @@ export function createMoonlightWebRtcProvider(
         params.onSignalMessage(createRes.data.initialSignal);
       }
 
+      const initialTransport: RemoteTransportKind =
+        createRes.data?.transport === "wss-webcodecs" || createRes.data?.transport === "webrtc-turn"
+          ? createRes.data.transport
+          : "webrtc-direct";
+
       return {
         ok: true as const,
         handle: createGatewaySessionHandle({
@@ -240,6 +251,7 @@ export function createMoonlightWebRtcProvider(
           token,
           fetchImpl,
           ws,
+          initialTransport,
           onTransportChanged: params.onTransportChanged,
           onSignalMessage: params.onSignalMessage,
         }),

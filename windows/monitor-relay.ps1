@@ -20,6 +20,7 @@ param(
   [switch]$AllowInsecureNoToken,
   [switch]$AllowPower,
   [switch]$AllowInput,
+  [switch]$AllowVideo,
   [string]$DeskflowTaskName = "Deskflow-Client-Interactive",
   [string]$AudioTaskName = "PaneDeck-Audio-Sender",
   [string]$AudioReceiverTaskName = "SonoBus-Audio-Receiver"
@@ -1614,6 +1615,25 @@ function Test-PrivateClientIp([System.Net.IPAddress]$addr) {
   return $false
 }
 
+function Resolve-PaneDeckFfmpegPath {
+  $cmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
+  if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) { return $cmd.Source }
+  if ($env:LOCALAPPDATA) {
+    $winget = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
+    if (Test-Path $winget) {
+      $found = Get-ChildItem -Path $winget -Filter "ffmpeg.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($found -and (Test-Path $found.FullName)) { return $found.FullName }
+    }
+  }
+  foreach ($candidate in @("C:\ProgramData\chocolatey\bin\ffmpeg.exe", "C:\ffmpeg\bin\ffmpeg.exe")) {
+    if (Test-Path $candidate) { return $candidate }
+  }
+  return $null
+}
+
+$effectiveAllowVideo = [bool]$AllowVideo -or ($env:PANEDECK_RELAY_ALLOW_VIDEO -eq "1")
+$resolvedFfmpegPath = Resolve-PaneDeckFfmpegPath
+
 $RelayConfig = [hashtable]::Synchronized(@{
   RootDir               = $PSScriptRoot
   AudioRoleFile         = Join-Path $PSScriptRoot "audio-role.txt"
@@ -1622,6 +1642,11 @@ $RelayConfig = [hashtable]::Synchronized(@{
   AudioReceiverTaskName = $AudioReceiverTaskName
   AllowPower            = [bool]$AllowPower
   AllowInput            = [bool]$AllowInput
+  AllowVideo            = [bool]$effectiveAllowVideo
+  FfmpegPath            = $resolvedFfmpegPath
+  VideoLock             = New-Object object
+  VideoGen              = 0L
+  ActiveVideoProcess    = $null
   BlockedCodes          = @(4, 5, 6, 8, 10, 176)
   MacCacheLock          = New-Object object
   CachedMacInventory    = $null
@@ -2159,6 +2184,170 @@ function Send-MagicPacketBurst([string]$Mac, [string]$BroadcastIp, [int]$WolPort
   }
 }
 
+function Stop-ActiveVideoProcess {
+  $lock = $RelayConfig.VideoLock
+  $old = $null
+  [System.Threading.Monitor]::Enter($lock)
+  try {
+    $RelayConfig.VideoGen = [long]$RelayConfig.VideoGen + 1L
+    $old = $RelayConfig.ActiveVideoProcess
+    $RelayConfig.ActiveVideoProcess = $null
+  } finally {
+    [System.Threading.Monitor]::Exit($lock)
+  }
+  if ($null -ne $old) {
+    try { if (-not $old.HasExited) { $old.Kill() } } catch { }
+  }
+}
+
+function Invoke-VideoStreamRoute($req, $resp) {
+  if (-not $RelayConfig.AllowVideo) {
+    Write-Json $resp 403 @{ ok = $false; error = "video_disabled" }
+    return
+  }
+  $ffmpeg = $RelayConfig.FfmpegPath
+  if (-not $ffmpeg -or -not (Test-Path $ffmpeg)) {
+    Write-Json $resp 503 @{ ok = $false; error = "ffmpeg_unavailable" }
+    return
+  }
+
+  $fps = 30
+  $rawFps = Parse-Num $req.QueryString["fps"]
+  if ($null -ne $rawFps) { $fps = [Math]::Max(10, [Math]::Min(60, $rawFps)) }
+
+  $bitrateKbps = 6000
+  $rawBr = Parse-Num $req.QueryString["bitrateKbps"]
+  if ($null -ne $rawBr) { $bitrateKbps = [Math]::Max(500, [Math]::Min(25000, $rawBr)) }
+
+  $maxWidth = 1920
+  $rawMw = Parse-Num $req.QueryString["maxWidth"]
+  if ($null -ne $rawMw) { $maxWidth = [Math]::Max(640, [Math]::Min(2560, $rawMw)) }
+  $gop = $fps * 2
+
+  $lock = $RelayConfig.VideoLock
+  $myGen = 0L
+  $oldProc = $null
+  [System.Threading.Monitor]::Enter($lock)
+  try {
+    $RelayConfig.VideoGen = [long]$RelayConfig.VideoGen + 1L
+    $myGen = [long]$RelayConfig.VideoGen
+    $oldProc = $RelayConfig.ActiveVideoProcess
+    $RelayConfig.ActiveVideoProcess = $null
+  } finally {
+    [System.Threading.Monitor]::Exit($lock)
+  }
+  if ($null -ne $oldProc) {
+    try { if (-not $oldProc.HasExited) { $oldProc.Kill() } } catch { }
+  }
+
+  $resp.StatusCode = 200
+  $resp.ContentType = "video/h264"
+  $resp.SendChunked = $true
+  $resp.Headers["Cache-Control"] = "no-store"
+  $resp.Headers["X-PaneDeck-Video-Fps"] = "$fps"
+  $monRc = New-Object PaneDeckWinNative+RECT
+  if ([PaneDeckWinNative]::TryGetMonitorRect(0, [ref]$monRc)) {
+    $dispW = $monRc.right - $monRc.left
+    $dispH = $monRc.bottom - $monRc.top
+    if ($dispW -gt 0 -and $dispH -gt 0) {
+      $scaledW = [Math]::Min($dispW, $maxWidth) -band (-bnot 1)
+      if ($scaledW -lt 2) { $scaledW = $dispW }
+      $scaledH = [Math]::Max(2, ([int][Math]::Round($dispH * ($scaledW / [double]$dispW))) -band (-bnot 1))
+      $resp.Headers["X-PaneDeck-Video-Width"] = "$scaledW"
+      $resp.Headers["X-PaneDeck-Video-Height"] = "$scaledH"
+    }
+  }
+
+  $encoders = @("h264_nvenc", "libx264")
+  $clientDisconnected = $false
+  $preempted = $false
+  $buf = New-Object byte[] 32768
+  $outStream = $resp.OutputStream
+
+  try {
+    foreach ($enc in $encoders) {
+      if ($clientDisconnected -or $preempted) { break }
+      [System.Threading.Monitor]::Enter($lock)
+      try {
+        if ([long]$RelayConfig.VideoGen -ne $myGen) { $preempted = $true }
+      } finally {
+        [System.Threading.Monitor]::Exit($lock)
+      }
+      if ($preempted) { break }
+
+      $encArgs = if ($enc -eq "h264_nvenc") {
+        "-hide_banner -loglevel error -f gdigrab -framerate $fps -draw_mouse 1 -i desktop -vf scale=trunc(min(iw\,$maxWidth)/2)*2:-2 -pix_fmt yuv420p -c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -profile:v main -bf 0 -g $gop -rc cbr -b:v ${bitrateKbps}k -f h264 pipe:1"
+      } else {
+        "-hide_banner -loglevel error -f gdigrab -framerate $fps -draw_mouse 1 -i desktop -vf scale=trunc(min(iw\,$maxWidth)/2)*2:-2 -pix_fmt yuv420p -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -bf 0 -g $gop -b:v ${bitrateKbps}k -f h264 pipe:1"
+      }
+
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $ffmpeg
+      $psi.Arguments = $encArgs
+      $psi.UseShellExecute = $false
+      $psi.CreateNoWindow = $true
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+
+      $proc = New-Object System.Diagnostics.Process
+      $proc.StartInfo = $psi
+      [void]$proc.Start()
+      $proc.BeginErrorReadLine()
+
+      $registered = $false
+      [System.Threading.Monitor]::Enter($lock)
+      try {
+        if ([long]$RelayConfig.VideoGen -eq $myGen) {
+          $RelayConfig.ActiveVideoProcess = $proc
+          $registered = $true
+        } else {
+          $preempted = $true
+        }
+      } finally {
+        [System.Threading.Monitor]::Exit($lock)
+      }
+
+      $totalBytes = 0L
+      try {
+        if ($registered) {
+          $stdout = $proc.StandardOutput.BaseStream
+          while ($true) {
+            $n = $stdout.Read($buf, 0, $buf.Length)
+            if ($n -le 0) { break }
+            $totalBytes += $n
+            try {
+              $outStream.Write($buf, 0, $n)
+              $outStream.Flush()
+            } catch {
+              $clientDisconnected = $true
+              break
+            }
+          }
+        }
+      } finally {
+        [System.Threading.Monitor]::Enter($lock)
+        try {
+          if ($RelayConfig.ActiveVideoProcess -eq $proc) {
+            $RelayConfig.ActiveVideoProcess = $null
+          }
+          if ([long]$RelayConfig.VideoGen -ne $myGen) {
+            $preempted = $true
+          }
+        } finally {
+          [System.Threading.Monitor]::Exit($lock)
+        }
+        try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
+        try { $proc.Dispose() } catch { }
+      }
+
+      if ($totalBytes -gt 0 -or $clientDisconnected -or $preempted) { break }
+    }
+  } finally {
+    try { $outStream.Close() } catch { }
+    try { $resp.Close() } catch { }
+  }
+}
+
 function Invoke-SlowRelayRoute($ctx) {
   $ErrorActionPreference = "Stop"
   $req = $ctx.Request
@@ -2168,6 +2357,11 @@ function Invoke-SlowRelayRoute($ctx) {
   $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
   try {
+    if ($method -eq "GET" -and $path -eq "/video/stream") {
+      Invoke-VideoStreamRoute $req $resp
+      return
+    }
+
     if ($method -eq "POST" -and $path -eq "/wol") {
       $body = Read-JsonBody $req
       $mac = Normalize-ValidWolMac "$($body.mac)"
@@ -2742,6 +2936,8 @@ foreach ($fnName in @(
   "Normalize-ValidWolMac",
   "Normalize-ValidBroadcastIpv4",
   "Send-MagicPacketBurst",
+  "Stop-ActiveVideoProcess",
+  "Invoke-VideoStreamRoute",
   "Invoke-SlowRelayRoute"
 )) {
   $fnDef = (Get-Item "Function:$fnName").Definition
@@ -2826,6 +3022,8 @@ try {
         $caps = @("vcp", "vcp-batch", "kvm", "audio", "audio-bidirectional", "wol", "remote-health")
         if ($AllowPower) { $caps += "power" }
         if ($AllowInput) { $caps += "input" }
+        $videoEnabled = [bool]($RelayConfig.AllowVideo -and $RelayConfig.FfmpegPath)
+        if ($videoEnabled) { $caps += "video" }
         Write-Json $resp 200 @{
           ok           = $true
           host         = $env:COMPUTERNAME
@@ -2846,8 +3044,12 @@ try {
         if ($AllowInput) {
           $caps += "input"
         }
+        $videoEnabled = [bool]($RelayConfig.AllowVideo -and $RelayConfig.FfmpegPath)
+        if ($videoEnabled) {
+          $caps += "video"
+        }
         $openPorts = @(Get-OpenRemotePorts)
-        $streamUp = ($openPorts.Count -gt 0) -or [bool]$AllowInput
+        $streamUp = ($openPorts.Count -gt 0) -or [bool]$AllowInput -or $videoEnabled
         $logonUi = Get-Process -Name "LogonUI" -ErrorAction SilentlyContinue | Select-Object -First 1
         $healthPayload = @{
           ok                = $true
@@ -2858,6 +3060,7 @@ try {
           macAddresses      = @(Get-LocalMacInventory)
           powerCapabilities = $powerCaps
           inputEnabled      = [bool]$AllowInput
+          videoEnabled      = $videoEnabled
           openRemotePorts   = $openPorts
           remoteReady       = [bool]$streamUp
           lockScreenActive  = ($null -ne $logonUi)
@@ -2913,6 +3116,7 @@ try {
     }
   }
 } finally {
+  Stop-ActiveVideoProcess
   foreach ($j in $inFlightJobs) {
     try { $j.Ps.Stop() } catch { }
     try { $j.Ps.Dispose() } catch { }

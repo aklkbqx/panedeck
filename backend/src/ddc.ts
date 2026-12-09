@@ -142,6 +142,7 @@ export interface PeerHealth {
   error?: string;
   authVerified?: boolean;
   inputEnabled?: boolean;
+  videoEnabled?: boolean;
   openRemotePorts?: number[];
   remoteReady?: boolean;
   lockScreenActive?: boolean | null;
@@ -816,6 +817,7 @@ export function parseRelayHealthFields(
     capabilities,
     powerCapabilities,
     ...(typeof d.inputEnabled === "boolean" ? { inputEnabled: d.inputEnabled } : {}),
+    ...(typeof d.videoEnabled === "boolean" ? { videoEnabled: d.videoEnabled } : {}),
     ...(openRemotePorts ? { openRemotePorts } : {}),
     ...(typeof d.remoteReady === "boolean" ? { remoteReady: d.remoteReady } : {}),
     ...(typeof d.lockScreenActive === "boolean" || d.lockScreenActive === null

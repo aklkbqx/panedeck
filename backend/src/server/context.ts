@@ -327,6 +327,9 @@ export function createAppContext(deps: AppDeps = {}) {
 
   const remoteController: RemoteController = {
     ...baseRemoteController,
+    get gatewayConfigured() {
+      return baseRemoteController.gatewayConfigured;
+    },
     close: async () => {
       for (const rel of Array.from(activeWakeReleases)) rel();
       activeWakeReleases.clear();

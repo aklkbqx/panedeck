@@ -142,7 +142,17 @@ export class RemoteWebRtcClient {
     });
 
     this.signal = new RemoteSignalTransport({
-      onAuthenticated: (isResume) => this.handleAuthenticated(isResume),
+      onAuthenticated: (isResume, transport) => this.handleAuthenticated(isResume, transport),
+      onTransportChanged: (transport) => {
+        if (
+          !this.closed &&
+          transport === "wss-webcodecs" &&
+          !this.wssFallbackActive &&
+          this.opts.provider !== "touchpad-only"
+        ) {
+          this.forceWssFallback();
+        }
+      },
       onSignalError: (reason) => this.failFatal(reason),
       onNonFatalError: (reason) => {
         if (this.closed) return;
@@ -390,7 +400,10 @@ export class RemoteWebRtcClient {
     this.opts.callbacks.onStateChange("closed");
   }
 
-  private handleAuthenticated(isResume: boolean): void {
+  private handleAuthenticated(isResume: boolean, transport?: string): void {
+    if (transport === "wss-webcodecs" && this.opts.provider !== "touchpad-only") {
+      this.wssFallbackActive = true;
+    }
     if (this.opts.provider === "touchpad-only") {
       this.statsCursor.currentTransport = "touchpad";
       this.opts.callbacks.onTelemetry({

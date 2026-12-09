@@ -204,7 +204,11 @@ export function createRemoteController(deps: RemoteControllerDeps = {}): RemoteC
     maxSessions,
     idleTimeoutMs,
     get gatewayConfigured() {
-      return resolveLoopbackGatewayEndpoint(deps.gatewayUrl) !== null;
+      return (
+        resolveLoopbackGatewayEndpoint(deps.gatewayUrl) !== null ||
+        (!deps.gatewayUrl &&
+          resolveLoopbackGatewayEndpoint(process.env.PANEDECK_RDP_SIDECAR_URL) !== null)
+      );
     },
     preflightSession,
 

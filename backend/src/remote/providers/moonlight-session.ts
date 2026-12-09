@@ -33,8 +33,10 @@ export function defaultGatewayWsFactory(
   const BunWebSocket = WebSocket as unknown as new (
     u: string,
     opts?: { headers?: Record<string, string> }
-  ) => GatewaySocketLike;
-  return new BunWebSocket(url, { headers });
+  ) => GatewaySocketLike & { binaryType?: string };
+  const ws = new BunWebSocket(url, { headers });
+  ws.binaryType = "arraybuffer";
+  return ws;
 }
 
 export function buildGatewayWsUrl(
@@ -143,10 +145,11 @@ export function createGatewaySessionHandle(opts: {
   token: string;
   fetchImpl: typeof fetch;
   ws: GatewaySocketLike | null;
+  initialTransport?: RemoteTransportKind;
   onTransportChanged?: (transport: RemoteTransportKind) => void;
   onSignalMessage?: (msg: Record<string, unknown>) => void;
 }): RemoteProviderSessionHandle {
-  let transport: RemoteTransportKind = "webrtc-direct";
+  let transport: RemoteTransportKind = opts.initialTransport ?? "webrtc-direct";
   let closed = false;
   const sessionBase = `/internal/sessions/${encodeURIComponent(opts.remoteSessionId)}`;
 

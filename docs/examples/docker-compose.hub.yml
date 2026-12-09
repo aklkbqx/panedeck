@@ -29,7 +29,8 @@ services:
       PANEDECK_WOL_RELAY_TOKEN: ${PANEDECK_WOL_RELAY_TOKEN:?set PANEDECK_WOL_RELAY_TOKEN}
       # Optional directed subnet broadcast fallback (RFC1918 literal IPv4 only; requires host-routed LAN)
       PANEDECK_WOL_BROADCAST: ${PANEDECK_WOL_BROADCAST:-192.168.1.255}
-      # Server-side Media Gateway IPC (optional loopback/UDS sidecar; leave blank if unused)
+      # Managed out-of-process loopback Remote Video Gateway (auto-skipped if PANEDECK_REMOTE_GATEWAY_URL is set, or set to 0 to disable)
+      PANEDECK_MANAGED_GATEWAY: ${PANEDECK_MANAGED_GATEWAY:-1}
       PANEDECK_REMOTE_GATEWAY_URL: ${PANEDECK_REMOTE_GATEWAY_URL:-}
       PANEDECK_REMOTE_GATEWAY_TOKEN: ${PANEDECK_REMOTE_GATEWAY_TOKEN:-}
       # Ephemeral HMAC-SHA1 TURN credential minting (comma-separated URLs shared with coturn `static-auth-secret`)

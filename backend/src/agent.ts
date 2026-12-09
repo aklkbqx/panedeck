@@ -38,6 +38,13 @@ import {
   inspectUsbHub,
   type DdcRunner,
 } from "./ddc";
+import {
+  normalizeCaptureOptions,
+  resolveFfmpegBinary,
+  spawnScreenCapture,
+  type CaptureHandle,
+  type CaptureOptions,
+} from "./gateway/capture";
 import { createKvmController, type KvmController, type PbpWatcherState } from "./kvm";
 import { createPlatformAdapter, type PlatformAdapter } from "./platform";
 
@@ -52,6 +59,8 @@ export interface HardwareAgentDeps {
   platform?: PlatformAdapter;
   allowPower?: boolean;
   allowInput?: boolean;
+  allowVideo?: boolean;
+  videoCaptureFactory?: (opts: CaptureOptions) => CaptureHandle;
   osPlatform?: NodeJS.Platform;
   powerExec?: (cmd: string[]) => Promise<void> | void;
   getPeerIp?: (request: Request) => string | null;
@@ -532,6 +541,10 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
   const allowInput =
     deps.allowInput ??
     (process.argv.includes("--allow-input") || process.env.PANEDECK_AGENT_ALLOW_INPUT === "1");
+  const allowVideo =
+    deps.allowVideo ??
+    (process.argv.includes("--allow-video") || process.env.PANEDECK_AGENT_ALLOW_VIDEO === "1");
+  const hasVideoBackend = Boolean(deps.videoCaptureFactory || resolveFfmpegBinary());
   const inputSupported = allowInput && osPlatform !== "linux";
   const powerExec = deps.powerExec ?? runDefaultPowerExec;
   const hasCustomPowerExec = Boolean(deps.powerExec);
@@ -539,6 +552,9 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
 
   let ddcQuietUntil = 0;
   let releaseActiveWake: (() => void) | null = null;
+  let activeVideoCapture: CaptureHandle | null = null;
+  let activeVideoGen = 0;
+  let agentClosed = false;
   const pendingPowerTimers = new Set<ReturnType<typeof setTimeout>>();
   const inputStream = createAgentInputStreamController(ddc);
 
@@ -547,6 +563,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
     "wake", "hold-wake", "release-wake", "retrain-display", "mirror", "gamma", "wol", "remote-health", "kvm", "audio", "peer-revive",
     ...(allowPower ? ["power"] : []),
     ...(inputSupported ? ["input"] : []),
+    ...(allowVideo && hasVideoBackend ? ["video"] : []),
   ];
 
   const armQuietWindow = (ms: number) => {
@@ -621,10 +638,80 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         baseCapabilities,
         allowPower,
         allowInput,
+        allowVideo,
+        videoAvailable: hasVideoBackend,
         platform: osPlatform,
         getQuietUntilMs,
       })
     )
+    .get("/video/stream", async ({ query, request, set }) => {
+      if (!allowVideo) {
+        set.status = 403;
+        return { ok: false as const, error: "video_disabled" };
+      }
+      if (!hasVideoBackend) {
+        set.status = 503;
+        return { ok: false as const, error: "ffmpeg_unavailable" };
+      }
+      if (request.signal?.aborted || agentClosed) {
+        return new Response(null, { status: 499 });
+      }
+      const captureOpts = normalizeCaptureOptions({
+        fps: query.fps !== undefined ? Number(query.fps) : undefined,
+        bitrateKbps: query.bitrateKbps !== undefined ? Number(query.bitrateKbps) : undefined,
+        maxWidth: query.maxWidth !== undefined ? Number(query.maxWidth) : undefined,
+        displayIndex: query.display !== undefined ? Number(query.display) : undefined,
+        platform: osPlatform,
+      });
+
+      const myVideoGen = ++activeVideoGen;
+      activeVideoCapture?.stop();
+      activeVideoCapture = null;
+
+      const displays = await Promise.race([
+        inspectConnectedDisplays(ddc, { skipDdcProbe: true }).catch(() => []),
+        Bun.sleep(250).then(() => []),
+      ]);
+      if (request.signal?.aborted || agentClosed || myVideoGen !== activeVideoGen) {
+        return new Response(null, { status: 499 });
+      }
+      const targetDisp =
+        displays[captureOpts.displayIndex] ??
+        displays.find((d) => d.isMain) ??
+        displays[0];
+      const dispW = targetDisp?.pixelWidth;
+      const dispH = targetDisp?.pixelHeight;
+
+      const factory = deps.videoCaptureFactory ?? spawnScreenCapture;
+      const capture = factory(captureOpts);
+      activeVideoCapture = capture;
+
+      const stopThisCapture = () => {
+        capture.stop();
+        if (activeVideoCapture === capture) {
+          activeVideoCapture = null;
+        }
+      };
+      if (request.signal?.aborted) {
+        stopThisCapture();
+        return new Response(null, { status: 499 });
+      }
+      request.signal?.addEventListener("abort", stopThisCapture, { once: true });
+
+      const headers: Record<string, string> = {
+        "Content-Type": "video/h264",
+        "Cache-Control": "no-store",
+        "X-PaneDeck-Video-Fps": String(captureOpts.fps),
+      };
+      if (dispW && dispH) {
+        const scaledW = Math.min(dispW, captureOpts.maxWidth) & ~1;
+        const scaledH = Math.max(2, Math.round((dispH * scaledW) / dispW) & ~1);
+        headers["X-PaneDeck-Video-Width"] = String(scaledW || dispW);
+        headers["X-PaneDeck-Video-Height"] = String(scaledH || dispH);
+      }
+
+      return new Response(capture.stream, { status: 200, headers });
+    })
     .use(
       createVcpDisplayPlugin({
         ddc,
@@ -722,8 +809,12 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
     app,
     token,
     close: () => {
+      agentClosed = true;
+      activeVideoGen++;
       for (const tmr of pendingPowerTimers) clearTimeout(tmr);
       pendingPowerTimers.clear();
+      activeVideoCapture?.stop();
+      activeVideoCapture = null;
       inputStream.shutdown();
       clearWakeHold();
       ddc.close?.();

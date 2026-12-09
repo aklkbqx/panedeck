@@ -21,6 +21,7 @@ export interface KnownRelayHealth {
   latencyMs?: number;
   capabilities?: string[];
   inputEnabled?: boolean;
+  videoEnabled?: boolean;
   openRemotePorts?: number[];
   remoteReady?: boolean;
   lockScreenActive?: boolean | null;
@@ -146,6 +147,9 @@ export async function evaluateHostRemoteReadiness(
     return openPorts.has(port) || (await pctx.probeTcp(ip, port, 400)) === "open";
   }
   if (!(await checkGatewayHealth(pctx))) return false;
+  const agentVideoReady = Boolean(
+    agentInfo.ok && (agentInfo.videoEnabled === true || agentInfo.capabilities?.includes("video"))
+  );
   const primaryPort = host.remote?.port ?? defaultRemotePortForProvider(provider);
   const secondaryPort =
     provider === "apollo-webrtc" || provider === "sunshine-webrtc"
@@ -168,7 +172,7 @@ export async function evaluateHostRemoteReadiness(
     // Only trust agentInfo.remoteReady fallback when no IP is available AND input capability didn't set it alone.
     streamPortOpen = agentInfo.remoteReady === true && !agentInfo.capabilities?.includes("input");
   }
-  return streamPortOpen;
+  return streamPortOpen || agentVideoReady;
 }
 
 function mergeObservedPowerCapabilities(
@@ -264,6 +268,7 @@ export async function probeSingleHostStatus(opts: {
               ? ([] as HostPowerCapability[])
               : undefined,
         ...(knownRelay!.inputEnabled !== undefined ? { inputEnabled: knownRelay!.inputEnabled } : {}),
+        ...(knownRelay!.videoEnabled !== undefined ? { videoEnabled: knownRelay!.videoEnabled } : {}),
         ...(knownRelay!.openRemotePorts !== undefined ? { openRemotePorts: knownRelay!.openRemotePorts } : {}),
         ...(knownRelay!.remoteReady !== undefined ? { remoteReady: knownRelay!.remoteReady } : {}),
         ...(knownRelay!.lockScreenActive !== undefined ? { lockScreenActive: knownRelay!.lockScreenActive } : {}),

@@ -1,4 +1,5 @@
 import type { HostNode, MonitorConfig, RemoteProvider } from "../../config";
+import { resolveHostRelayEndpoint } from "../../hosts/relay-client";
 import {
   DEFAULT_RDP_PORT,
   DEFAULT_VNC_PORT,
@@ -279,6 +280,7 @@ export function createRdpVncProvider(deps: RdpVncProviderDeps = {}): RemoteProvi
 
       const token = resolveToken();
       const certPin = normalizeCertPin(params.remoteConfig.certFingerprintSha256);
+      const relay = resolveHostRelayEndpoint(params.config, params.host);
       const res = await gatewayFetch<{
         ok?: boolean;
         wsPath?: string;
@@ -295,6 +297,8 @@ export function createRdpVncProvider(deps: RdpVncProviderDeps = {}): RemoteProvi
             protocol: port === DEFAULT_VNC_PORT ? "vnc" : "rdp",
             targetHost,
             port,
+            hostOs: params.host.os,
+            ...(relay.url ? { agentUrl: relay.url, ...(relay.token ? { agentToken: relay.token } : {}) } : {}),
             ...(certPin ? { certFingerprintSha256: certPin } : {}),
             ...(params.viewport ? { viewport: params.viewport } : {}),
             audioEnabled: params.remoteConfig.audioEnabled !== false,
