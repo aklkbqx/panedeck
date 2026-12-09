@@ -1425,6 +1425,7 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
     mkdirSync(dir, { recursive: true });
     const cmds: string[][] = [];
     let running = true;
+    const midRestartState: { captured?: boolean; locked?: boolean | null; manualOverride?: string | null } = {};
     const settingsFile = join(dir, "Deskflow.conf");
 
     const kvm = createKvmController({
@@ -1447,6 +1448,12 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
           return { code: 0, stdout: "", stderr: "" };
         }
         if (cmd[0] === "launchctl" && cmd[1] === "kickstart") {
+          if (!midRestartState.captured && !running && cmds.filter((c) => c[1] === "kickstart").length >= 3) {
+            const st = await kvm.getStatus(split);
+            midRestartState.captured = true;
+            midRestartState.locked = st.gameLock?.locked ?? null;
+            midRestartState.manualOverride = st.gameLock?.manualOverride ?? null;
+          }
           running = true;
           return { code: 0, stdout: "", stderr: "" };
         }
@@ -1471,10 +1478,17 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
       expect(lockRes?.gameLock.locked).toBe(true);
       expect(readFileSync(settingsFile, "utf8")).toContain("defaultLockToComputerState=true");
 
+      // Concurrent getStatus() while restart is mid-flight (running=false) must NOT clear gameLock state
+      const secondRestart = await kvm.restart(split, { manual: true });
+      expect(secondRestart.ok).toBe(true);
+      expect(midRestartState.captured).toBe(true);
+      expect(midRestartState.locked).toBe(true);
+      expect(midRestartState.manualOverride).toBe("on");
+
       // Never use `launchctl kickstart -k` (which hits Deskflow's 15s SIGTERM ExitTimeOut stall)
       expect(cmds.some((c) => c[0] === "launchctl" && c[1] === "kickstart" && c.includes("-k"))).toBe(false);
-      expect(cmds.filter((c) => c[0] === "launchctl" && c[1] === "kill" && c[2] === "SIGKILL").length).toBeGreaterThanOrEqual(2);
-      expect(cmds.filter((c) => c[0] === "launchctl" && c[1] === "kickstart" && !c.includes("-k")).length).toBeGreaterThanOrEqual(2);
+      expect(cmds.filter((c) => c[0] === "launchctl" && c[1] === "kill" && c[2] === "SIGKILL").length).toBeGreaterThanOrEqual(3);
+      expect(cmds.filter((c) => c[0] === "launchctl" && c[1] === "kickstart" && !c.includes("-k")).length).toBeGreaterThanOrEqual(3);
     } finally {
       kvm.stopGameLock?.();
       rmSync(dir, { recursive: true, force: true });

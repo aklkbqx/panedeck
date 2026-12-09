@@ -214,6 +214,7 @@ export function createKvmController(opts?: {
   let lastEvent: string | null = null;
   let lastChangedAt: string | null = null;
   let pendingConfigReload = false;
+  let restartingService = false;
   let activeProvider: KvmProvider = "deskflow";
   let actionQueue: Promise<void> = Promise.resolve();
 
@@ -335,29 +336,39 @@ export function createKvmController(opts?: {
       await writeConfigsImpl(split, provider, targetLocked);
       const label = resolveKvmLabel(split, provider, platform.platform);
       if (useCustomExecOrExists || (platform.platform === "darwin" && provider === "deskflow")) {
-        const kick = await fastKickstartDarwinService(label, provider);
-        if (!kick.ok) {
-          invalidateNetstatSnapshotCache(exec);
-          return false;
-        }
-        pendingConfigReload = false;
-        await waitMs(220);
-        invalidateNetstatSnapshotCache(exec);
-        let listening = await isPortListening(split.deskflowPort);
-        if (!listening) {
-          for (let i = 0; i < 5; i++) {
-            await waitMs(200);
+        restartingService = true;
+        try {
+          const kick = await fastKickstartDarwinService(label, provider);
+          if (!kick.ok) {
             invalidateNetstatSnapshotCache(exec);
-            listening = await isPortListening(split.deskflowPort);
-            if (listening) break;
+            return false;
           }
+          pendingConfigReload = false;
+          await waitMs(220);
+          invalidateNetstatSnapshotCache(exec);
+          let listening = await isPortListening(split.deskflowPort);
+          if (!listening) {
+            for (let i = 0; i < 5; i++) {
+              await waitMs(200);
+              invalidateNetstatSnapshotCache(exec);
+              listening = await isPortListening(split.deskflowPort);
+              if (listening) break;
+            }
+          }
+          return listening;
+        } finally {
+          restartingService = false;
         }
-        return listening;
       }
-      const res = await platform.startKvmService(label, provider, split);
-      invalidateNetstatSnapshotCache(exec);
-      if (res.ok) pendingConfigReload = false;
-      return res.ok;
+      restartingService = true;
+      try {
+        const res = await platform.startKvmService(label, provider, split);
+        invalidateNetstatSnapshotCache(exec);
+        if (res.ok) pendingConfigReload = false;
+        return res.ok;
+      } finally {
+        restartingService = false;
+      }
     });
 
   const gameLock = createKvmGameLockController({ paths, applyLockState, fetchImpl });
@@ -547,27 +558,34 @@ export function createKvmController(opts?: {
           };
         }
       }
-      const sRes = await platform.startKvmService(label, provider, split);
-      invalidateNetstatSnapshotCache(exec);
-      if (!sRes.ok) {
-        return {
-          ok: false,
-          running: false,
-          windowsSynced: false,
-          windowsVia: "none" as const,
-          error: sRes.error,
-        };
-      }
-      await waitMs(220);
-      let tcp = await inspectTcpPort(split.deskflowPort, effectiveHost);
-      if (!tcp.listening) {
-        for (let i = 0; i < 5; i++) {
-          await waitMs(200);
-          tcp = await inspectTcpPort(split.deskflowPort, effectiveHost);
-          if (tcp.listening) break;
+      let tcp = { listening: false, clientConnected: false };
+      let sRes: { ok: boolean; error?: string } = { ok: false };
+      restartingService = true;
+      try {
+        sRes = await platform.startKvmService(label, provider, split);
+        invalidateNetstatSnapshotCache(exec);
+        if (!sRes.ok) {
+          return {
+            ok: false,
+            running: false,
+            windowsSynced: false,
+            windowsVia: "none" as const,
+            error: sRes.error,
+          };
         }
+        await waitMs(220);
+        tcp = await inspectTcpPort(split.deskflowPort, effectiveHost);
+        if (!tcp.listening) {
+          for (let i = 0; i < 5; i++) {
+            await waitMs(200);
+            tcp = await inspectTcpPort(split.deskflowPort, effectiveHost);
+            if (tcp.listening) break;
+          }
+        }
+        pendingConfigReload = false;
+      } finally {
+        restartingService = false;
       }
-      pendingConfigReload = false;
       const svc = await platform.getKvmServiceStatus(label, provider);
       const running = tcp.listening || svc.running;
       const win = await syncWindowsAfterLocalStart(
@@ -637,18 +655,24 @@ export function createKvmController(opts?: {
       }
     }
 
-    let attempt = await kickstartAndWaitForPort(label, provider, split, effectiveHost);
-    invalidateNetstatSnapshotCache(exec);
-    if (!attempt.ok) {
-      return { ok: false, running: false, error: attempt.error };
+    let attempt: Awaited<ReturnType<typeof kickstartAndWaitForPort>>;
+    restartingService = true;
+    try {
+      attempt = await kickstartAndWaitForPort(label, provider, split, effectiveHost);
+      invalidateNetstatSnapshotCache(exec);
+      if (!attempt.ok) {
+        return { ok: false, running: false, error: attempt.error };
+      }
+      // Auto-retry once if Deskflow crashed on startup (e.g. macOS event queue not ready during PBP display/USB re-attach)
+      if (!attempt.tcp.listening) {
+        await waitMs(650);
+        const retry = await kickstartAndWaitForPort(label, provider, split, effectiveHost);
+        if (retry.ok) attempt = retry;
+      }
+      pendingConfigReload = false;
+    } finally {
+      restartingService = false;
     }
-    // Auto-retry once if Deskflow crashed on startup (e.g. macOS event queue not ready during PBP display/USB re-attach)
-    if (!attempt.tcp.listening) {
-      await waitMs(650);
-      const retry = await kickstartAndWaitForPort(label, provider, split, effectiveHost);
-      if (retry.ok) attempt = retry;
-    }
-    pendingConfigReload = false;
 
     const tcpAfterKick = attempt.tcp;
     const portListening = tcpAfterKick.listening;
@@ -1087,12 +1111,14 @@ export function createKvmController(opts?: {
         inspectTcpPort(split.deskflowPort, effectiveHost, true),
       ]);
       const serverRunning = svc.running || tcp.listening;
-      gameLock.syncContext({
-        split,
-        peerRelay,
-        serverRunning,
-        windowsClientConnected: tcp.clientConnected,
-      });
+      if (!restartingService) {
+        gameLock.syncContext({
+          split,
+          peerRelay,
+          serverRunning,
+          windowsClientConnected: tcp.clientConnected,
+        });
+      }
       return {
         deskflowInstalled: svc.installed,
         plistInstalled: svc.installed,
@@ -1120,12 +1146,14 @@ export function createKvmController(opts?: {
       probeWindows(split, peerRelay),
     ]);
     const serverRunning = tcp.listening ? true : await isRunning(label, provider);
-    gameLock.syncContext({
-      split,
-      peerRelay,
-      serverRunning,
-      windowsClientConnected: tcp.clientConnected,
-    });
+    if (!restartingService) {
+      gameLock.syncContext({
+        split,
+        peerRelay,
+        serverRunning,
+        windowsClientConnected: tcp.clientConnected,
+      });
+    }
     return {
       deskflowInstalled: pathExists(binPath),
       plistInstalled: pathExists(paths.plistPath),
