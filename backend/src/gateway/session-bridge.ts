@@ -113,6 +113,7 @@ export class GatewaySessionBridge {
   private videoRunning = false;
   private activeAbort: AbortController | null = null;
   private activeCapture: CaptureHandle | null = null;
+  private activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private lastRestartMs = 0;
 
   private lastConfig: H264VideoConfig | null = null;
@@ -121,7 +122,7 @@ export class GatewaySessionBridge {
 
   private inputWs: GatewaySocketLike | null = null;
   private inputConnectFailedAt = 0;
-  private pendingReliableInput: Uint8Array[] = [];
+  private pendingReliableInput: Array<Uint8Array | string> = [];
 
   constructor(spec: GatewaySessionSpec, deps: GatewaySessionBridgeDeps = {}) {
     this.spec = spec;
@@ -205,6 +206,7 @@ export class GatewaySessionBridge {
     if (this.attachedSocket !== sock) return;
     this.attachedSocket = null;
     this.sendReleaseAll();
+    this.stopVideo();
   }
 
   enterGrace(): void {
@@ -327,7 +329,18 @@ export class GatewaySessionBridge {
       return;
     }
 
-    if (type === "combo" && Array.isArray(msg.hids)) {
+    if (type === "combo") {
+      if (
+        !Array.isArray(msg.hids) ||
+        msg.hids.length === 0 ||
+        msg.hids.length > 8 ||
+        !msg.hids.every(
+          (h) => typeof h === "number" && Number.isInteger(h) && h >= 0 && h <= 255
+        )
+      ) {
+        this.emitJson({ type: "error", error: "invalid_combo_hids" });
+        return;
+      }
       this.sendJsonToAgentInput({ type: "combo", hids: msg.hids });
       return;
     }
@@ -387,11 +400,17 @@ export class GatewaySessionBridge {
   private sendJsonToAgentInput(payload: Record<string, unknown>): void {
     this.ensureInputWs();
     const ws = this.inputWs;
-    if (!ws || ws.readyState !== REMOTE_WS_OPEN) return;
-    try {
-      ws.send(JSON.stringify(payload));
-    } catch {
-      // ignore send failures
+    const text = JSON.stringify(payload);
+    if (ws && ws.readyState === REMOTE_WS_OPEN) {
+      try {
+        ws.send(text);
+      } catch {
+        // ignore send failures
+      }
+      return;
+    }
+    if (ws && ws.readyState === 0 && this.pendingReliableInput.length < MAX_PENDING_RELIABLE_INPUT) {
+      this.pendingReliableInput.push(text);
     }
   }
 
@@ -484,6 +503,10 @@ export class GatewaySessionBridge {
       this.activeAbort.abort();
       this.activeAbort = null;
     }
+    if (this.activeReader) {
+      void this.activeReader.cancel().catch(() => undefined);
+      this.activeReader = null;
+    }
     if (this.activeCapture) {
       this.activeCapture.stop();
       this.activeCapture = null;
@@ -547,6 +570,7 @@ export class GatewaySessionBridge {
 
       if (gen !== this.videoGen || this.closed || this.paused || !stream) return;
       reader = stream.getReader();
+      this.activeReader = reader;
       let bytesRead = 0;
       while (gen === this.videoGen && !this.closed && !this.paused) {
         const { value, done } = await reader.read();
@@ -573,6 +597,7 @@ export class GatewaySessionBridge {
       }
     } finally {
       if (reader) {
+        if (this.activeReader === reader) this.activeReader = null;
         try {
           await reader.cancel().catch(() => undefined);
           reader.releaseLock();

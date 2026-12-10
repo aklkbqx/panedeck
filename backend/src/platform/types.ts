@@ -96,6 +96,7 @@ export interface PlatformAdapter {
     ports: number[],
     opts?: { useCache?: boolean }
   ): Promise<LocalSocketSnapshot | null>;
+  invalidateLocalSocketsCache?: () => void;
   resolveRemotePlatform?: () => Promise<{
     platform: string;
     kvmBinaries: { deskflow: boolean; inputLeap: boolean };

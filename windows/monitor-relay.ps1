@@ -1651,12 +1651,33 @@ public static class PaneDeckWinGameState {
         "vlc", "mpv", "potplayermini64", "potplayermini",
         "code", "windowsterminal", "powershell", "pwsh", "cmd",
         "wezterm-gui", "alacritty", "notepad++",
+        "cursor", "windsurf", "antigravity", "idea64", "rider64", "pycharm64",
+        "webstorm64", "goland64", "clion64", "devenv",
+        "blender", "photoshop", "powerpnt", "winword", "excel", "acrobat",
+        "zen", "floorp", "librewolf",
+        "snippingtool", "screenclippinghost", "photos", "microsoft.photos",
         "obs64", "obs32", "figma", "slack", "telegram", "line",
         "steamwebhelper", "epicgameslauncher",
         "discord", "spotify", "notion", "obsidian", "teams", "ms-teams", "zoom",
-        "mstsc", "parsec", "anydesk", "teamviewer",
+        "mstsc", "parsec", "anydesk", "teamviewer", "rustdesk", "moonlight", "sunshine",
         "deskflow", "deskflow-core", "deskflow-client", "sonobus"
     };
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GUITHREADINFO {
+        public uint cbSize;
+        public uint flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public WRECT rcCaret;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
@@ -1710,6 +1731,21 @@ public static class PaneDeckWinGameState {
         }
     }
 
+    private static bool HasActiveTextCaret(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return false;
+        try {
+            uint pid = 0;
+            uint tid = GetWindowThreadProcessId(hWnd, out pid);
+            if (tid == 0) return false;
+            GUITHREADINFO gti = new GUITHREADINFO();
+            gti.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+            if (!GetGUIThreadInfo(tid, ref gti)) return false;
+            return gti.hwndCaret != IntPtr.Zero;
+        } catch {
+            return false;
+        }
+    }
+
     public static GameStateSnapshot Inspect() {
         GameStateSnapshot snap = new GameStateSnapshot();
         try {
@@ -1722,7 +1758,9 @@ public static class PaneDeckWinGameState {
             ci.cbSize = (uint)Marshal.SizeOf(typeof(CURSORINFO));
             if (GetCursorInfo(ref ci)) {
                 if ((ci.flags & CURSOR_SHOWING) == 0u && !nonGame) {
-                    snap.cursorHidden = true;
+                    if (!HasActiveTextCaret(fg)) {
+                        snap.cursorHidden = true;
+                    }
                 }
             }
 
@@ -2480,9 +2518,9 @@ function Invoke-VideoStreamRoute($req, $resp) {
       if ($preempted) { break }
 
       $encArgs = if ($enc -eq "h264_nvenc") {
-        "-hide_banner -loglevel error -f gdigrab -framerate $fps -draw_mouse 1 -i desktop -vf scale=trunc(min(iw\,$maxWidth)/2)*2:-2 -pix_fmt yuv420p -c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -profile:v main -bf 0 -g $gop -rc cbr -b:v ${bitrateKbps}k -f h264 pipe:1"
+        "-hide_banner -loglevel error -f gdigrab -framerate $fps -draw_mouse 1 -i desktop -vf scale=trunc(min(iw\,$maxWidth)/2)*2:-2 -pix_fmt yuv420p -c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -profile:v main -bf 0 -g $gop -rc cbr -b:v ${bitrateKbps}k -bsf:v h264_metadata=aud=insert -f h264 pipe:1"
       } else {
-        "-hide_banner -loglevel error -f gdigrab -framerate $fps -draw_mouse 1 -i desktop -vf scale=trunc(min(iw\,$maxWidth)/2)*2:-2 -pix_fmt yuv420p -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -bf 0 -g $gop -b:v ${bitrateKbps}k -f h264 pipe:1"
+        "-hide_banner -loglevel error -f gdigrab -framerate $fps -draw_mouse 1 -i desktop -vf scale=trunc(min(iw\,$maxWidth)/2)*2:-2 -pix_fmt yuv420p -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -bf 0 -g $gop -b:v ${bitrateKbps}k -bsf:v h264_metadata=aud=insert -f h264 pipe:1"
       }
 
       $psi = New-Object System.Diagnostics.ProcessStartInfo

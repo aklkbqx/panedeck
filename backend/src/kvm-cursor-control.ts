@@ -16,10 +16,11 @@ export const HID_F15 = 72;
 /** Parses both active screen and cursor-lock state from Deskflow server log tail. */
 export function parseDeskflowCursorState(
   logContent: string | null | undefined,
-  fallbackScreen: string
+  fallbackScreen: string,
+  seed?: { activeScreen?: string | null; locked?: boolean }
 ): DeskflowCursorLogState {
-  let activeScreen = fallbackScreen;
-  let locked = false;
+  let activeScreen = seed?.activeScreen?.trim() || fallbackScreen;
+  let locked = Boolean(seed?.locked);
   if (!logContent) return { activeScreen, locked };
 
   const lines = logContent.split(/\r?\n/);
@@ -116,12 +117,13 @@ export async function executeZeroRestartCursorControl(opts: {
   targetLocked: boolean;
   readLogTail: () => string | null;
   waitMs: (ms: number) => Promise<void>;
+  seedState?: { activeScreen?: string | null; locked?: boolean };
 }): Promise<{ ok: boolean; activeScreen: string; locked: boolean; error?: string }> {
-  const { ddc, split, target, targetLocked, readLogTail, waitMs } = opts;
+  const { ddc, split, target, targetLocked, readLogTail, waitMs, seedState } = opts;
   const macName = split.macScreenName;
   const winName = split.windowsScreenName;
   const layout: SplitLayout = split.layout === "mac-right" ? "mac-right" : "mac-left";
-  const readState = () => parseDeskflowCursorState(readLogTail(), macName);
+  const readState = () => parseDeskflowCursorState(readLogTail(), macName, seedState);
 
   let st = readState();
   const desiredScreen = target === "mac" ? macName : target === "windows" ? winName : st.activeScreen;

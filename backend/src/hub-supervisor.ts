@@ -53,7 +53,14 @@ function terminateChild(proc: ReturnType<typeof Bun.spawn> | null, signal: NodeJ
 
 async function main(): Promise<void> {
   const indexEntry = join(import.meta.dir, "index.ts");
-  const hubArgs = [process.execPath, "run", indexEntry, "--hub"];
+  const hubPort = readPortArg("--port");
+  const hubArgs = [
+    process.execPath,
+    "run",
+    indexEntry,
+    "--hub",
+    ...(hubPort ? ["--port", String(hubPort)] : []),
+  ];
 
   if (!shouldManageGateway()) {
     const hubProc = Bun.spawn(hubArgs, {

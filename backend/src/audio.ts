@@ -122,6 +122,7 @@ interface AudioRuntimeCtx {
   waitMs: (ms: number) => Promise<void>;
   fetchImpl: typeof fetch;
   inspectLocalSockets?: PlatformAdapter["inspectLocalSockets"];
+  invalidateSocketCaches: () => void;
   inspectMacAudio: () => Promise<MacAudioDevices | null>;
   setMacOutput: (deviceName: string) => Promise<{ ok: boolean; previous?: string; selected?: string; error?: string }>;
   writeTextFile: (path: string, content: string) => void;
@@ -524,7 +525,7 @@ async function startAudioBridge(
     }
   }
 
-  invalidateNetstatSnapshotCache(rt.exec);
+  rt.invalidateSocketCaches();
   rt.state.activeDirection = resolvedDirection;
   const st = await getAudioStatus(rt, cfg, { fresh: true, peerRelay: startOpts?.peerRelay });
   if (resolvedDirection === "mac-to-win" && !st.macReceiverRunning) {
@@ -601,7 +602,7 @@ async function stopAudioBridge(
         relayError = winRes.relayError;
         windowsRestoredMonitor = Boolean(winRes.ok && winRes.restoredMonitor && restoreMonitor);
       }
-      invalidateNetstatSnapshotCache(rt.exec);
+      rt.invalidateSocketCaches();
       if (stopOpts?.manual !== undefined) {
         rt.state.manualOverride = stopOpts.manual ? "off" : null;
       }
@@ -700,7 +701,7 @@ async function stopAudioBridge(
   }
   await restoreMacOutputFromLoopback(rt, cfg);
 
-  invalidateNetstatSnapshotCache(rt.exec);
+  rt.invalidateSocketCaches();
   const st = await getAudioStatus(rt, cfg, { fresh: true, peerRelay: stopOpts?.peerRelay });
   if (!st.active && stopOpts?.manual !== undefined) {
     rt.state.manualOverride = stopOpts.manual ? "off" : null;
@@ -820,6 +821,10 @@ export function createAudioController(opts?: {
     waitMs: opts?.sleepMs ?? ((ms: number) => Bun.sleep(ms)),
     fetchImpl: opts?.fetchImpl ?? fetch,
     inspectLocalSockets,
+    invalidateSocketCaches: () => {
+      invalidateNetstatSnapshotCache(exec);
+      platform.invalidateLocalSocketsCache?.();
+    },
     inspectMacAudio: opts?.inspectMacAudio ?? coreAudio.inspectMacAudio,
     setMacOutput: opts?.setMacOutput ?? coreAudio.setMacOutput,
     writeTextFile:

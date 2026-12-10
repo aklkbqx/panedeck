@@ -109,13 +109,14 @@ export function buildFfmpegCaptureArgs(
       "desktop",
     ];
   } else {
+    const displayTarget = process.env.DISPLAY?.trim() || ":0.0";
     inputArgs = [
       "-f",
       "x11grab",
       "-framerate",
       String(opts.fps),
       "-i",
-      ":0.0",
+      displayTarget,
     ];
   }
 
@@ -191,6 +192,8 @@ export function buildFfmpegCaptureArgs(
     "-vf",
     scaleFilter,
     ...encodeArgs,
+    "-bsf:v",
+    "h264_metadata=aud=insert",
     "-f",
     "h264",
     "pipe:1",

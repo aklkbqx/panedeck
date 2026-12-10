@@ -324,6 +324,11 @@ describe("Windows Relay & Bridge Script Contracts", () => {
     expect(monitorRelay).toContain('"obs64"');
     expect(monitorRelay).toContain('"figma"');
     expect(monitorRelay).toContain('"parsec"');
+    expect(monitorRelay).toContain('"cursor"');
+    expect(monitorRelay).toContain('"idea64"');
+    expect(monitorRelay).toContain('"powerpnt"');
+    expect(monitorRelay).toContain("GetGUIThreadInfo");
+    expect(monitorRelay).toContain("HasActiveTextCaret");
     expect(monitorRelay).toContain("(ci.flags & CURSOR_SHOWING) == 0u && !nonGame");
     expect(monitorRelay).toContain("(narrower || shorter) && !nonGame");
     expect(monitorRelay).toContain("(quns == 3 && !nonGame)");

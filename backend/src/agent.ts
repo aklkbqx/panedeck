@@ -35,7 +35,6 @@ import {
 import {
   createNativeDdcRunner,
   inspectConnectedDisplays,
-  inspectUsbHub,
   type DdcRunner,
 } from "./ddc";
 import {
@@ -386,7 +385,7 @@ function createAudioRoutesPlugin(audio: AudioController) {
 
 function createBridgeRoutesPlugin(kvm: KvmController, audio: AudioController, platform: PlatformAdapter) {
   return new Elysia()
-    .get("/usb", ({ query }) => inspectUsbHub(query.vidPid ? { vidPid: query.vidPid } : undefined))
+    .get("/usb", ({ query }) => platform.inspectUsbHub(query.vidPid ? { vidPid: query.vidPid } : undefined))
     .get("/usb/devices", async () => ({ ok: true as const, devices: await platform.inspectUsbDevices() }))
     .get("/platform", () => ({
       ok: true as const,

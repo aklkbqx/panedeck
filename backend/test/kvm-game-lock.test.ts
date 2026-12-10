@@ -499,4 +499,102 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
       rmSync(cfg, { force: true });
     }
   });
+
+  it("preserves seeded screen/lock state across noisy log tails, reconciles physical F14 hotkeys, and rolls back failed auto switch", async () => {
+    // 1. Noisy log tail without switch/lock lines preserves seeded { activeScreen: "AKLKBQX", locked: true }
+    const noisyTail = "[2026-12-09T22:00:00] INFO: clipboard data synced\n".repeat(40);
+    expect(
+      parseDeskflowCursorState(noisyTail, "macmini", { activeScreen: "AKLKBQX", locked: true })
+    ).toEqual({ activeScreen: "AKLKBQX", locked: true });
+
+    let tail = noisyTail;
+    const sentHids: number[] = [];
+    const unlockFromNoisyTail = await executeZeroRestartCursorControl({
+      ddc: {
+        run: async (args) => {
+          if (args[0] === "input" && args[1] === "key" && args[4] === "1") {
+            const hid = Number(args[2]);
+            sentHids.push(hid);
+            if (hid === HID_F14) {
+              tail += "\n[2026-12-09T22:00:05] INFO: cursor unlocked from current computer";
+            } else if (hid === HID_F13) {
+              tail += '\n[2026-12-09T22:00:06] INFO: switch from "AKLKBQX" to "macmini" at 2558,700';
+            }
+          }
+          return { ok: true };
+        },
+      },
+      split: BASE_SPLIT,
+      target: "mac",
+      targetLocked: false,
+      readLogTail: () => tail,
+      waitMs: async () => {},
+      seedState: { activeScreen: "AKLKBQX", locked: true },
+    });
+    expect(unlockFromNoisyTail).toEqual({ ok: true, activeScreen: "macmini", locked: false });
+    expect(sentHids).toEqual([HID_F14, HID_F13]);
+
+    // 2. Physical F14 lock in Auto mode sets manualOverride="on" (not immediately unlocked by tickOnce),
+    //    physical F14 unlock clears manualOverride="on", and failed setManualLock("auto") rolls back manualOverride
+    let clockMs = 50_000;
+    let ctrlLog = '[2026-12-09T22:10:00] INFO: switch from "macmini" to "AKLKBQX" at 0,500';
+    let allowControl = true;
+    const ops: Array<{ locked: boolean; target: string }> = [];
+
+    const ctrl = createKvmGameLockController({
+      paths: FAKE_PATHS,
+      now: () => clockMs,
+      pollIntervalMs: 60_000,
+      unlockDebounceMs: 1000,
+      readLogTail: () => ctrlLog,
+      applyCursorControl: async ({ locked, target }) => {
+        if (!allowControl) return { ok: false, error: "ddc_error" };
+        ops.push({ locked, target });
+        ctrlLog += `\n[2026-12-09T22:10:01] INFO: cursor ${locked ? "locked to" : "unlocked from"} current computer`;
+        return { ok: true, activeScreen: "AKLKBQX", locked };
+      },
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ ok: true, shouldLock: false, reason: "none", processName: "" }), {
+          status: 200,
+        })) as unknown as typeof fetch,
+    });
+
+    try {
+      ctrl.syncContext({
+        split: BASE_SPLIT,
+        peerRelay: BASE_PEER,
+        serverRunning: true,
+        windowsClientConnected: true,
+      });
+      await ctrl.tick();
+      expect(ctrl.getStatus().manualOverride).toBeNull();
+      expect(ctrl.getStatus().locked).toBe(false);
+
+      // Physical hotkey locks cursor while in Auto mode
+      ctrlLog += "\n[2026-12-09T22:10:05] INFO: cursor locked to current computer";
+      clockMs += 5_000;
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(true);
+      expect(ctrl.getStatus().manualOverride).toBe("on");
+      expect(ctrl.getStatus().reason).toBe("manual");
+      expect(ops).toEqual([]);
+
+      // Failing setManualLock("auto") preserves previous manualOverride="on"
+      allowControl = false;
+      const failedAuto = await ctrl.setManualLock("auto", BASE_SPLIT, BASE_PEER, "current");
+      expect(failedAuto.ok).toBe(false);
+      expect(failedAuto.gameLock.manualOverride).toBe("on");
+      expect(failedAuto.gameLock.locked).toBe(true);
+
+      // Physical hotkey unlocks cursor -> clears manualOverride="on" back to Auto
+      allowControl = true;
+      ctrlLog += "\n[2026-12-09T22:10:10] INFO: cursor unlocked from current computer";
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(false);
+      expect(ctrl.getStatus().manualOverride).toBeNull();
+      expect(ctrl.getStatus().reason).toBeNull();
+    } finally {
+      ctrl.stop();
+    }
+  });
 });

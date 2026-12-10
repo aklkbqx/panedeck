@@ -971,4 +971,43 @@ describe("Wave 2: Hub, State, Probes, Power & Agent Fixes", () => {
       proto.removeEventListener = origRemove;
     }
   });
+
+  it("delegates agent GET /usb to injected PlatformAdapter inspectUsbHub with optional vidPid filter", async () => {
+    const seenBindings: Array<string | undefined> = [];
+    const plat = createPlatformAdapter("darwin");
+    plat.inspectUsbHub = async (binding) => {
+      seenBindings.push(binding?.vidPid);
+      return {
+        hubAttachedToMac: true,
+        webcamDetected: false,
+        monitorLanDetected: false,
+        peripherals: ["Test Hub"],
+        matchedVidPid: binding?.vidPid,
+      };
+    };
+
+    const agent = createHardwareAgentApp({
+      token: "agent-usb-tok-0123456789abcdef",
+      ddc: { run: async () => ({ ok: true }) },
+      kvm: makeMockKvm(false).controller,
+      audio: makeMockAudio(false).controller,
+      platform: plat,
+      getPeerIp: () => "127.0.0.1",
+    });
+
+    try {
+      const res = await agent.app.handle(
+        new Request("http://127.0.0.1/usb?vidPid=046d:0825", {
+          headers: { "x-relay-token": agent.token },
+        })
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { hubAttachedToMac?: boolean; matchedVidPid?: string };
+      expect(body.hubAttachedToMac).toBe(true);
+      expect(body.matchedVidPid).toBe("046d:0825");
+      expect(seenBindings).toEqual(["046d:0825"]);
+    } finally {
+      agent.close();
+    }
+  });
 });

@@ -6,7 +6,12 @@ import { createHardwareAgentApp } from "../src/agent";
 import { createApp } from "../src/app";
 import { createAuthManager } from "../src/auth";
 import { createConfigStore } from "../src/config";
-import { createRemoteGatewayApp, type GatewaySocketLike } from "../src/gateway";
+import {
+  buildFfmpegCaptureArgs,
+  createRemoteGatewayApp,
+  GatewaySessionBridge,
+  type GatewaySocketLike,
+} from "../src/gateway";
 import { probeSingleHostStatus, type StatusProbeContext } from "../src/hosts/status-probe";
 import { SystemLogger } from "../src/logger";
 import { createRemoteController } from "../src/remote";
@@ -832,6 +837,200 @@ describe("Remote Video Gateway Security, Readiness & Loopback E2E", () => {
       }
       gw.close();
       await gw.app.stop();
+    }
+  });
+
+  it("stops video on detachSocket, queues combo frames until inputWs opens, rejects malformed combo hids, honors Linux DISPLAY + AUD bsf, and avoids duplicate pong on ping", async () => {
+    // 1. Linux buildFfmpegCaptureArgs honors DISPLAY env and emits AUD bitstream filter
+    const prevDisplay = process.env.DISPLAY;
+    process.env.DISPLAY = ":9";
+    try {
+      const linuxArgs = buildFfmpegCaptureArgs({ platform: "linux", fps: 30, maxWidth: 1920, bitrateKbps: 6000 }, "libx264");
+      expect(linuxArgs).toContain(":9");
+      expect(linuxArgs).toContain("-bsf:v");
+      expect(linuxArgs).toContain("h264_metadata=aud=insert");
+    } finally {
+      if (prevDisplay !== undefined) process.env.DISPLAY = prevDisplay;
+      else delete process.env.DISPLAY;
+    }
+
+    // 2. GatewaySessionBridge: detachSocket stops active video, combo queues during connecting & rejects invalid hids
+    let captureStartCount = 0;
+    let captureStopCount = 0;
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const sentInputFrames: Array<string | Uint8Array> = [];
+    const mockInputWs: GatewaySocketLike = {
+      readyState: 0, // connecting initially
+      send: (d) => sentInputFrames.push(d),
+      close: () => {
+        mockInputWs.readyState = 3;
+      },
+      addEventListener: (type, fn) => {
+        const arr = listeners.get(type) ?? [];
+        arr.push(fn);
+        listeners.set(type, arr);
+      },
+    };
+    const bridge = new GatewaySessionBridge(
+      {
+        remoteSessionId: "sess_detach_combo",
+        provider: "apollo-webrtc",
+        targetHost: "192.168.50.20",
+        agentUrl: "http://192.168.50.20:3850",
+      },
+      {
+        fetchImpl: (async () => {
+          captureStartCount++;
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              cancel() {
+                captureStopCount++;
+              },
+            }),
+            { status: 200 }
+          );
+        }) as unknown as typeof fetch,
+        wsFactory: () => mockInputWs,
+      }
+    );
+
+    const sockSentJson: Array<Record<string, unknown>> = [];
+    const sock1 = {
+      sendJson: (m: Record<string, unknown>) => sockSentJson.push(m),
+      sendBinary: () => {},
+      close: () => {},
+    };
+    bridge.attachSocket(sock1);
+    await waitUntil(() => captureStartCount === 1, 2_000, "initial capture start");
+
+    // Malformed combo emits error and does not queue
+    bridge.handleSignalMessage({ type: "combo", hids: [999] });
+    expect(sockSentJson.some((m) => m.type === "error" && m.error === "invalid_combo_hids")).toBe(true);
+
+    // Valid combo while inputWs.readyState === 0 queues and flushes once open
+    bridge.handleSignalMessage({ type: "combo", hids: [224, 4] });
+    expect(sentInputFrames.length).toBe(0);
+    mockInputWs.readyState = 1;
+    for (const fn of listeners.get("open") ?? []) fn({});
+    expect(sentInputFrames).toContain(JSON.stringify({ type: "combo", hids: [224, 4] }));
+
+    // detachSocket immediately stops upstream video capture, re-attaching restarts it
+    bridge.detachSocket(sock1);
+    await waitUntil(() => captureStopCount >= 1, 2_000, "detachSocket video stop");
+    bridge.attachSocket(sock1);
+    await waitUntil(() => captureStartCount === 2, 2_000, "re-attach capture start");
+    bridge.close();
+
+    // 3. Hub <-> Gateway signal ping emits exactly one pong (no duplicate pong)
+    const cfgPath = tempCfg();
+    const rootTmp = join(tmpdir(), `panedeck-ping-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const gwToken = "gw-ping-token-0123456789abcdef";
+    const gw = createRemoteGatewayApp({
+      token: gwToken,
+      allowLoopbackAgent: true,
+      getPeerIp: () => "127.0.0.1",
+      fetchImpl: (async () => new Response(new ReadableStream<Uint8Array>(), { status: 200 })) as unknown as typeof fetch,
+    });
+    gw.app.listen({ hostname: "127.0.0.1", port: 0 });
+    const gwUrl = `http://127.0.0.1:${gw.app.server!.port}`;
+
+    const store = createConfigStore(cfgPath);
+    store.patch({
+      securityTier: "lan",
+      publicHost: "http://127.0.0.1",
+      authAccess: { autoUnlockLocalhost: true, autoUnlockLan: false },
+      hosts: [
+        { id: "peer", label: "Workstation", os: "windows", role: "peer", inputVcp: 17, ip: "192.168.50.20" },
+      ],
+    });
+    const auth = createAuthManager({
+      enabled: true,
+      configDir: join(rootTmp, "config"),
+      stateDir: join(rootTmp, "state"),
+      publicOrigin: "http://127.0.0.1",
+      trustedProxies: ["127.0.0.1"],
+    });
+    const remoteController = createRemoteController({
+      gatewayUrl: gwUrl,
+      gatewayToken: gwToken,
+      enableSweepTimer: false,
+    });
+    const app = createApp({
+      configPath: cfgPath,
+      auth,
+      remoteController,
+      getPeerIp: () => "127.0.0.1",
+      kvm: makeMockKvm().controller,
+      audio: makeMockAudio().controller,
+      logger: new SystemLogger({ filePath: "" }),
+      ddc: { run: async () => ({ ok: true }) },
+      displayInspector: async () => makeDisplay(),
+      usbInspector: async () => ({
+        hubAttachedToMac: true,
+        webcamDetected: false,
+        monitorLanDetected: false,
+        peripherals: [],
+      }),
+    });
+    app.listen({ hostname: "127.0.0.1", port: 0 });
+    const hubPort = app.server!.port;
+    let ws: WebSocket | null = null;
+    try {
+      const issued = auth.issueSession({
+        authMethod: "pair",
+        clientIp: "127.0.0.1",
+        userAgent: "Test",
+        secure: false,
+        grantInitialStepUp: true,
+      });
+      const jar = cookieJarFromSetCookies(issued.setCookies);
+      const createRes = await fetch(`http://127.0.0.1:${hubPort}/api/remote/sessions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://127.0.0.1",
+          cookie: jar,
+          "x-panedeck-csrf": issued.csrfToken,
+        },
+        body: JSON.stringify({ hostId: "peer" }),
+      });
+      const created = (await createRes.json()) as { ticket: string };
+      const msgs: Array<Record<string, unknown>> = [];
+      ws = new WebSocket(`ws://127.0.0.1:${hubPort}/api/remote/signal`, {
+        headers: { origin: "http://127.0.0.1", cookie: jar },
+      } as unknown as string[]);
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === "string") msgs.push(JSON.parse(ev.data) as Record<string, unknown>);
+      };
+      await waitWithin(
+        new Promise<void>((resolve, reject) => {
+          ws!.onopen = () => {
+            ws!.send(JSON.stringify({ type: "auth", ticket: created.ticket }));
+            resolve();
+          };
+          ws!.onerror = () => reject(new Error("ws_open_failed"));
+        }),
+        3_000,
+        "ping test ws open"
+      );
+      await waitUntil(() => msgs.some((m) => m.type === "authenticated"), 3_000, "authenticated");
+      ws.send(JSON.stringify({ type: "ping", ts: 4242 }));
+      await waitUntil(() => msgs.some((m) => m.type === "pong" && m.ts === 4242), 2_000, "single pong");
+      ws.send(JSON.stringify({ type: "activity_keepalive" }));
+      await waitUntil(() => msgs.some((m) => m.type === "activity_ack"), 2_000, "activity_ack after ping");
+      expect(msgs.filter((m) => m.type === "pong" && m.ts === 4242).length).toBe(1);
+    } finally {
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+      await remoteController.close();
+      gw.close();
+      await gw.app.stop();
+      await app.stop();
+      rmSync(cfgPath, { force: true });
+      rmSync(rootTmp, { recursive: true, force: true });
     }
   });
 });

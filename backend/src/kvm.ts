@@ -218,6 +218,10 @@ export function createKvmController(opts?: {
   const canUseNativeSockets = Boolean(
     platform.inspectLocalSockets && (!useCustomExecOrExists || Boolean(opts?.platformAdapter?.inspectLocalSockets))
   );
+  const invalidateSocketCaches = () => {
+    invalidateNetstatSnapshotCache(exec);
+    platform.invalidateLocalSocketsCache?.();
+  };
   const uid = typeof process.getuid === "function" ? process.getuid() : 501;
 
   let watcherState: PbpWatcherState = "idle";
@@ -354,17 +358,17 @@ export function createKvmController(opts?: {
       try {
         const kick = await fastKickstartDarwinService(label, provider);
         if (!kick.ok) {
-          invalidateNetstatSnapshotCache(exec);
+          invalidateSocketCaches();
           return false;
         }
         pendingConfigReload = false;
         await waitMs(220);
-        invalidateNetstatSnapshotCache(exec);
+        invalidateSocketCaches();
         let listening = await isPortListening(split.deskflowPort);
         if (!listening) {
           for (let i = 0; i < 5; i++) {
             await waitMs(200);
-            invalidateNetstatSnapshotCache(exec);
+            invalidateSocketCaches();
             listening = await isPortListening(split.deskflowPort);
             if (listening) break;
           }
@@ -377,7 +381,7 @@ export function createKvmController(opts?: {
     restartingService = true;
     try {
       const res = await platform.startKvmService(label, provider, split);
-      invalidateNetstatSnapshotCache(exec);
+      invalidateSocketCaches();
       if (res.ok) pendingConfigReload = false;
       return res.ok;
     } finally {
@@ -396,6 +400,7 @@ export function createKvmController(opts?: {
         return { ok: false, error: "kvm_provider_no_cursor_control" };
       }
       if (opts?.ddc && platform.platform === "darwin" && provider === "deskflow") {
+        const cur = gameLock.getStatus();
         return executeZeroRestartCursorControl({
           ddc: opts.ddc,
           split: req.split,
@@ -403,6 +408,7 @@ export function createKvmController(opts?: {
           targetLocked: req.locked,
           readLogTail: () => readDeskflowLogTail(join(paths.dir, "deskflow-server.log")),
           waitMs,
+          seedState: { activeScreen: cur.activeScreen, locked: cur.locked },
         });
       }
       if (req.target !== "current") {
@@ -499,12 +505,12 @@ export function createKvmController(opts?: {
       };
     }
     await waitMs(220);
-    invalidateNetstatSnapshotCache(exec);
+    invalidateSocketCaches();
     let tcp = await inspectTcpPort(split.deskflowPort, peerHost);
     if (!tcp.listening) {
       for (let i = 0; i < 5; i++) {
         await waitMs(200);
-        invalidateNetstatSnapshotCache(exec);
+        invalidateSocketCaches();
         tcp = await inspectTcpPort(split.deskflowPort, peerHost);
         if (tcp.listening) break;
       }
@@ -604,7 +610,7 @@ export function createKvmController(opts?: {
       restartingService = true;
       try {
         sRes = await platform.startKvmService(label, provider, split);
-        invalidateNetstatSnapshotCache(exec);
+        invalidateSocketCaches();
         if (!sRes.ok) {
           return {
             ok: false,
@@ -700,7 +706,7 @@ export function createKvmController(opts?: {
     restartingService = true;
     try {
       attempt = await kickstartAndWaitForPort(label, provider, split, effectiveHost);
-      invalidateNetstatSnapshotCache(exec);
+      invalidateSocketCaches();
       if (!attempt.ok) {
         return { ok: false, running: false, error: attempt.error };
       }
@@ -819,7 +825,7 @@ export function createKvmController(opts?: {
             windowsVia = relayRes.ok ? "windows-relay" : "none";
             relayError = relayRes.ok ? undefined : relayRes.error;
           }
-          invalidateNetstatSnapshotCache(exec);
+          invalidateSocketCaches();
           commitManualOverride(stopOpts?.manual, "off");
           gameLock.syncContext({
             split,
@@ -859,10 +865,16 @@ export function createKvmController(opts?: {
         isPortListening(split.deskflowPort),
       ]);
       const running = svcAfter.running || portStill;
-      invalidateNetstatSnapshotCache(exec);
+      invalidateSocketCaches();
       if (!running) {
         pendingConfigReload = false;
         commitManualOverride(stopOpts?.manual, "off");
+        gameLock.syncContext({
+          split,
+          peerRelay: stopOpts?.peerRelay,
+          serverRunning: false,
+          windowsClientConnected: false,
+        });
       }
       return {
         ok: st.ok && !running,
@@ -894,7 +906,7 @@ export function createKvmController(opts?: {
           windowsVia = relayRes.ok ? "windows-relay" : "none";
           relayError = relayRes.ok ? undefined : relayRes.error;
         }
-        invalidateNetstatSnapshotCache(exec);
+        invalidateSocketCaches();
         commitManualOverride(stopOpts?.manual, "off");
         gameLock.syncContext({
           split,
@@ -944,7 +956,7 @@ export function createKvmController(opts?: {
     }
 
     const running = (await isRunning(label, provider)) || (await isPortListening(split.deskflowPort));
-    invalidateNetstatSnapshotCache(exec);
+    invalidateSocketCaches();
     if (!running) {
       pendingConfigReload = false;
       commitManualOverride(stopOpts?.manual, "off");

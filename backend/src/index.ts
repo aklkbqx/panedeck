@@ -5,11 +5,12 @@ import { createHardwareAgentApp } from "./agent";
 import { createApp } from "./app";
 import { createAudioController } from "./audio";
 import { createConfigStore } from "./config";
-import { createNativeDdcRunner, inspectDisplaySummary, inspectUsbHub } from "./ddc";
+import { createNativeDdcRunner, inspectDisplaySummary } from "./ddc";
 import { createDemoDeps, createDemoPowerManager } from "./demo";
 import { createRemoteGatewayApp } from "./gateway";
 import { createKvmController, createPbpWatcher } from "./kvm";
 import { SystemLogger } from "./logger";
+import { createPlatformAdapter } from "./platform";
 import { loadCommunityProfiles } from "./profiles";
 import { createRemotePrimaryDeps, resolveEffectivePrimaryRelay } from "./remote-primary";
 
@@ -79,8 +80,16 @@ if (isGateway) {
   const demo = isDemo ? createDemoDeps() : null;
   const remotePrimary = isHub ? createRemotePrimaryDeps({ getConfig: () => store.read() }) : null;
   const ddc = demo?.ddc ?? remotePrimary?.ddc ?? createNativeDdcRunner();
-  const kvm = demo?.kvm ?? remotePrimary?.kvm ?? createKvmController({ ddc });
-  const audio = demo?.audio ?? remotePrimary?.audio ?? createAudioController();
+  const platform =
+    remotePrimary?.platformAdapter ?? (!isDemo ? createPlatformAdapter(process.platform, { ddc }) : undefined);
+  const kvm =
+    demo?.kvm ??
+    remotePrimary?.kvm ??
+    createKvmController({ ddc, ...(platform ? { platformAdapter: platform } : {}) });
+  const audio =
+    demo?.audio ??
+    remotePrimary?.audio ??
+    createAudioController(platform ? { platformAdapter: platform } : undefined);
   const logger = new SystemLogger(isDemo ? { filePath: "" } : undefined);
 
   let syncPbpObserved: ((inPbp: boolean) => void) | null = null;
@@ -119,7 +128,9 @@ if (isGateway) {
           primaryHealthInspector: remotePrimary.primaryHealthInspector,
           revivePeerRelay: remotePrimary.revivePeerRelay,
         }
-      : {}),
+      : platform
+        ? { platformAdapter: platform }
+        : {}),
     ...(demo
       ? {
           displayInspector: demo.displayInspector,
@@ -155,7 +166,9 @@ if (isGateway) {
         },
         inspectDisplay: () => (remotePrimary ? remotePrimary.displayInspector() : inspectDisplaySummary(ddc)),
         inspectUsb: () =>
-          remotePrimary ? remotePrimary.usbInspector() : inspectUsbHub(store.read().usbHubBinding),
+          remotePrimary
+            ? remotePrimary.usbInspector()
+            : platform!.inspectUsbHub(store.read().usbHubBinding),
         kvm,
         audio,
         autoMirror: () => ddc.run(["mirror"]),
@@ -205,6 +218,7 @@ if (isGateway) {
     kvm.stopGameLock?.();
     await Promise.resolve(shutdownRealtime?.());
     ddc.close?.();
+    platform?.close?.();
     if (demoCfgPath) rmSync(demoCfgPath, { force: true });
     console.log("Draining PaneDeck backend...");
     await Bun.sleep(isDemo ? 150 : 1500);

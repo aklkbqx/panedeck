@@ -1654,4 +1654,124 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("invalidates macOS native socket cache cleanly across mutations, avoids joining stale in-flight polls on fresh reads, and syncs gameLock on non-darwin kvm.stop", async () => {
+    let callIdx = 0;
+    let releaseFirstPoll!: () => void;
+    const firstPollGate = new Promise<void>((resolve) => {
+      releaseFirstPoll = resolve;
+    });
+
+    const macAdapter = createPlatformAdapter("darwin", {
+      ddc: {
+        run: async () => {
+          const idx = ++callIdx;
+          if (idx === 1) {
+            await firstPollGate;
+            return {
+              ok: true,
+              via: "libproc",
+              tcp: [{ pid: 1, proc: "deskflow-core", localPort: 24800, remoteIp: "0.0.0.0", remotePort: 0, state: "LISTEN" }],
+              udp: [],
+            };
+          }
+          return {
+            ok: true,
+            via: "libproc",
+            tcp: [],
+            udp: [],
+          };
+        },
+      },
+    });
+
+    try {
+      // 1. Cached poll #1 starts, meanwhile fresh poll (useCache: false) must NOT join #1 and must read latest
+      const p1 = macAdapter.inspectLocalSockets!([24800], { useCache: true });
+      const pFresh = await macAdapter.inspectLocalSockets!([24800], { useCache: false });
+      expect(callIdx).toBe(2);
+      expect(pFresh?.tcp).toEqual([]);
+
+      // Invalidate cache before p1 resolves -> new useCache poll must bypass stale in-flight p1 AND p1 resolving later must NOT overwrite fresh cache
+      macAdapter.invalidateLocalSocketsCache?.();
+      const postInvalidationWhileInflight = await macAdapter.inspectLocalSockets!([24800], { useCache: true });
+      expect(callIdx).toBe(3);
+      expect(postInvalidationWhileInflight?.tcp).toEqual([]);
+
+      releaseFirstPoll();
+      const r1 = await p1;
+      expect(r1?.tcp.length).toBe(1);
+
+      const postResolveCached = await macAdapter.inspectLocalSockets!([24800], { useCache: true });
+      expect(callIdx).toBe(3);
+      expect(postResolveCached?.tcp).toEqual([]);
+    } finally {
+      macAdapter.close?.();
+    }
+
+    // 2. Non-darwin kvm.stop syncs gameLock to stopped (clears locked + manualOverride immediately)
+    const dir = join(tmpdir(), `panedeck-linux-stop-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const peerIp = "192.168.8.200";
+    const split = { ...defaultSplitConfig(), windowsHost: peerIp };
+    let serviceRunning = true;
+    const linuxAdapter = createPlatformAdapter("linux");
+    linuxAdapter.startKvmService = async () => {
+      serviceRunning = true;
+      return { ok: true };
+    };
+    linuxAdapter.stopKvmService = async () => {
+      serviceRunning = false;
+      return { ok: true };
+    };
+    linuxAdapter.getKvmServiceStatus = async () => ({
+      installed: true,
+      running: serviceRunning,
+      manager: "systemd",
+    });
+    linuxAdapter.inspectLocalSockets = async () =>
+      serviceRunning
+        ? {
+            tcp: [
+              { pid: 10, proc: "deskflow", localPort: 24800, remoteIp: "0.0.0.0", remotePort: 0, state: "LISTEN" },
+              { pid: 10, proc: "deskflow", localPort: 24800, remoteIp: peerIp, remotePort: 50000, state: "ESTABLISHED" },
+            ],
+            udp: [],
+          }
+        : { tcp: [], udp: [] };
+
+    const linuxKvm = createKvmController({
+      paths: {
+        dir,
+        settingsFile: join(dir, "Deskflow.conf"),
+        layoutFile: join(dir, "deskflow-server.conf"),
+        plistPath: join(dir, "deskflow.service"),
+      },
+      platformAdapter: linuxAdapter,
+      probeHost: async () => true,
+      sleepMs: async () => {},
+    });
+
+    try {
+      const started = await linuxKvm.start(split);
+      expect(started.ok).toBe(true);
+      const locked = await linuxKvm.setCursorLock!("on", split);
+      expect(locked.ok).toBe(true);
+      expect(locked.gameLock.locked).toBe(true);
+      expect(locked.gameLock.manualOverride).toBe("on");
+
+      const stopped = await linuxKvm.stop(split);
+      expect(stopped.ok).toBe(true);
+      expect(stopped.running).toBe(false);
+
+      // Next setCursorLock("toggle") before getStatus() sees cleared state (false -> true, not stale true -> false)
+      const afterStopToggle = await linuxKvm.setCursorLock!("toggle", split);
+      expect(afterStopToggle.gameLock.locked).toBe(true);
+      expect(afterStopToggle.gameLock.manualOverride).toBe("on");
+    } finally {
+      linuxKvm.stopGameLock?.();
+      linuxAdapter.close?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

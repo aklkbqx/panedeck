@@ -339,8 +339,15 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
   let cachedIoreg: { stdout: string; at: number } | null = null;
   const IOREG_CACHE_TTL_MS = 500;
   const SOCKET_CACHE_TTL_MS = 500;
+  let socketCacheGen = 0;
   const cachedSockets = new Map<string, { snapshot: LocalSocketSnapshot; at: number }>();
   const inflightSockets = new Map<string, Promise<LocalSocketSnapshot | null>>();
+
+  const invalidateLocalSocketsCache = () => {
+    socketCacheGen++;
+    cachedSockets.clear();
+    inflightSockets.clear();
+  };
 
   const readMacIoregUsb = async (): Promise<string> => {
     if (!hasCustomExec && cachedIoreg && Date.now() - cachedIoreg.at < IOREG_CACHE_TTL_MS) {
@@ -407,15 +414,17 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
       new Set(ports.map((p) => Math.round(p)).filter((p) => Number.isInteger(p) && p > 0 && p <= 65535))
     ).sort((a, b) => a - b);
     const cacheKey = cleanPorts.join(",");
-    if (sockOpts?.useCache) {
+    const useCache = Boolean(sockOpts?.useCache);
+    if (useCache) {
       const cached = cachedSockets.get(cacheKey);
       if (cached && Date.now() - cached.at < SOCKET_CACHE_TTL_MS) {
         return cached.snapshot;
       }
+      const pending = inflightSockets.get(cacheKey);
+      if (pending) return pending;
     }
-    const pending = inflightSockets.get(cacheKey);
-    if (pending) return pending;
 
+    const myGen = socketCacheGen;
     const run = (async (): Promise<LocalSocketSnapshot | null> => {
       const args = cleanPorts.length > 0 ? ["net-ports", "--ports", cacheKey] : ["net-ports"];
       const parsed = (await callHwAudio(args, 1500)) as {
@@ -455,11 +464,15 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
         });
       }
       const snapshot: LocalSocketSnapshot = { tcp, udp };
-      if (sockOpts?.useCache) {
+      if (myGen === socketCacheGen) {
         cachedSockets.set(cacheKey, { snapshot, at: Date.now() });
       }
       return snapshot;
     })();
+
+    if (!useCache) {
+      return run;
+    }
 
     inflightSockets.set(cacheKey, run);
     try {
@@ -482,8 +495,9 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
     inspectAudioDevices,
     setDefaultAudioOutput,
     inspectLocalSockets,
+    invalidateLocalSocketsCache,
     close: () => {
-      cachedSockets.clear();
+      invalidateLocalSocketsCache();
       audioClient?.close();
       audioClient = null;
       audioClientBin = "";

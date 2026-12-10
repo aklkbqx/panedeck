@@ -310,7 +310,7 @@ async function runReverseOrRepairSplitEntry(
     const offRes = await dispatcher.runStep(
       config.split.pbpOffVcp,
       config.split.pbpOffValue,
-      ctx.isLocalDdcSilentFast(config)
+      peerFast || ctx.isLocalDdcSilentFast(config)
     );
     if (isStale()) return earlyAbort(initDisp);
     if (offRes.ok) {
