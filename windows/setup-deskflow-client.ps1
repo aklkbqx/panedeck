@@ -40,7 +40,7 @@ invertYScroll=false
 invertXScroll=false
 yScrollScale=1
 xScrollScale=1
-languageSync=true
+languageSync=false
 dynamicConnectionInterval=false
 
 [log]
@@ -94,7 +94,7 @@ Set-ItemProperty -Path "$baseKey\client" -Name "invertYScroll" -Value "false" -T
 Set-ItemProperty -Path "$baseKey\client" -Name "invertXScroll" -Value "false" -Type String
 Set-ItemProperty -Path "$baseKey\client" -Name "yScrollScale" -Value 1 -Type DWord
 Set-ItemProperty -Path "$baseKey\client" -Name "xScrollScale" -Value 1 -Type DWord
-Set-ItemProperty -Path "$baseKey\client" -Name "languageSync" -Value "true" -Type String
+Set-ItemProperty -Path "$baseKey\client" -Name "languageSync" -Value "false" -Type String
 Set-ItemProperty -Path "$baseKey\security" -Name "tlsEnabled" -Value "true" -Type String
 Set-ItemProperty -Path "$baseKey\security" -Name "checkPeerFingerprints" -Value "true" -Type String
 
