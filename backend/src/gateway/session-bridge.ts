@@ -8,6 +8,7 @@ import {
   defaultGatewayWsFactory,
   type GatewaySocketLike,
 } from "../remote/providers/moonlight-session";
+import { normalizeRelayTransportError } from "../hosts/relay-error-normalize";
 import { validateBinaryInputFrame } from "../remote/providers/shared";
 import { spawnScreenCapture, type CaptureHandle, type CaptureOptions } from "./capture";
 import { H264AccessUnitFramer, type H264VideoConfig } from "./h264-framer";
@@ -115,6 +116,7 @@ export class GatewaySessionBridge {
   private activeCapture: CaptureHandle | null = null;
   private activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private lastRestartMs = 0;
+  private unattachedSince: number | null;
 
   private lastConfig: H264VideoConfig | null = null;
   private lastDisplayInfo: Record<string, unknown> | null = null;
@@ -131,6 +133,7 @@ export class GatewaySessionBridge {
     this.captureFactory = deps.captureFactory ?? spawnScreenCapture;
     this.allowLocalCapture = deps.allowLocalCapture === true;
     this.nowMs = deps.nowMs ?? (() => Date.now());
+    this.unattachedSince = this.nowMs();
 
     const autoPreset = QUALITY_PROFILE_PRESETS.auto;
     this.captureParams = {
@@ -176,10 +179,19 @@ export class GatewaySessionBridge {
     this.attachedSocket?.sendJson(msg);
   }
 
+  get isAttached(): boolean {
+    return this.attachedSocket !== null;
+  }
+
+  get unattachedSinceMs(): number | null {
+    return this.attachedSocket !== null ? null : this.unattachedSince;
+  }
+
   attachSocket(sock: GatewaySocketTransport): void {
     if (this.closed) return;
     const prev = this.attachedSocket;
     this.attachedSocket = sock;
+    this.unattachedSince = null;
     if (prev && prev !== sock) {
       prev.close?.(1000, "socket_replaced");
     }
@@ -205,6 +217,7 @@ export class GatewaySessionBridge {
   detachSocket(sock: GatewaySocketTransport): void {
     if (this.attachedSocket !== sock) return;
     this.attachedSocket = null;
+    this.unattachedSince = this.nowMs();
     this.sendReleaseAll();
     this.stopVideo();
   }
@@ -527,6 +540,10 @@ export class GatewaySessionBridge {
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     const abortCtrl = new AbortController();
     this.activeAbort = abortCtrl;
+    const connectTimer = setTimeout(() => abortCtrl.abort(), 15_000);
+    if (typeof (connectTimer as { unref?: () => void }).unref === "function") {
+      (connectTimer as { unref: () => void }).unref();
+    }
 
     try {
       let stream: ReadableStream<Uint8Array> | null = null;
@@ -539,8 +556,12 @@ export class GatewaySessionBridge {
           redirect: "error",
           signal: abortCtrl.signal,
         });
-        if (gen !== this.videoGen || this.closed || this.paused) return;
+        if (gen !== this.videoGen || this.closed || this.paused) {
+          void res.body?.cancel().catch(() => undefined);
+          return;
+        }
         if (!res.ok || !res.body) {
+          void res.body?.cancel().catch(() => undefined);
           let errCode = `video_stream_http_${res.status || 0}`;
           try {
             const payload = (await res.json()) as { error?: unknown };
@@ -574,6 +595,7 @@ export class GatewaySessionBridge {
       let bytesRead = 0;
       while (gen === this.videoGen && !this.closed && !this.paused) {
         const { value, done } = await reader.read();
+        clearTimeout(connectTimer);
         if (done) break;
         if (gen !== this.videoGen || this.closed || this.paused) break;
         if (value && value.byteLength > 0) {
@@ -586,16 +608,18 @@ export class GatewaySessionBridge {
           this.emitJson({ type: "error", error: "provider_unavailable" });
         } else {
           this.framer.flush();
+          this.emitJson({ type: "error", error: "upstream_video_ended" });
         }
       }
     } catch (err) {
       if (gen === this.videoGen && !this.closed && !this.paused && !abortCtrl.signal.aborted) {
         this.emitJson({
           type: "error",
-          error: err instanceof Error && err.message ? err.message : "gateway_video_stream_failed",
+          error: normalizeRelayTransportError(err, "gateway_video_stream_failed"),
         });
       }
     } finally {
+      clearTimeout(connectTimer);
       if (reader) {
         if (this.activeReader === reader) this.activeReader = null;
         try {

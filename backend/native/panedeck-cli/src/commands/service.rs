@@ -80,6 +80,8 @@ fn build_macos_plist(
         ),
         r#"  <key>RunAtLoad</key><true/>"#.to_string(),
         r#"  <key>KeepAlive</key><true/>"#.to_string(),
+        r#"  <key>ProcessType</key><string>Interactive</string>"#.to_string(),
+        r#"  <key>LegacyTimers</key><true/>"#.to_string(),
         r#"</dict>"#.to_string(),
         r#"</plist>"#.to_string(),
     ]);

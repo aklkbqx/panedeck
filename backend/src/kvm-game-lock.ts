@@ -59,6 +59,7 @@ export interface KvmGameLockDeps {
   now?: () => number;
   pollIntervalMs?: number;
   unlockDebounceMs?: number;
+  lockAcquireDebounceMs?: number;
   retryBackoffMs?: number;
 }
 
@@ -88,6 +89,8 @@ interface GameLockState {
   initializedFromLog: boolean;
   lastGameSeenAt: number;
   lastFailedApplyAt: number;
+  cursorHiddenSince: number;
+  cursorHiddenStreak: number;
 }
 
 interface GameLockCtx {
@@ -96,6 +99,7 @@ interface GameLockCtx {
   now: () => number;
   pollIntervalMs: number;
   unlockDebounceMs: number;
+  lockAcquireDebounceMs: number;
   retryBackoffMs: number;
   logFilePath: string;
   readTail: (logFilePath: string) => string | null;
@@ -116,6 +120,7 @@ async function fetchWindowsGameState(
     if (peerRelay.token?.trim()) headers["X-Relay-Token"] = peerRelay.token.trim();
     const res = await fetchImpl(`${baseUrl}/kvm/game-state`, {
       headers,
+      redirect: "error",
       signal: AbortSignal.timeout(450),
     });
     if (!res.ok) return null;
@@ -144,6 +149,8 @@ function createInitialState(): GameLockState {
     initializedFromLog: false,
     lastGameSeenAt: 0,
     lastFailedApplyAt: 0,
+    cursorHiddenSince: 0,
+    cursorHiddenStreak: 0,
   };
 }
 
@@ -159,11 +166,17 @@ function getGameLockStatus(state: GameLockState): KvmGameLockStatus {
   };
 }
 
+function resetCursorHiddenDebounce(state: GameLockState): void {
+  state.cursorHiddenSince = 0;
+  state.cursorHiddenStreak = 0;
+}
+
 function clearUnlockedFields(state: GameLockState): void {
   state.locked = false;
   state.lockedScreen = null;
   state.reason = null;
   state.processName = null;
+  resetCursorHiddenDebounce(state);
 }
 
 function resetGameLockState(state: GameLockState, clearManual: boolean): void {
@@ -187,6 +200,7 @@ function canPollAuto(state: GameLockState, split: SplitModeConfig, peerRelay?: P
 
 function refreshGameLockLogState(ctx: GameLockCtx, fallbackScreen: string): void {
   const { state } = ctx;
+  const wasLocked = state.locked;
   const next = reconcileDeskflowLogState({
     tail: ctx.readTail(ctx.logFilePath),
     fallbackScreen,
@@ -207,6 +221,9 @@ function refreshGameLockLogState(ctx: GameLockCtx, fallbackScreen: string): void
   state.manualOverride = next.manualOverride;
   state.lastObservedLockSig = next.lastObservedLockSig;
   state.initializedFromLog = next.initializedFromLog;
+  if (!wasLocked && next.locked && state.lastGameSeenAt === 0) {
+    state.lastGameSeenAt = ctx.now();
+  }
 }
 
 async function invokeCursorControl(
@@ -266,15 +283,26 @@ async function runAutoLockTick(
   if (!gs) return "skipped";
 
   if (gs.shouldLock) {
-    state.lastGameSeenAt = ctx.now();
     const nextReason = typeof gs.reason === "string" && gs.reason && gs.reason !== "none" ? gs.reason : "game";
     const nextProc = typeof gs.processName === "string" && gs.processName.trim() ? gs.processName.trim() : null;
+    if (nextReason !== "cursor_hidden") {
+      resetCursorHiddenDebounce(state);
+    }
     if (state.activeScreen !== split.windowsScreenName) {
+      resetCursorHiddenDebounce(state);
       if (!state.locked) return "ok";
       if (!(await tryApplyAutoLock(ctx, false, split, peerRelay, true))) return "apply_failed";
       clearUnlockedFields(state);
       return "ok";
     }
+    if (!state.locked && nextReason === "cursor_hidden") {
+      if (state.cursorHiddenSince === 0) state.cursorHiddenSince = ctx.now();
+      state.cursorHiddenStreak += 1;
+      if (state.cursorHiddenStreak < 2 || ctx.now() - state.cursorHiddenSince < ctx.lockAcquireDebounceMs) {
+        return "ok";
+      }
+    }
+    state.lastGameSeenAt = ctx.now();
     if (!state.locked) {
       if (!(await tryApplyAutoLock(ctx, true, split, peerRelay, Boolean(opts?.forceImmediateUnlock)))) {
         return state.lastFailedApplyAt > 0 ? "apply_failed" : "skipped";
@@ -286,6 +314,8 @@ async function runAutoLockTick(
     state.processName = nextProc;
     return "ok";
   }
+
+  resetCursorHiddenDebounce(state);
 
   if (state.locked && (opts?.forceImmediateUnlock || ctx.now() - state.lastGameSeenAt >= ctx.unlockDebounceMs)) {
     if (!(await tryApplyAutoLock(ctx, false, split, peerRelay, Boolean(opts?.forceImmediateUnlock)))) {
@@ -484,6 +514,7 @@ export function createKvmGameLockController(deps: KvmGameLockDeps) {
     now: deps.now ?? (() => Date.now()),
     pollIntervalMs,
     unlockDebounceMs: deps.unlockDebounceMs ?? 4000,
+    lockAcquireDebounceMs: deps.lockAcquireDebounceMs ?? 1200,
     retryBackoffMs: deps.retryBackoffMs ?? 3000,
     logFilePath: join(deps.paths.dir, "deskflow-server.log"),
     readTail: deps.readLogTail ?? ((p: string) => readDeskflowLogTail(p)),

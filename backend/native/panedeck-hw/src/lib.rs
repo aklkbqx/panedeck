@@ -217,6 +217,11 @@ pub fn run_stdio_daemon(sim: bool) {
         let _ = writeln!(out, "{{\"id\":{},\"result\":{}}}", id, payload);
         let _ = out.flush();
     }
+
+    if !sim {
+        let _guard = native_dispatch_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let _ = dispatch_release_all_with(|args| transport::dispatch(args));
+    }
 }
 
 #[cfg(test)]

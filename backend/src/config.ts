@@ -229,16 +229,26 @@ export function migrateConfigV1ToV2(
   };
   const split: SplitModeConfig = sanitizeSplit(raw.split, base.split);
   const audio: AudioShareConfig = sanitizeAudio(raw.audio, base.audio);
-  const peerUrlRaw = typeof raw.peerRelay?.windowsUrl === "string" ? raw.peerRelay.windowsUrl.trim() : "";
+  const hasPeerUrl = typeof raw.peerRelay?.windowsUrl === "string";
+  const peerUrlRaw = hasPeerUrl ? raw.peerRelay!.windowsUrl!.trim() : "";
   const peerRelay: PeerRelayConfig = {
     enabled: Boolean(raw.peerRelay?.enabled ?? base.peerRelay.enabled),
-    windowsUrl: peerUrlRaw ? (normalizeAllowedPeerUrl(peerUrlRaw) ?? base.peerRelay.windowsUrl) : base.peerRelay.windowsUrl,
+    windowsUrl: hasPeerUrl
+      ? peerUrlRaw === ""
+        ? ""
+        : (normalizeAllowedPeerUrl(peerUrlRaw) ?? base.peerRelay.windowsUrl)
+      : base.peerRelay.windowsUrl,
     token: typeof raw.peerRelay?.token === "string" ? raw.peerRelay.token.trim().slice(0, 128) : (base.peerRelay.token ?? ""),
   };
-  const primaryUrlRaw = typeof raw.primaryRelay?.url === "string" ? raw.primaryRelay.url.trim() : "";
+  const hasPrimaryUrl = typeof raw.primaryRelay?.url === "string";
+  const primaryUrlRaw = hasPrimaryUrl ? raw.primaryRelay!.url!.trim() : "";
   const primaryRelay: PrimaryRelayConfig = {
     enabled: Boolean(raw.primaryRelay?.enabled ?? base.primaryRelay?.enabled ?? false),
-    url: primaryUrlRaw ? (normalizeAllowedPeerUrl(primaryUrlRaw) ?? base.primaryRelay?.url ?? "") : (base.primaryRelay?.url ?? ""),
+    url: hasPrimaryUrl
+      ? primaryUrlRaw === ""
+        ? ""
+        : (normalizeAllowedPeerUrl(primaryUrlRaw) ?? base.primaryRelay?.url ?? "")
+      : (base.primaryRelay?.url ?? ""),
     token: typeof raw.primaryRelay?.token === "string" ? raw.primaryRelay.token.trim().slice(0, 128) : (base.primaryRelay?.token ?? ""),
   };
   const modules = inferModules(raw, split, audio, peerRelay, base.modules);
@@ -263,7 +273,7 @@ export function migrateConfigV1ToV2(
     peerRelay,
     primaryRelay,
     displays: sanitizeDisplays(raw.displays, synthesizeDisplaysFromLegacy({ monitorName, profileId })),
-    hosts: sanitizeHosts(raw.hosts, synthesizeHostsFromLegacy({ mac: modes.mac, windows: modes.windows, peerRelay, usbHubBinding })),
+    hosts: sanitizeHosts(raw.hosts, synthesizeHostsFromLegacy({ mac: modes.mac, windows: modes.windows, peerRelay, primaryRelay, usbHubBinding })),
     scenes: sanitizeScenes(raw.scenes, synthesizeScenesFromLegacy({ mac: modes.mac, windows: modes.windows, split })),
     inputs: sanitizeInputs(raw.inputs, base.inputs),
     usbControls: sanitizeUsbControls(raw.usbControls, base.usbControls),
@@ -303,7 +313,7 @@ export function readDefaultConfig(): MonitorConfig {
     peerRelay,
     primaryRelay,
     displays: sanitizeDisplays(raw.displays, synthesizeDisplaysFromLegacy({ monitorName, profileId })),
-    hosts: sanitizeHosts(raw.hosts, synthesizeHostsFromLegacy({ mac: modes.mac, windows: modes.windows, peerRelay, usbHubBinding })),
+    hosts: sanitizeHosts(raw.hosts, synthesizeHostsFromLegacy({ mac: modes.mac, windows: modes.windows, peerRelay, primaryRelay, usbHubBinding })),
     scenes: sanitizeScenes(raw.scenes, synthesizeScenesFromLegacy({ mac: modes.mac, windows: modes.windows, split })),
     inputs: sanitizeInputs(raw.inputs, []),
     usbControls: sanitizeUsbControls(raw.usbControls, []),

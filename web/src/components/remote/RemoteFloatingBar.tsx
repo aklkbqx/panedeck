@@ -306,7 +306,7 @@ export function RemoteFloatingBar({
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className={`fixed z-50 max-w-[calc(100vw-16px-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px))] transition-all duration-200 ${dockAlignClass} ${bottomOffsetClass}`}
+      className={`fixed z-50 max-w-[calc(100vw-16px-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px))] transition-[left,right,bottom,transform,opacity] duration-200 ${dockAlignClass} ${bottomOffsetClass}`}
     >
       <div className="flex flex-col gap-1.5 rounded-[18px] bg-chassis/90 p-2 text-ink shadow-(--popover-shadow) backdrop-blur-xl">
         {/* Top / Collapsed Row */}

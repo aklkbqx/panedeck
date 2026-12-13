@@ -1,31 +1,28 @@
 import { Elysia, t } from "elysia";
+import { createAuthFailureLimiter, wrapCancelableCaptureStream } from "./agent-helpers";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 import { join } from "node:path";
 import { createAgentInputStreamController, decodeAgentInputFrame } from "./agent-input";
 import {
-  handleAgentDisplayInspect,
   handleAgentPeerRevive,
   handleAgentPower,
   handleAgentRemoteHealth,
-  handleAgentRetrainDisplay,
   handleAgentWol,
   runDefaultPowerExec,
 } from "./agent-power";
+import { createVcpDisplayPlugin } from "./agent-vcp-plugin";
 import { createAudioController, type AudioController } from "./audio";
 import { atomicWriteText0600, isLoopbackIp, isPrivateLanIp, normalizeIp, safeStringEqual } from "./auth-net";
 import {
   APP_VERSION,
-  DANGEROUS_VCP_CODES,
   defaultAudioConfig,
   defaultSplitConfig,
   normalizeAllowedPeerUrl,
-  parseIntStrict,
   resolveUserConfigDir,
   sanitizeAudio,
   sanitizeSplit,
-  toHexByte,
   type AudioShareConfig,
   type HostPowerAction,
   type KvmProvider,
@@ -100,12 +97,6 @@ function resolveAgentPeerIp(
 ): string {
   if (custom) return normalizeIp(custom(request));
   return normalizeIp(server?.requestIP?.(request)?.address ?? "");
-}
-
-function buildDdcServiceArgs(base: string[], service?: string | number | null): string[] {
-  const s = service !== undefined && service !== null ? String(service).trim() : "";
-  if (s && /^\d+$/.test(s)) return [...base, "--service", s];
-  return base;
 }
 
 const MAX_AGENT_INPUT_PAYLOAD_BYTES = 65_536;
@@ -400,164 +391,6 @@ function createBridgeRoutesPlugin(kvm: KvmController, audio: AudioController, pl
     .use(createAudioRoutesPlugin(audio));
 }
 
-function createVcpDisplayPlugin(opts: {
-  ddc: DdcRunner;
-  isQuietNow: () => boolean;
-  getQuietUntilMs: () => number;
-  getQuietMeta: () => { quietWindow?: true; ddcQuietUntilMs?: number; ddcQuietRemainingMs?: number };
-  armQuietWindow: (ms: number) => void;
-  clearWakeHold: () => void;
-  acquireWakeHold: (seconds: number) => void;
-}) {
-  const { ddc, isQuietNow, getQuietUntilMs, getQuietMeta, armQuietWindow, clearWakeHold, acquireWakeHold } = opts;
-  return new Elysia()
-    .get("/vcp", async ({ query, set }) => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
-      const code = parseIntStrict(query.code, 0, 255);
-      if (code === null) {
-        set.status = 400;
-        return { ok: false as const, error: "invalid_vcp_code" };
-      }
-      return ddc.run(buildDdcServiceArgs(["get", toHexByte(code)], query.service));
-    })
-    .get("/vcp/batch", async ({ query, request }) => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", values: {}, ...getQuietMeta() };
-      const rawCodes = (query.codes ?? "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 32);
-      const values: Record<string, Record<string, unknown>> = {};
-      for (const raw of rawCodes) {
-        if (request.signal?.aborted) break;
-        const code = parseIntStrict(raw, 0, 255);
-        if (code === null) continue;
-        const hex = toHexByte(code);
-        const res = await ddc.run(buildDdcServiceArgs(["get", hex], query.service));
-        if (res.ok !== false && typeof res.current === "number") values[hex] = res;
-      }
-      return { ok: true as const, values };
-    })
-    .post(
-      "/vcp",
-      async ({ body, set }) => {
-        if (isQuietNow() && body.bypassQuiet !== true) {
-          return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
-        }
-        const code = parseIntStrict(body.code, 0, 255);
-        const value = parseIntStrict(body.value, 0, 65535);
-        if (code === null || value === null) {
-          set.status = 400;
-          return { ok: false as const, error: "invalid_vcp_or_value" };
-        }
-        if (DANGEROUS_VCP_CODES.has(code)) {
-          set.status = 403;
-          return { ok: false as const, error: "blocked_factory_reset_vcp" };
-        }
-        return ddc.run(buildDdcServiceArgs(["set", toHexByte(code), String(value)], body.serviceIndex));
-      },
-      {
-        body: t.Object({
-          code: t.Union([t.String(), t.Number()]),
-          value: t.Union([t.String(), t.Number()]),
-          serviceIndex: t.Optional(t.Union([t.Integer({ minimum: 0, maximum: 11 }), t.Null()])),
-          bypassQuiet: t.Optional(t.Boolean()),
-        }),
-      }
-    )
-    .get("/status", ({ query }) => {
-      if (isQuietNow()) return { ok: false as const, responsive: false, error: "local_ddc_quiet_window", ...getQuietMeta() };
-      const base = query.full === "1" ? ["status"] : ["status", "--fast"];
-      return ddc.run(buildDdcServiceArgs(base, query.service));
-    })
-    .get("/safe-snapshot", ({ query }) => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
-      return ddc.run(buildDdcServiceArgs(["safe-snapshot"], query.service));
-    })
-    .get("/caps", ({ query }) => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
-      return ddc.run(buildDdcServiceArgs(["caps"], query.service));
-    })
-    .post("/scan", () => {
-      if (isQuietNow()) return { ok: false as const, error: "local_ddc_quiet_window", ...getQuietMeta() };
-      return ddc.run(["scan"]);
-    })
-    .get("/display", () => handleAgentDisplayInspect(ddc, armQuietWindow, getQuietUntilMs))
-    .get("/displays", ({ query }) =>
-      inspectConnectedDisplays(ddc, { skipDdcProbe: query.skipDdcProbe === "1" || isQuietNow() }).then((displays) => ({
-        ok: true as const,
-        displays,
-        ...getQuietMeta(),
-      }))
-    )
-    .post("/wake", () => ddc.run(["wake"]))
-    .post(
-      "/hold-wake",
-      ({ body }) => {
-        const seconds = typeof body?.seconds === "number" ? body.seconds : 14;
-        const quietMs = typeof body?.quietMs === "number" ? body.quietMs : 0;
-        if (quietMs > 0) armQuietWindow(quietMs);
-        acquireWakeHold(seconds);
-        return {
-          ok: true as const,
-          seconds: Math.max(2, Math.min(30, Math.round(seconds))),
-          quietMs,
-          ...getQuietMeta(),
-        };
-      },
-      {
-        body: t.Optional(
-          t.Object({
-            seconds: t.Optional(t.Number({ minimum: 2, maximum: 30 })),
-            quietMs: t.Optional(t.Number({ minimum: 0, maximum: 20_000 })),
-          })
-        ),
-      }
-    )
-    .post("/release-wake", () => {
-      clearWakeHold();
-      return { ok: true as const, released: true as const };
-    })
-    .post(
-      "/retrain-display",
-      ({ body }) =>
-        handleAgentRetrainDisplay({
-          ddc,
-          body: body ?? undefined,
-          armQuietWindow,
-          clearWakeHold,
-          acquireWakeHold,
-          getQuietUntilMs,
-        }),
-      {
-        body: t.Optional(
-          t.Object({
-            sleepMs: t.Optional(t.Number({ minimum: 1000, maximum: 5000 })),
-            quietMs: t.Optional(t.Number({ minimum: 0, maximum: 20_000 })),
-          })
-        ),
-      }
-    )
-    .post("/mirror", () => ddc.run(["mirror"]))
-    .get("/gamma", ({ query }) => {
-      const displayId =
-        typeof query.display === "string" && query.display.trim()
-          ? query.display.trim().slice(0, 64)
-          : "";
-      return ddc.run(displayId ? ["gamma-get", "--display", displayId] : ["gamma-get"]);
-    })
-    .post(
-      "/gamma",
-      ({ body }) => {
-        const args = ["gamma-set", String(Math.round(body.brightness))];
-        if (body.displayId) args.push("--display", body.displayId);
-        return ddc.run(args);
-      },
-      {
-        body: t.Object({
-          brightness: t.Number({ minimum: 0, maximum: 100 }),
-          displayId: t.Optional(t.String({ maxLength: 64 })),
-        }),
-      }
-    );
-}
-
 /**
  * Lightweight LAN-only Hardware Node Agent (`panedeck --agent --port 3850`).
  * Runs on Mac mini (or Linux/Windows workstations) while the Control Plane Hub runs 24/7 on a dedicated host.
@@ -578,31 +411,39 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
   const allowVideo =
     deps.allowVideo ??
     (process.argv.includes("--allow-video") || process.env.PANEDECK_AGENT_ALLOW_VIDEO === "1");
-  const hasVideoBackend = Boolean(deps.videoCaptureFactory || resolveFfmpegBinary());
+  const isVideoBackendAvailable = () => Boolean(deps.videoCaptureFactory || resolveFfmpegBinary());
   const inputSupported = allowInput && osPlatform !== "linux";
   const powerExec = deps.powerExec ?? runDefaultPowerExec;
   const hasCustomPowerExec = Boolean(deps.powerExec);
   const peerReviveCooldown = new Map<string, number>();
+  const authRateLimiter = createAuthFailureLimiter();
 
   let ddcQuietUntil = 0;
   let releaseActiveWake: (() => void) | null = null;
   let activeVideoCapture: CaptureHandle | null = null;
   let activeVideoGen = 0;
   let agentClosed = false;
+  let cachedStatusFast: { key: string; at: number; promise: Promise<Record<string, unknown>> } | null = null;
+  const invalidateStatusCache = () => {
+    cachedStatusFast = null;
+  };
   const pendingPowerTimers = new Set<ReturnType<typeof setTimeout>>();
   const inputStream = createAgentInputStreamController(ddc);
 
-  const baseCapabilities = [
+  const getCapabilities = () => [
     "vcp", "vcp-batch", "status", "safe-snapshot", "caps", "display", "displays", "usb",
     "wake", "hold-wake", "release-wake", "retrain-display", "mirror", "gamma", "wol", "remote-health", "kvm", "audio", "peer-revive",
     ...(allowPower ? ["power"] : []),
     ...(inputSupported ? ["input"] : []),
-    ...(allowVideo && hasVideoBackend ? ["video"] : []),
+    ...(allowVideo && isVideoBackendAvailable() ? ["video"] : []),
   ];
 
   const armQuietWindow = (ms: number) => {
     const clamped = Math.max(0, Math.min(20_000, Math.round(ms)));
-    if (clamped > 0) ddcQuietUntil = Math.max(ddcQuietUntil, Date.now() + clamped);
+    if (clamped > 0) {
+      ddcQuietUntil = Math.max(ddcQuietUntil, Date.now() + clamped);
+      invalidateStatusCache();
+    }
   };
   const isQuietNow = () => Date.now() < ddcQuietUntil;
   const getQuietUntilMs = () => ddcQuietUntil;
@@ -651,11 +492,17 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         return { ok: false as const, error: "forbidden_non_lan_ip" };
       }
       if (request.method === "GET" && new URL(request.url).pathname === "/health") return undefined;
+      if (authRateLimiter.isLimited(peerIp)) {
+        set.status = 429;
+        return { ok: false as const, error: "rate_limited" };
+      }
       const provided = (request.headers.get("x-relay-token") ?? "").trim();
       if (!provided || !safeStringEqual(provided, token)) {
-        set.status = 401;
-        return { ok: false as const, error: "unauthorized" };
+        const limited = authRateLimiter.recordFailure(peerIp);
+        set.status = limited ? 429 : 401;
+        return { ok: false as const, error: limited ? "rate_limited" : "unauthorized" };
       }
+      authRateLimiter.clear(peerIp);
       return undefined;
     })
     .get("/health", () => ({
@@ -664,16 +511,16 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       version: APP_VERSION,
       os: osPlatform,
       host: osHostname().replace(/\.local$/i, ""),
-      capabilities: baseCapabilities,
+      capabilities: getCapabilities(),
     }))
     .get("/remote/health", () =>
       handleAgentRemoteHealth({
         ddc,
-        baseCapabilities,
+        baseCapabilities: getCapabilities(),
         allowPower,
         allowInput,
         allowVideo,
-        videoAvailable: hasVideoBackend,
+        videoAvailable: isVideoBackendAvailable(),
         platform: osPlatform,
         getQuietUntilMs,
       })
@@ -683,7 +530,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         set.status = 403;
         return { ok: false as const, error: "video_disabled" };
       }
-      if (!hasVideoBackend) {
+      if (!isVideoBackendAvailable()) {
         set.status = 503;
         return { ok: false as const, error: "ffmpeg_unavailable" };
       }
@@ -699,9 +546,6 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
       });
 
       const myVideoGen = ++activeVideoGen;
-      activeVideoCapture?.stop();
-      activeVideoCapture = null;
-
       const displays = await Promise.race([
         inspectConnectedDisplays(ddc, { skipDdcProbe: true }).catch(() => []),
         Bun.sleep(250).then(() => []),
@@ -715,6 +559,9 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         displays[0];
       const dispW = targetDisp?.pixelWidth;
       const dispH = targetDisp?.pixelHeight;
+
+      activeVideoCapture?.stop();
+      activeVideoCapture = null;
 
       const factory = deps.videoCaptureFactory ?? spawnScreenCapture;
       const capture = factory(captureOpts);
@@ -744,7 +591,7 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         headers["X-PaneDeck-Video-Height"] = String(scaledH || dispH);
       }
 
-      return new Response(capture.stream, { status: 200, headers });
+      return new Response(wrapCancelableCaptureStream(capture, stopThisCapture), { status: 200, headers });
     })
     .use(
       createVcpDisplayPlugin({
@@ -755,6 +602,14 @@ export function createHardwareAgentApp(deps: HardwareAgentDeps = {}) {
         armQuietWindow,
         clearWakeHold,
         acquireWakeHold,
+        invalidateStatusCache,
+        getCachedStatus: (key) =>
+          cachedStatusFast && cachedStatusFast.key === key && Date.now() - cachedStatusFast.at < 2_000
+            ? cachedStatusFast.promise
+            : null,
+        setCachedStatus: (key, promise) => {
+          cachedStatusFast = { key, at: Date.now(), promise };
+        },
       })
     )
     .post("/wol", ({ body, set }) => handleAgentWol({ ddc, body, set }), {

@@ -392,6 +392,15 @@ fn hid_to_win_vk(hid: u16) -> Option<u16> {
         0x50 => Some(0x25), // Left
         0x51 => Some(0x28), // Down
         0x52 => Some(0x26), // Up
+        0x53 => Some(0x90), // NumLock
+        0x54 => Some(0x6F), // NumpadDivide
+        0x55 => Some(0x6A), // NumpadMultiply
+        0x56 => Some(0x6D), // NumpadSubtract
+        0x57 => Some(0x6B), // NumpadAdd
+        0x58 => Some(0x0D), // NumpadEnter
+        0x59..=0x61 => Some(0x61 + (hid - 0x59)), // Numpad1..Numpad9
+        0x62 => Some(0x60), // Numpad0
+        0x63 => Some(0x6E), // NumpadDecimal
         0xE0 => Some(0xA2),
         0xE1 => Some(0xA0),
         0xE2 => Some(0xA4),
@@ -405,7 +414,7 @@ fn hid_to_win_vk(hid: u16) -> Option<u16> {
 }
 
 fn is_extended_hid(hid: u16) -> bool {
-    matches!(hid, 0x49..=0x52 | 0xE3 | 0xE4 | 0xE6 | 0xE7)
+    matches!(hid, 0x49..=0x52 | 0x54 | 0x58 | 0xE3 | 0xE4 | 0xE6 | 0xE7)
 }
 
 fn send_win_inputs(inputs: &[WinInput]) -> bool {

@@ -101,7 +101,7 @@ export function renderDeskflowSettings(
     ``,
     `[server]`,
     `enableClipboard=true`,
-    `clipboardSize=3`,
+    `clipboardSize=16`,
     `externalConfig=true`,
     `externalConfigFile=${layoutFile}`,
     `defaultLockToComputerState=${opts?.defaultLockToComputer ? "true" : "false"}`,

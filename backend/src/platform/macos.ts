@@ -280,7 +280,7 @@ function createMacKvmMethods(
     if (provider === "hardware-usb" || provider === "none") return { ok: true };
     const cleanLabel = sanitizeTaskOrUnitName(label, "org.deskflow.server");
     const target = `gui/${uid}/${cleanLabel}`;
-    const res = await run(["launchctl", "kill", "SIGTERM", target], 2500);
+    const res = await run(["launchctl", "kill", "SIGKILL", target], 2000);
     if (res.code !== 0) {
       const bootout = await run(["launchctl", "bootout", target], 2500);
       if (
@@ -337,7 +337,7 @@ export function createMacosPlatformAdapter(opts?: PlatformAdapterOptions): Platf
 
   let inflightIoreg: Promise<string> | null = null;
   let cachedIoreg: { stdout: string; at: number } | null = null;
-  const IOREG_CACHE_TTL_MS = 500;
+  const IOREG_CACHE_TTL_MS = 1_500;
   const SOCKET_CACHE_TTL_MS = 500;
   let socketCacheGen = 0;
   const cachedSockets = new Map<string, { snapshot: LocalSocketSnapshot; at: number }>();

@@ -199,16 +199,25 @@ export function createSecurityPolicyHelpers(opts: {
         }
         return false;
       }
-      if (requestHost && u.host.toLowerCase() === requestHost.trim().toLowerCase() && isHostAllowed(host)) {
-        return true;
+      const reqHostRaw = requestHost?.trim().toLowerCase() ?? "";
+      let reqHostname = "";
+      if (reqHostRaw) {
+        try {
+          reqHostname = new URL(`http://${reqHostRaw}`).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        } catch {
+          reqHostname = "";
+        }
       }
-      if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
-        return u.port === "" || u.port === String(port) || u.port === "8190";
+      const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
+      const sameHostOrViteDev = Boolean(
+        reqHostRaw &&
+          (u.host.toLowerCase() === reqHostRaw ||
+            (reqHostname && host === reqHostname && u.port === "8190"))
+      );
+      if (cfg.securityTier === "localhost") {
+        return isLoopback && sameHostOrViteDev;
       }
-      if (isPrivateLanHost(host) && (u.port === "" || u.port === String(port) || u.port === "8190")) {
-        return true;
-      }
-      return false;
+      return sameHostOrViteDev && (isHostAllowed(host) || isPrivateLanHost(host));
     } catch {
       // Malformed Origin header URL; fail-closed denying cross-origin request
       return false;

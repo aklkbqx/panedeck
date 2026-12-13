@@ -84,6 +84,7 @@ export class HostPowerManager {
   private readonly allowLocalPower: boolean;
   private readonly localPowerExec: (cmd: string[]) => Promise<void> | void;
   private readonly runtimeMode: "local" | "hub";
+  private readonly isContainerIsolated?: () => boolean;
   private readonly now: () => number;
 
   private readonly activeWakes = new Map<string, ActiveWakeTask>();
@@ -128,6 +129,7 @@ export class HostPowerManager {
     this.allowLocalPower = deps.allowLocalPower ?? (process.env.PANEDECK_ALLOW_LOCAL_POWER === "1");
     this.localPowerExec = deps.localPowerExec ?? spawnDetachedPowerCommand;
     this.runtimeMode = deps.runtimeMode ?? "local";
+    this.isContainerIsolated = deps.isContainerIsolated;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -187,6 +189,7 @@ export class HostPowerManager {
       getWolRelayConfig: this.getWolRelayConfig,
       sendUdpWol: this.sendUdpWolFn,
       knownOfflineHostIds,
+      ...(this.isContainerIsolated ? { isContainerIsolated: this.isContainerIsolated } : {}),
     });
   }
 

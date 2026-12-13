@@ -7,6 +7,7 @@ import {
   type MonitorConfig,
 } from "../../config";
 import { sanitizeHosts } from "../../config-sanitize";
+import { validateConfigPatch } from "../../config-validate-patch";
 import { statusServiceIdxFrom, type AppContext } from "../context";
 import { monitorKeyFor, cancelPhase2, withPhase1Lock } from "../mode/concurrency";
 import { clearStaleActiveSyncForMonitor } from "../mode/phase2-sync";
@@ -351,6 +352,12 @@ async function handlePutConfig(
       reason: hostsChanged || modulesRemoteChanged ? "host_config" : "config_security",
     });
     if (stepErr) return stepErr;
+  }
+
+  const invalidFields = validateConfigPatch(patch);
+  if (invalidFields.length > 0) {
+    set.status = 400;
+    return { ok: false, error: "invalid_config_fields", fields: invalidFields };
   }
 
   const next = ctx.store.patch(patch);

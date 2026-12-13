@@ -201,12 +201,20 @@ export async function handleKvmSwapLayout(
       const beforeStatus = await readKvmStatus();
       await kvm.writeConfigs(next.split, next.modules.kvmProvider);
       if (beforeStatus.serverRunning) {
-        if (pbpSwapped) await waitMs(450);
-        await kvm.restart(next.split, {
-          windowsSshAlias: next.audio.windowsSshAlias,
-          peerRelay: next.peerRelay,
-          ...providerOpt,
-        });
+        if (usbMovedToPeer) {
+          await kvm.stop(next.split, {
+            windowsSshAlias: next.audio.windowsSshAlias,
+            peerRelay: next.peerRelay,
+            ...providerOpt,
+          });
+        } else {
+          if (pbpSwapped) await waitMs(450);
+          await kvm.restart(next.split, {
+            windowsSshAlias: next.audio.windowsSshAlias,
+            peerRelay: next.peerRelay,
+            ...providerOpt,
+          });
+        }
       }
 
       const afterAudio =
@@ -219,10 +227,15 @@ export async function handleKvmSwapLayout(
       invalidateStateProbeCaches(ctx.runtime);
       const durationMs = Date.now() - startedAt;
       if (usbMovedToPeer) {
-        logger.warn("kvm", "kvm.swap_usb_detached", `Swapped layout to ${nextLayout}; monitor USB hub moved to Peer Host`, {
-          durationMs,
-          meta: { layout: nextLayout, hubAttachedToMac: usbAfter.hubAttachedToMac, serverRunning: afterStatus.serverRunning },
-        });
+        logger.warn(
+          "kvm",
+          "kvm.swap_usb_detached",
+          `Swapped layout to ${nextLayout}; monitor USB hub moved to Peer Host${beforeStatus.serverRunning ? "; stopped KVM automatically" : ""}`,
+          {
+            durationMs,
+            meta: { layout: nextLayout, hubAttachedToMac: usbAfter.hubAttachedToMac, serverRunning: afterStatus.serverRunning },
+          }
+        );
       } else {
         logger.info("kvm", "kvm.swap_layout", `Swapped layout to ${nextLayout}`, {
           durationMs,

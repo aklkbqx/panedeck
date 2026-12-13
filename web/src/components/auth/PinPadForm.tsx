@@ -71,7 +71,7 @@ export function PinPadForm({
               return (
                 <div
                   key={idx}
-                  className={`flex h-12 items-center justify-center rounded-[10px] transition-all duration-150 ${
+                  className={`flex h-12 items-center justify-center rounded-[10px] transition-[background-color,box-shadow] duration-150 ${
                     isFilled
                       ? "bg-bay shadow-(--specular)"
                       : isOptional && pin.length < 6

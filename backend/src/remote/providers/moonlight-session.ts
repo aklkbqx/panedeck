@@ -1,4 +1,5 @@
 import type { RemoteProvider } from "../../config";
+import { normalizeRelayTransportError } from "../../hosts/relay-error-normalize";
 import {
   REMOTE_FRAME,
   REMOTE_WS_OPEN,
@@ -78,7 +79,7 @@ export function openGatewayWsWithTimeout(opts: {
   } catch (err) {
     return Promise.resolve({
       ok: false,
-      error: err instanceof Error ? err.message : `${prefix}_connect_failed`,
+      error: normalizeRelayTransportError(err, `${prefix}_connect_failed`),
     });
   }
   if (ws.readyState === REMOTE_WS_OPEN) {
@@ -103,10 +104,13 @@ export function openGatewayWsWithTimeout(opts: {
     };
     const onOpen = () => finish({ ok: true, ws });
     const onError = (ev: unknown) => {
-      const msg =
-        ev && typeof ev === "object" && "message" in ev && typeof (ev as { message?: unknown }).message === "string"
-          ? (ev as { message: string }).message
-          : `${prefix}_connect_error`;
+      const rawErr =
+        ev instanceof Error
+          ? ev
+          : ev && typeof ev === "object" && "message" in ev && typeof (ev as { message?: unknown }).message === "string"
+            ? new Error((ev as { message: string }).message)
+            : null;
+      const msg = normalizeRelayTransportError(rawErr, `${prefix}_connect_error`);
       try {
         ws.close(1011, "connect_error");
       } catch {

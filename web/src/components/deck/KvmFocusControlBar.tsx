@@ -27,10 +27,12 @@ export function resolveActiveCursorHost(
   windowsScreenName: string,
   connected: boolean
 ): "mac" | "windows" {
-  const screen = gameLock?.activeScreen?.trim();
-  if (connected && screen && screen === windowsScreenName) return "windows";
-  if (screen && screen === macScreenName) return "mac";
-  if (connected && gameLock?.lockedScreen === windowsScreenName) return "windows";
+  const screen = gameLock?.activeScreen?.trim().toLowerCase();
+  const winName = windowsScreenName.trim().toLowerCase();
+  const macName = macScreenName.trim().toLowerCase();
+  if (connected && screen && screen === winName) return "windows";
+  if (screen && screen === macName) return "mac";
+  if (connected && gameLock?.lockedScreen?.trim().toLowerCase() === winName) return "windows";
   return "mac";
 }
 

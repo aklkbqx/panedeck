@@ -280,6 +280,7 @@ export async function runWindowsAudioControl(opts: {
   peerRelay?: PeerRelayConfig;
   forceRestart?: boolean;
   direction?: AudioDirection;
+  timeoutMs?: number;
   probeSsh?: () => Promise<boolean>;
 }): Promise<{
   ok: boolean;
@@ -288,7 +289,7 @@ export async function runWindowsAudioControl(opts: {
   restoredMonitor?: boolean;
   error?: string;
 }> {
-  const { exec, fetchImpl, cfg, action, keepCable = false, peerRelay, forceRestart = false, direction = "win-to-mac", probeSsh } = opts;
+  const { exec, fetchImpl, cfg, action, keepCable = false, peerRelay, forceRestart = false, direction = "win-to-mac", timeoutMs, probeSsh } = opts;
   let relayError: string | undefined;
   if (peerRelay?.enabled && normalizeAllowedPeerUrl(peerRelay.windowsUrl)) {
     const targetDevice =
@@ -300,7 +301,7 @@ export async function runWindowsAudioControl(opts: {
     const relayRes = await callPeerRelayAction(peerRelay, `/audio/${action}`, {
       method: "POST",
       body,
-      timeoutMs: direction === "mac-to-win" ? 4500 : 3000,
+      timeoutMs: timeoutMs ?? (direction === "mac-to-win" ? 4500 : 3000),
       fetchImpl,
     });
     if (relayRes.ok) {

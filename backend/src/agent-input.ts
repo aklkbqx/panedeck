@@ -229,20 +229,41 @@ function isCoalescablePointer(cmd: string[]): boolean {
   return cmd[0] === "input" && (cmd[1] === "mouse-rel" || cmd[1] === "mouse-abs" || cmd[1] === "wheel" || cmd[1] === "ping");
 }
 
-function pushBoundedCommand(queue: string[][], cmd: string[]): void {
-  if (tryCoalesceTail(queue, cmd)) return;
+function isReleaseCommand(cmd: string[]): boolean {
+  if (cmd[0] !== "input") return false;
+  if (cmd[1] === "release-all") return true;
+  if (cmd[1] === "key" && cmd[4] === "0") return true;
+  if (cmd[1] === "mouse-btn" && cmd[3] === "0") return true;
+  return false;
+}
+
+function pushBoundedCommand(
+  queue: string[][],
+  cmd: string[],
+  onEvict?: (evicted: string[]) => void
+): boolean {
+  if (tryCoalesceTail(queue, cmd)) return true;
   if (queue.length >= AGENT_MAX_INPUT_QUEUE) {
     if (isCoalescablePointer(cmd)) {
       const idx = queue.findIndex((entry) => isCoalescablePointer(entry));
       if (idx >= 0) queue.splice(idx, 1);
-      else return;
+      else return false;
     } else {
-      const idx = queue.findIndex((entry) => isCoalescablePointer(entry));
-      if (idx >= 0) queue.splice(idx, 1);
-      else queue.shift();
+      let idx = queue.findIndex((entry) => isCoalescablePointer(entry));
+      if (idx < 0) idx = queue.findIndex((entry) => !isReleaseCommand(entry));
+      if (idx >= 0) {
+        const [evicted] = queue.splice(idx, 1);
+        if (evicted) onEvict?.(evicted);
+      } else if (!isReleaseCommand(cmd)) {
+        return false;
+      } else {
+        const evicted = queue.shift();
+        if (evicted) onEvict?.(evicted);
+      }
     }
   }
   queue.push(cmd);
+  return true;
 }
 
 export function createAgentInputStreamController(
@@ -342,8 +363,14 @@ export function createAgentInputStreamController(
       if (!cmds || cmds.length === 0) return;
       clearTimer(key);
       for (const cmd of cmds) {
-        updateHeldInputs(cmd);
-        pushBoundedCommand(pendingQueue, cmd);
+        const queued = pushBoundedCommand(pendingQueue, cmd, (evicted) => {
+          if (evicted[0] === "input" && evicted[1] === "key" && evicted[2] && evicted[4] === "1") {
+            heldInputs.delete(`key:${evicted[2]}`);
+          } else if (evicted[0] === "input" && evicted[1] === "mouse-btn" && evicted[2] && evicted[3] === "1") {
+            heldInputs.delete(`btn:${evicted[2]}`);
+          }
+        });
+        if (queued) updateHeldInputs(cmd);
       }
       await kickDrain();
     },

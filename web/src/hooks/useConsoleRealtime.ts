@@ -35,6 +35,7 @@ export interface ConsoleRealtimeBindings {
   busyActionRef: MutableRefObject<string | null>;
   tRef: MutableRefObject<(key: MessageKey, vars?: TranslationVars) => string>;
   hasStateRef: MutableRefObject<boolean>;
+  snapshotSeqRef?: MutableRefObject<number>;
   latestSyncIdRef: MutableRefObject<number>;
   completedSyncIdsRef: MutableRefObject<Set<number>>;
   activeSyncToastRef: MutableRefObject<ActiveSyncToast | null>;
@@ -67,6 +68,7 @@ function applySnapshotWithSliderGuard(
   }
 
   b.hasStateRef.current = true;
+  if (b.snapshotSeqRef) b.snapshotSeqRef.current += 1;
   b.setLoadError(false);
   b.setState(nextState);
 

@@ -595,6 +595,7 @@ async function stopAudioBridge(
           action: "stop",
           keepCable: !restoreMonitor,
           peerRelay: stopOpts?.peerRelay,
+          timeoutMs: 900,
           probeSsh: () => probeAudioWindows(rt, cfg, stopOpts?.peerRelay),
         });
         windowsSynced = winRes.ok;

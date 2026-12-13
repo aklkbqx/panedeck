@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import dgram from "node:dgram";
 import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -70,17 +71,68 @@ export function deriveSubnet24Broadcast(ip: string): string {
   return sanitizeBroadcastIp(candidate);
 }
 
+const DARWIN_HW_PORTS_CACHE_TTL_MS = 60_000;
+let darwinHwPortsCache: { at: number; map: Map<string, string> } | null = null;
+
+/** Parses `/usr/sbin/networksetup -listallhardwareports` into a device -> sanitized MAC map. */
+export function parseNetworkSetupHardwarePorts(stdout: string): Map<string, string> {
+  const result = new Map<string, string>();
+  let currentDevice = "";
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      currentDevice = "";
+      continue;
+    }
+    const devMatch = /^Device:\s*([A-Za-z0-9._-]+)$/i.exec(line);
+    if (devMatch?.[1]) {
+      currentDevice = devMatch[1];
+      continue;
+    }
+    const addrMatch = /^Ethernet Address:\s*([0-9a-fA-F:-]{17})$/i.exec(line);
+    if (currentDevice && addrMatch?.[1]) {
+      const mac = sanitizeMacAddress(addrMatch[1]);
+      if (mac) result.set(currentDevice, mac);
+    }
+  }
+  return result;
+}
+
+function resolveDarwinHardwarePortMacs(): Map<string, string> {
+  if (process.platform !== "darwin") return new Map();
+  const now = Date.now();
+  if (darwinHwPortsCache && now - darwinHwPortsCache.at < DARWIN_HW_PORTS_CACHE_TTL_MS) {
+    return darwinHwPortsCache.map;
+  }
+  try {
+    const stdout = execFileSync("/usr/sbin/networksetup", ["-listallhardwareports"], {
+      encoding: "utf8",
+      timeout: 1500,
+    });
+    const map = parseNetworkSetupHardwarePorts(stdout);
+    darwinHwPortsCache = { at: now, map };
+    return map;
+  } catch {
+    return darwinHwPortsCache?.map ?? new Map();
+  }
+}
+
 /** Enumerates non-internal private IPv4 NICs with exact MAC and directed broadcast via `os.networkInterfaces()`. */
 export function collectLocalMacAddresses(): LocalNicMacInfo[] {
   const out: LocalNicMacInfo[] = [];
   const seen = new Set<string>();
   const ifaces = networkInterfaces();
+  let darwinMap: Map<string, string> | null = null;
   for (const [iface, entries] of Object.entries(ifaces)) {
     if (!entries) continue;
     for (const info of entries) {
       if (info.family !== "IPv4" || info.internal) continue;
       if (!isAllowedPrivatePeerIpv4(info.address)) continue;
-      const mac = sanitizeMacAddress(info.mac);
+      let mac = sanitizeMacAddress(info.mac);
+      if (!mac && process.platform === "darwin") {
+        darwinMap ??= resolveDarwinHardwarePortMacs();
+        mac = darwinMap.get(iface) ?? "";
+      }
       if (!mac) continue;
       const broadcast = computeDirectedBroadcast(info.address, info.netmask) || deriveSubnet24Broadcast(info.address);
       const key = `${info.address}|${mac}`;

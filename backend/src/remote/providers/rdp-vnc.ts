@@ -294,7 +294,12 @@ export function createRdpVncProvider(deps: RdpVncProviderDeps = {}): RemoteProvi
           body: {
             remoteSessionId: params.remoteSessionId,
             provider: params.provider,
-            protocol: port === DEFAULT_VNC_PORT ? "vnc" : "rdp",
+            protocol:
+              params.provider === "ironrdp-sidecar"
+                ? "rdp"
+                : params.host.os === "macos" || port === DEFAULT_VNC_PORT
+                  ? "vnc"
+                  : "rdp",
             targetHost,
             port,
             hostOs: params.host.os,

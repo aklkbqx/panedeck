@@ -40,7 +40,11 @@ export class RemoteWorkerBridge {
   }
 
   attachCanvas(el: HTMLCanvasElement | null): void {
-    if (!el || this.transferred || typeof Worker === "undefined") return;
+    if (!el) {
+      if (this.worker || this.transferred) this.dispose(false);
+      return;
+    }
+    if (this.transferred || typeof Worker === "undefined") return;
     if (typeof el.transferControlToOffscreen !== "function") return;
     try {
       const worker = new Worker(new URL("./remote-decode.worker.ts", import.meta.url), {
@@ -53,6 +57,12 @@ export class RemoteWorkerBridge {
         const msg = ev.data;
         if (!msg) return;
         if (msg.type === "ready") {
+          if (!msg.supported) {
+            this.dispose(false);
+            this.callbacks.onTelemetry({ rendererBackend: "video" });
+            this.callbacks.onRendererLost();
+            return;
+          }
           this._backend = msg.backend;
           if (this.callbacks.isCanvasVisible()) {
             this.callbacks.onTelemetry({ rendererBackend: msg.backend });
@@ -152,13 +162,30 @@ export class RemoteWorkerBridge {
 
   dispose(clearCache = false): void {
     if (this.worker) {
-      try {
-        this.worker.postMessage({ type: "close" });
-        this.worker.terminate();
-      } catch {
-        // ignore worker shutdown errors
-      }
+      const oldWorker = this.worker;
       this.worker = null;
+      let workerTimer: ReturnType<typeof setTimeout> | null = null;
+      const finishTerminate = () => {
+        if (workerTimer) {
+          clearTimeout(workerTimer);
+          workerTimer = null;
+        }
+        try {
+          oldWorker.terminate();
+        } catch {
+          // ignore worker termination errors
+        }
+      };
+      try {
+        oldWorker.onmessage = (ev: MessageEvent<RemoteDecodeWorkerOutMessage>) => {
+          if (ev.data?.type === "closed") finishTerminate();
+        };
+        oldWorker.onerror = () => finishTerminate();
+        oldWorker.postMessage({ type: "close" });
+        workerTimer = setTimeout(finishTerminate, 80);
+      } catch {
+        finishTerminate();
+      }
     }
     this.transferred = false;
     this._backend = null;

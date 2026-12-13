@@ -13,9 +13,10 @@ import {
 } from "../src/config";
 import { normalizeAllowedHostRelayUrl } from "../src/config-sanitize-hosts";
 import type { DdcRunner } from "../src/ddc";
-import { buildOsPowerCommand, preflightOsPowerCommand } from "../src/hosts/network-probes";
+import { buildOsPowerCommand, parseNetworkSetupHardwarePorts, preflightOsPowerCommand } from "../src/hosts/network-probes";
 import { createHostPowerManager } from "../src/hosts/power-manager";
 import { resolveHostRelayEndpoint } from "../src/hosts/relay-client";
+import { normalizeRelayTransportError } from "../src/hosts/relay-error-normalize";
 import { SystemLogger } from "../src/logger";
 import { REMOTE_FRAME } from "../src/remote";
 import { makeDisplay, makeMockAudio, makeMockKvm, tempCfg } from "./helpers";
@@ -82,10 +83,36 @@ describe("WoL, Multi-Host Power Security, Wake-and-Wait FSM & Agent Hardening", 
   it("sanitizes MAC and broadcast IP strictly (rejecting zero/broadcast/multicast MAC & non-RFC1918 broadcasts)", () => {
     expect(sanitizeMacAddress("aa-bb-cc-dd-ee-02")).toBe("AA:BB:CC:DD:EE:02");
     expect(sanitizeMacAddress("00:00:00:00:00:00")).toBe("");
+    expect(sanitizeMacAddress("02:00:00:00:00:00")).toBe("");
     expect(sanitizeMacAddress("FF:FF:FF:FF:FF:FF")).toBe("");
     expect(sanitizeMacAddress("01:00:5E:00:00:01")).toBe(""); // multicast LSB=1
     expect(sanitizeMacAddress("33:33:00:00:00:01")).toBe(""); // IPv6 multicast LSB=1
     expect(sanitizeMacAddress("not-a-mac")).toBe("");
+
+    const parsedPorts = parseNetworkSetupHardwarePorts([
+      "Hardware Port: Ethernet",
+      "Device: en0",
+      "Ethernet Address: 1c:f6:4c:3f:6c:c4",
+      "",
+      "Hardware Port: Thunderbolt Bridge",
+      "Device: bridge0",
+      "Ethernet Address: 02:00:00:00:00:00",
+    ].join("\n"));
+    expect(parsedPorts.get("en0")).toBe("1C:F6:4C:3F:6C:C4");
+    expect(parsedPorts.has("bridge0")).toBe(false);
+
+    expect(
+      normalizeRelayTransportError(
+        new Error('Unable to connect. Is the computer able to access the url? Was there a typo in the url or port?'),
+        "peer_unreachable"
+      )
+    ).toBe("peer_unreachable");
+    expect(normalizeRelayTransportError(new Error("EHOSTUNREACH: Unable to connect"), "peer_unreachable")).toBe(
+      "host_unreachable"
+    );
+    expect(normalizeRelayTransportError(new DOMException("The operation timed out", "TimeoutError"), "peer_unreachable")).toBe(
+      "relay_timeout"
+    );
 
     expect(sanitizeBroadcastIp("255.255.255.255")).toBe("255.255.255.255");
     expect(sanitizeBroadcastIp("192.168.8.255")).toBe("192.168.8.255");
@@ -355,6 +382,7 @@ describe("WoL, Multi-Host Power Security, Wake-and-Wait FSM & Agent Hardening", 
       emitEvent: (type, payload) => events.push({ type, payload }),
       logger: new SystemLogger({ filePath: "" }),
       runtimeMode: "hub",
+      isContainerIsolated: () => false,
       now: () => fakeNow,
       sleepMs: async (ms) => {
         fakeNow += ms;
@@ -432,6 +460,7 @@ describe("WoL, Multi-Host Power Security, Wake-and-Wait FSM & Agent Hardening", 
         emitEvent: () => undefined,
         logger: new SystemLogger({ filePath: "" }),
         runtimeMode: "hub",
+        isContainerIsolated: () => false,
         sleepMs: () =>
           new Promise<void>((res) => {
             cancelWaitResolvers.push(res);
@@ -456,6 +485,7 @@ describe("WoL, Multi-Host Power Security, Wake-and-Wait FSM & Agent Hardening", 
         emitEvent: () => undefined,
         logger: new SystemLogger({ filePath: "" }),
         runtimeMode: "hub",
+        isContainerIsolated: () => false,
         now: () => macClock,
         sleepMs: async (ms) => {
           macClock += ms;
@@ -799,6 +829,7 @@ describe("WoL, Multi-Host Power Security, Wake-and-Wait FSM & Agent Hardening", 
         emitEvent: () => undefined,
         logger: new SystemLogger({ filePath: "" }),
         runtimeMode: "hub",
+        isContainerIsolated: () => false,
         now: () => raceNow,
         sleepMs: async (ms) => {
           raceNow += ms;
@@ -845,6 +876,7 @@ describe("WoL, Multi-Host Power Security, Wake-and-Wait FSM & Agent Hardening", 
         },
         logger: new SystemLogger({ filePath: "" }),
         runtimeMode: "hub",
+        isContainerIsolated: () => false,
         now: () => toNow,
         sleepMs: async (ms) => {
           toNow += ms;
@@ -876,6 +908,7 @@ describe("WoL, Multi-Host Power Security, Wake-and-Wait FSM & Agent Hardening", 
         emitEvent: () => undefined,
         logger: new SystemLogger({ filePath: "" }),
         runtimeMode: "hub",
+        isContainerIsolated: () => false,
         sleepMs: () => {
           resolveCancelSleepEntered();
           return new Promise<void>(() => undefined);

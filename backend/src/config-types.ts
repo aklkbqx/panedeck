@@ -42,7 +42,7 @@ export function resolveUserConfigPath(
 }
 
 export const USER_CONFIG_PATH = resolveUserConfigPath();
-export const APP_VERSION = "3.5.0";
+export const APP_VERSION = "3.5.1";
 
 /** Kernel/IPC-enforced factory-reset VCP blocklist. */
 export const DANGEROUS_VCP_CODES = new Set([0x04, 0x05, 0x06, 0x08, 0x0a, 0xb0]);

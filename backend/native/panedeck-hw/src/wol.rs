@@ -23,7 +23,7 @@ pub fn build_wol_packet(mac_str: &str) -> Result<[u8; 102], String> {
         mac[i] = u8::from_str_radix(&clean[i * 2..i * 2 + 2], 16)
             .map_err(|_| "invalid_mac_hex".to_string())?;
     }
-    if mac == [0x00; 6] || mac == [0xFF; 6] || (mac[0] & 0x01) == 1 {
+    if mac == [0x00; 6] || mac == [0xFF; 6] || mac == [0x02, 0x00, 0x00, 0x00, 0x00, 0x00] || (mac[0] & 0x01) == 1 {
         return Err("invalid_mac_address".to_string());
     }
     let mut pkt = [0u8; 102];
@@ -100,6 +100,7 @@ mod tests {
         }
         assert!(build_wol_packet("invalid").is_err());
         assert!(build_wol_packet("00:00:00:00:00:00").is_err());
+        assert!(build_wol_packet("02:00:00:00:00:00").is_err());
         assert!(build_wol_packet("FF:FF:FF:FF:FF:FF").is_err());
         assert!(build_wol_packet("01:00:5e:00:00:01").is_err());
         assert!(build_wol_packet("33:33:00:00:00:01").is_err());

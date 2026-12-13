@@ -32,6 +32,8 @@ export interface RemoteGatewayDeps {
   captureFactory?: (opts: CaptureOptions) => CaptureHandle;
   getPeerIp?: (request: Request) => string | null;
   nowMs?: () => number;
+  idleSessionTtlMs?: number;
+  idleSweepIntervalMs?: number;
 }
 
 interface ActiveSocketBinding {
@@ -150,6 +152,24 @@ export function createRemoteGatewayApp(deps: RemoteGatewayDeps = {}) {
 
   const sessions = new Map<string, GatewaySessionBridge>();
   const socketBindings = new WeakMap<object, ActiveSocketBinding>();
+  const nowFn = deps.nowMs ?? (() => Date.now());
+  const idleSessionTtlMs = Math.max(100, deps.idleSessionTtlMs ?? 300_000);
+  const idleSweepIntervalMs = Math.max(50, deps.idleSweepIntervalMs ?? 30_000);
+
+  const sweepOrphanSessions = () => {
+    const now = nowFn();
+    for (const [id, bridge] of sessions) {
+      const idleSince = bridge.unattachedSinceMs;
+      if (idleSince !== null && now - idleSince >= idleSessionTtlMs) {
+        sessions.delete(id);
+        bridge.close();
+      }
+    }
+  };
+  const sweepTimer = setInterval(sweepOrphanSessions, idleSweepIntervalMs);
+  if (typeof (sweepTimer as { unref?: () => void }).unref === "function") {
+    (sweepTimer as { unref: () => void }).unref();
+  }
 
   const createSessionHandler = ({
     body,
@@ -178,6 +198,9 @@ export function createRemoteGatewayApp(deps: RemoteGatewayDeps = {}) {
     if (!SESSION_ID_RE.test(remoteSessionId)) {
       set.status = 400;
       return { ok: false as const, error: "invalid_remote_session_id" };
+    }
+    if (!sessions.has(remoteSessionId) && sessions.size >= maxSessions) {
+      sweepOrphanSessions();
     }
     if (!sessions.has(remoteSessionId) && sessions.size >= maxSessions) {
       set.status = 429;
@@ -496,6 +519,7 @@ export function createRemoteGatewayApp(deps: RemoteGatewayDeps = {}) {
       return sessions.size;
     },
     close: () => {
+      clearInterval(sweepTimer);
       for (const bridge of sessions.values()) {
         bridge.close();
       }

@@ -184,6 +184,11 @@ export function buildFfmpegCaptureArgs(
     ];
   }
 
+  const bsfFilter =
+    encoder === "h264_nvenc"
+      ? "dump_extra=freq=keyframe,h264_metadata=aud=insert"
+      : "h264_metadata=aud=insert";
+
   return [
     "-hide_banner",
     "-loglevel",
@@ -193,22 +198,36 @@ export function buildFfmpegCaptureArgs(
     scaleFilter,
     ...encodeArgs,
     "-bsf:v",
-    "h264_metadata=aud=insert",
+    bsfFilter,
     "-f",
     "h264",
     "pipe:1",
   ];
 }
 
-function drainStreamBounded(stream: ReadableStream<Uint8Array> | null | undefined): () => void {
-  if (!stream) return () => undefined;
+function drainStreamBounded(stream: ReadableStream<Uint8Array> | null | undefined): {
+  cancel: () => void;
+  getStderrTail: () => string;
+} {
+  if (!stream) return { cancel: () => undefined, getStderrTail: () => "" };
   const reader = stream.getReader();
+  const MAX_TAIL_BYTES = 2048;
+  let tail = new Uint8Array(0);
   let cancelled = false;
   void (async () => {
     try {
       while (!cancelled) {
-        const { done } = await reader.read();
+        const { value, done } = await reader.read();
         if (done) break;
+        if (value && value.byteLength > 0) {
+          const combined = new Uint8Array(tail.byteLength + value.byteLength);
+          combined.set(tail, 0);
+          combined.set(value, tail.byteLength);
+          tail =
+            combined.byteLength > MAX_TAIL_BYTES
+              ? combined.slice(combined.byteLength - MAX_TAIL_BYTES)
+              : combined;
+        }
       }
     } catch {
       // ignore drained stream errors
@@ -216,9 +235,12 @@ function drainStreamBounded(stream: ReadableStream<Uint8Array> | null | undefine
       reader.releaseLock();
     }
   })();
-  return () => {
-    cancelled = true;
-    void reader.cancel().catch(() => undefined);
+  return {
+    cancel: () => {
+      cancelled = true;
+      void reader.cancel().catch(() => undefined);
+    },
+    getStderrTail: () => (tail.byteLength > 0 ? new TextDecoder().decode(tail).trim() : ""),
   };
 }
 
@@ -272,83 +294,113 @@ export function spawnScreenCapture(opts: CaptureOptions = {}): CaptureHandle {
     }
   };
 
+  let wakePull: (() => void) | null = null;
+
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    wakePull?.();
+    wakePull = null;
     cleanupProc();
   };
 
   const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const closeOnce = () => {
-        if (streamClosed) return;
-        streamClosed = true;
-        try {
-          controller.close();
-        } catch {
-          // already closed/errored
-        }
-      };
+    pull() {
+      wakePull?.();
+      wakePull = null;
+    },
+    start(controller) {
+      void (async () => {
+        const closeOnce = () => {
+          if (streamClosed) return;
+          streamClosed = true;
+          try {
+            controller.close();
+          } catch {
+            // already closed/errored
+          }
+        };
 
-      const runEncoder = async (encoder: CaptureEncoderKind): Promise<number> => {
-        if (stopped) return 0;
-        activeEncoder = encoder;
-        const args = buildFfmpegCaptureArgs(normalized, encoder);
-        const proc = Bun.spawn([ffmpegBin, ...args], {
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        activeProc = proc;
-        cancelStderrDrain = drainStreamBounded(
-          typeof proc.stderr === "number" ? null : (proc.stderr ?? null)
-        );
-        const stdout = typeof proc.stdout === "number" ? null : (proc.stdout ?? null);
-        if (!stdout) {
-          terminateChildProcess(proc);
-          return 0;
-        }
-        const reader = stdout.getReader();
-        activeStdoutReader = reader;
-        let bytesEmitted = 0;
-        try {
-          while (!stopped) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            if (value && value.byteLength > 0) {
-              bytesEmitted += value.byteLength;
-              controller.enqueue(value);
+        const runEncoder = async (encoder: CaptureEncoderKind): Promise<number> => {
+          if (stopped) return 0;
+          activeEncoder = encoder;
+          const args = buildFfmpegCaptureArgs(normalized, encoder);
+          const proc = Bun.spawn([ffmpegBin, ...args], {
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          activeProc = proc;
+          const stderrDrain = drainStreamBounded(
+            typeof proc.stderr === "number" ? null : (proc.stderr ?? null)
+          );
+          cancelStderrDrain = stderrDrain.cancel;
+          const stdout = typeof proc.stdout === "number" ? null : (proc.stdout ?? null);
+          if (!stdout) {
+            terminateChildProcess(proc);
+            return 0;
+          }
+          const reader = stdout.getReader();
+          activeStdoutReader = reader;
+          let bytesEmitted = 0;
+          try {
+            while (!stopped) {
+              if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+                await new Promise<void>((resolve) => {
+                  wakePull = resolve;
+                });
+                if (stopped || streamClosed) break;
+              }
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (value && value.byteLength > 0) {
+                bytesEmitted += value.byteLength;
+                if (!stopped && !streamClosed) {
+                  try {
+                    controller.enqueue(value);
+                  } catch {
+                    // Stream closed or cancelled concurrently by downstream reader
+                    break;
+                  }
+                }
+              }
+            }
+          } finally {
+            reader.releaseLock();
+            if (activeStdoutReader === reader) activeStdoutReader = null;
+            cancelStderrDrain?.();
+            cancelStderrDrain = null;
+            if (activeProc === proc) {
+              terminateChildProcess(proc);
+              activeProc = null;
             }
           }
-        } finally {
-          reader.releaseLock();
-          if (activeStdoutReader === reader) activeStdoutReader = null;
-          cancelStderrDrain?.();
-          cancelStderrDrain = null;
-          if (activeProc === proc) {
-            terminateChildProcess(proc);
-            activeProc = null;
+          const exitCode = await proc.exited.catch(() => 1);
+          if (!stopped && (bytesEmitted === 0 || exitCode !== 0)) {
+            const stderrTail = stderrDrain.getStderrTail();
+            if (stderrTail) {
+              console.error(`[panedeck-capture] ffmpeg (${encoder}, exit=${exitCode}): ${stderrTail}`);
+            }
           }
-        }
-        await proc.exited.catch(() => 1);
-        return bytesEmitted;
-      };
+          return bytesEmitted;
+        };
 
-      try {
-        const emitted = await runEncoder(primaryEncoder);
-        if (!stopped && emitted === 0 && primaryEncoder !== "libx264") {
-          await runEncoder("libx264");
+        try {
+          const emitted = await runEncoder(primaryEncoder);
+          if (!stopped && emitted === 0 && primaryEncoder !== "libx264") {
+            await runEncoder("libx264");
+          }
+        } catch (err) {
+          if (!stopped && !streamClosed) {
+            streamClosed = true;
+            controller.error(err);
+            return;
+          }
+        } finally {
+          cleanupProc();
+          closeOnce();
         }
-      } catch (err) {
-        if (!stopped && !streamClosed) {
-          streamClosed = true;
-          controller.error(err);
-          return;
-        }
-      } finally {
-        cleanupProc();
-        closeOnce();
-      }
+      })();
     },
     cancel() {
       stop();

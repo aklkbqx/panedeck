@@ -65,7 +65,7 @@ function guardWsUpgrade(
     return { ok: false, error: "query_token_removed" };
   }
   const origin = request.headers.get("origin");
-  if (origin && !ctx.isAllowedOrigin(origin, request.headers.get("host"))) {
+  if (origin && !ctx.isAllowedOrigin(origin, request.headers.get("host") || reqUrl.host)) {
     set.status = 403;
     return { ok: false, error: "origin_not_allowed" };
   }

@@ -228,6 +228,7 @@ function renderServiceTemplate(platform: NodeJS.Platform): {
       `  <key>WorkingDirectory</key><string>${escapeXml(BACKEND_ROOT)}</string>`,
       `  <key>EnvironmentVariables</key><dict><key>HOST</key><string>127.0.0.1</string><key>PORT</key><string>${LISTEN_PORT}</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>`,
       `  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>`,
+      `  <key>ProcessType</key><string>Interactive</string><key>LegacyTimers</key><true/>`,
       `</dict></plist>`,
     ].join("\n");
     return { manager: "launchd", targetPath, legacyPath, content };

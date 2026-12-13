@@ -678,6 +678,23 @@ public static class PaneDeckWinInput {
             case 0x50: return 0x25;
             case 0x51: return 0x28;
             case 0x52: return 0x26;
+            case 0x53: return 0x90;
+            case 0x54: return 0x6F;
+            case 0x55: return 0x6A;
+            case 0x56: return 0x6D;
+            case 0x57: return 0x6B;
+            case 0x58: return 0x0D;
+            case 0x59: return 0x61;
+            case 0x5A: return 0x62;
+            case 0x5B: return 0x63;
+            case 0x5C: return 0x64;
+            case 0x5D: return 0x65;
+            case 0x5E: return 0x66;
+            case 0x5F: return 0x67;
+            case 0x60: return 0x68;
+            case 0x61: return 0x69;
+            case 0x62: return 0x60;
+            case 0x63: return 0x6E;
             case 0xE0: return 0xA2;
             case 0xE1: return 0xA0;
             case 0xE2: return 0xA4;
@@ -691,7 +708,7 @@ public static class PaneDeckWinInput {
     }
 
     private static bool IsExtendedHid(ushort hid) {
-        return (hid >= 0x49 && hid <= 0x52) || hid == 0xE3 || hid == 0xE4 || hid == 0xE6 || hid == 0xE7;
+        return (hid >= 0x49 && hid <= 0x52) || hid == 0x54 || hid == 0x58 || hid == 0xE3 || hid == 0xE4 || hid == 0xE6 || hid == 0xE7;
     }
 
     private static bool TryMakeButtonInput(byte btn, bool down, out INPUT inp) {
@@ -864,6 +881,16 @@ public static class PaneDeckWinInput {
             List<INPUT> list = new List<INPUT>(1);
             list.Add(MakeMouse(dx, dy, 0, MOUSEEVENTF_MOVE));
             if (SendInputsLocked(list)) {
+                for (int i = 0; i < hids.Count; i++) {
+                    ushort h = hids[i];
+                    _heldHids.Remove(h);
+                    _keySynthMods.Remove(h);
+                    if (h >= 0xE0 && h <= 0xE7) {
+                        byte modBit = (byte)(1 << (h - 0xE0));
+                        _heldSyntheticMods &= (byte)~modBit;
+                        ClearModBitFromSynthDictsLocked(modBit);
+                    }
+                }
                 ArmDeadmanLocked();
             }
         }
@@ -893,6 +920,16 @@ public static class PaneDeckWinInput {
             List<INPUT> list = new List<INPUT>(1);
             list.Add(MakeMouse(absX, absY, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK));
             if (SendInputsLocked(list)) {
+                for (int i = 0; i < hids.Count; i++) {
+                    ushort h = hids[i];
+                    _heldHids.Remove(h);
+                    _keySynthMods.Remove(h);
+                    if (h >= 0xE0 && h <= 0xE7) {
+                        byte modBit = (byte)(1 << (h - 0xE0));
+                        _heldSyntheticMods &= (byte)~modBit;
+                        ClearModBitFromSynthDictsLocked(modBit);
+                    }
+                }
                 ArmDeadmanLocked();
             }
         }
@@ -1063,6 +1100,16 @@ public static class PaneDeckWinInput {
                 if (vk != 0) list.Add(MakeKey(vk, 0, KEYEVENTF_KEYUP | (IsExtendedHid(hids[i]) ? KEYEVENTF_EXTENDEDKEY : 0u)));
             }
             if (SendInputsLocked(list)) {
+                for (int i = 0; i < hids.Count; i++) {
+                    ushort h = hids[i];
+                    _heldHids.Remove(h);
+                    _keySynthMods.Remove(h);
+                    if (h >= 0xE0 && h <= 0xE7) {
+                        byte modBit = (byte)(1 << (h - 0xE0));
+                        _heldSyntheticMods &= (byte)~modBit;
+                        ClearModBitFromSynthDictsLocked(modBit);
+                    }
+                }
                 ArmDeadmanLocked();
             }
         }
@@ -1513,7 +1560,10 @@ public static class PaneDeckWinInput {
                     bool overflow = false;
                     int fragCount = 0;
                     do {
-                        res = await ws.ReceiveAsync(new ArraySegment<byte>(chunk), myCts.Token);
+                        using (CancellationTokenSource recvCts = CancellationTokenSource.CreateLinkedTokenSource(myCts.Token)) {
+                            recvCts.CancelAfter(60000);
+                            res = await ws.ReceiveAsync(new ArraySegment<byte>(chunk), recvCts.Token);
+                        }
                         if (res.MessageType == WebSocketMessageType.Close) {
                             break;
                         }
@@ -1660,8 +1710,30 @@ public static class PaneDeckWinGameState {
         "steamwebhelper", "epicgameslauncher",
         "discord", "spotify", "notion", "obsidian", "teams", "ms-teams", "zoom",
         "mstsc", "parsec", "anydesk", "teamviewer", "rustdesk", "moonlight", "sunshine",
-        "deskflow", "deskflow-core", "deskflow-client", "sonobus"
+        "deskflow", "deskflow-core", "deskflow-client", "sonobus",
+        "fl64", "fl", "fl32", "reaper", "audacity", "cakewalk", "reason",
+        "studio one", "bitwig studio", "protools",
+        "resolve", "davinciresolve", "adobe premiere pro", "afterfx",
+        "illustrator", "lightroom", "adobe audition", "adobe media encoder", "indesign",
+        "krita", "clipstudiopaint", "inkscape", "capcut", "kdenlive", "shotcut",
+        "unity", "unrealeditor", "godot"
     };
+
+    private static readonly string[] _nonGameProcessPrefixes = new string[] {
+        "ableton live", "cubase", "nuendo", "studio one", "protools", "bitwig",
+        "fl64 (", "fl (", "gimp", "affinity ", "godot_"
+    };
+
+    private static bool IsNonGameProcess(string proc) {
+        if (string.IsNullOrEmpty(proc)) return false;
+        if (_nonGameProcesses.Contains(proc)) return true;
+        for (int i = 0; i < _nonGameProcessPrefixes.Length; i++) {
+            if (proc.StartsWith(_nonGameProcessPrefixes[i], StringComparison.OrdinalIgnoreCase)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct GUITHREADINFO {
@@ -1752,7 +1824,7 @@ public static class PaneDeckWinGameState {
             IntPtr fg = GetForegroundWindow();
             string proc = ResolveForegroundProcessName(fg);
             snap.processName = proc;
-            bool nonGame = _nonGameProcesses.Contains(proc);
+            bool nonGame = IsNonGameProcess(proc);
 
             CURSORINFO ci = new CURSORINFO();
             ci.cbSize = (uint)Marshal.SizeOf(typeof(CURSORINFO));
@@ -1789,7 +1861,7 @@ public static class PaneDeckWinGameState {
                 }
             }
 
-            if (fg != IntPtr.Zero && !_nonGameProcesses.Contains(proc) && proc.Length > 0) {
+            if (fg != IntPtr.Zero && !nonGame && proc.Length > 0) {
                 WRECT winRc;
                 IntPtr hMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
                 if (hMon != IntPtr.Zero && GetWindowRect(fg, out winRc)) {
@@ -1812,18 +1884,18 @@ public static class PaneDeckWinGameState {
                 }
             }
 
-            if (snap.cursorHidden) {
+            if (snap.d3dFullscreen) {
                 snap.shouldLock = true;
-                snap.reason = "cursor_hidden";
+                snap.reason = "d3d_fullscreen";
             } else if (snap.cursorClipped) {
                 snap.shouldLock = true;
                 snap.reason = "cursor_clipped";
-            } else if (snap.d3dFullscreen) {
-                snap.shouldLock = true;
-                snap.reason = "d3d_fullscreen";
             } else if (snap.borderlessGame) {
                 snap.shouldLock = true;
                 snap.reason = "borderless_game";
+            } else if (snap.cursorHidden && (snap.coversMonitor || snap.borderless || snap.cursorClipped || snap.d3dFullscreen)) {
+                snap.shouldLock = true;
+                snap.reason = "cursor_hidden";
             }
         } catch {
             // Keep fast relay polling fault-tolerant
@@ -2518,7 +2590,7 @@ function Invoke-VideoStreamRoute($req, $resp) {
       if ($preempted) { break }
 
       $encArgs = if ($enc -eq "h264_nvenc") {
-        "-hide_banner -loglevel error -f gdigrab -framerate $fps -draw_mouse 1 -i desktop -vf scale=trunc(min(iw\,$maxWidth)/2)*2:-2 -pix_fmt yuv420p -c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -profile:v main -bf 0 -g $gop -rc cbr -b:v ${bitrateKbps}k -bsf:v h264_metadata=aud=insert -f h264 pipe:1"
+        "-hide_banner -loglevel error -f gdigrab -framerate $fps -draw_mouse 1 -i desktop -vf scale=trunc(min(iw\,$maxWidth)/2)*2:-2 -pix_fmt yuv420p -c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -profile:v main -bf 0 -g $gop -rc cbr -b:v ${bitrateKbps}k -bsf:v dump_extra=freq=keyframe,h264_metadata=aud=insert -f h264 pipe:1"
       } else {
         "-hide_banner -loglevel error -f gdigrab -framerate $fps -draw_mouse 1 -i desktop -vf scale=trunc(min(iw\,$maxWidth)/2)*2:-2 -pix_fmt yuv420p -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -bf 0 -g $gop -b:v ${bitrateKbps}k -bsf:v h264_metadata=aud=insert -f h264 pipe:1"
       }
@@ -2534,7 +2606,7 @@ function Invoke-VideoStreamRoute($req, $resp) {
       $proc = New-Object System.Diagnostics.Process
       $proc.StartInfo = $psi
       [void]$proc.Start()
-      $proc.BeginErrorReadLine()
+      $errTask = $proc.StandardError.ReadToEndAsync()
 
       $registered = $false
       [System.Threading.Monitor]::Enter($lock)
@@ -2579,6 +2651,14 @@ function Invoke-VideoStreamRoute($req, $resp) {
           [System.Threading.Monitor]::Exit($lock)
         }
         try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
+        try { [void]$proc.WaitForExit(200) } catch { }
+        try {
+          if ($totalBytes -eq 0 -and $errTask.Wait(150) -and $errTask.Result) {
+            $errText = $errTask.Result.Trim()
+            if ($errText.Length -gt 2048) { $errText = $errText.Substring($errText.Length - 2048) }
+            if ($errText) { Write-Warning "PaneDeck video ($enc) stderr: $errText" }
+          }
+        } catch { }
         try { $proc.Dispose() } catch { }
       }
 
@@ -3148,7 +3228,7 @@ function Invoke-SlowRelayRoute($ctx) {
       Write-Json $resp 400 @{ ok = $false; error = "invalid_json" }
     } else {
       try {
-        Write-Json $resp 500 @{ ok = $false; error = $msg }
+        Write-Json $resp 500 @{ ok = $false; error = "internal_relay_error" }
       } catch {
         try { $resp.Abort() } catch {}
       }
@@ -3189,7 +3269,11 @@ foreach ($fnName in @(
 $workerPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 8, $workerIss, $Host)
 $workerPool.ApartmentState = [System.Threading.ApartmentState]::MTA
 $workerPool.Open()
+$videoPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 2, $workerIss, $Host)
+$videoPool.ApartmentState = [System.Threading.ApartmentState]::MTA
+$videoPool.Open()
 $inFlightJobs = New-Object System.Collections.Generic.List[object]
+$authFailures = @{}
 
 function Reap-CompletedRelayJobs($jobs) {
   for ($i = $jobs.Count - 1; $i -ge 0; $i--) {
@@ -3214,7 +3298,7 @@ try {
   $listener.Start()
 }
 
-Write-Host "PaneDeck Peer Relay v3.6.0 listening on port $Port (Async RunspacePool + Serialized DXVA2 + KVM + Audio; token enforced: $([bool]$resolvedToken))"
+Write-Host "PaneDeck Peer Relay v3.5.1 listening on port $Port (Async RunspacePool + Serialized DXVA2 + KVM + Audio; token enforced: $([bool]$resolvedToken))"
 
 $ctxTask = $null
 try {
@@ -3250,11 +3334,36 @@ try {
       }
 
       if ($resolvedToken) {
-        $provided = $req.Headers["X-Relay-Token"]
-        if (-not [PaneDeckWinNative]::ConstantTimeTokenEquals($provided, $resolvedToken)) {
-          Write-Json $resp 401 @{ ok = $false; error = "unauthorized" }
+        $ipKey = if ($remoteIp) { $remoteIp.ToString() } else { "unknown" }
+        $nowUtc = [DateTime]::UtcNow
+        $bucket = $authFailures[$ipKey]
+        if ($bucket -and (($nowUtc - $bucket.Start).TotalSeconds -ge 60)) {
+          $authFailures.Remove($ipKey)
+          $bucket = $null
+        }
+        if ($bucket -and $bucket.Count -ge 20) {
+          Write-Json $resp 429 @{ ok = $false; error = "rate_limited" }
           continue
         }
+        $provided = $req.Headers["X-Relay-Token"]
+        if (-not [PaneDeckWinNative]::ConstantTimeTokenEquals($provided, $resolvedToken)) {
+          if (-not $bucket) {
+            $bucket = @{ Start = $nowUtc; Count = 1 }
+            $authFailures[$ipKey] = $bucket
+          } else {
+            $bucket.Count = $bucket.Count + 1
+          }
+          if ($authFailures.Count -gt 256) {
+            foreach ($k in @($authFailures.Keys)) {
+              if ((($nowUtc - $authFailures[$k].Start).TotalSeconds) -ge 60) { $authFailures.Remove($k) }
+            }
+          }
+          $statusErr = if ($bucket.Count -ge 20) { 429 } else { 401 }
+          $errCode = if ($bucket.Count -ge 20) { "rate_limited" } else { "unauthorized" }
+          Write-Json $resp $statusErr @{ ok = $false; error = $errCode }
+          continue
+        }
+        if ($bucket) { $authFailures.Remove($ipKey) }
       }
 
       $method = $req.HttpMethod
@@ -3270,7 +3379,7 @@ try {
           ok           = $true
           host         = $env:COMPUTERNAME
           os           = "windows"
-          version      = "3.6.0"
+          version      = "3.5.1"
           capabilities = $caps
         }
         continue
@@ -3315,7 +3424,7 @@ try {
           ok                = $true
           host              = $env:COMPUTERNAME
           os                = "windows"
-          version           = "3.6.0"
+          version           = "3.5.1"
           capabilities      = $caps
           macAddresses      = @(Get-LocalMacInventory)
           powerCapabilities = $powerCaps
@@ -3363,13 +3472,17 @@ try {
       }
 
       $ps = [PowerShell]::Create()
-      $ps.RunspacePool = $workerPool
+      if ($method -eq "GET" -and $path -eq "/video/stream") {
+        $ps.RunspacePool = $videoPool
+      } else {
+        $ps.RunspacePool = $workerPool
+      }
       [void]$ps.AddCommand("Invoke-SlowRelayRoute").AddArgument($ctx)
       $async = $ps.BeginInvoke()
       [void]$inFlightJobs.Add([PSCustomObject]@{ Ps = $ps; Async = $async })
     } catch {
       try {
-        Write-Json $resp 500 @{ ok = $false; error = $_.Exception.Message }
+        Write-Json $resp 500 @{ ok = $false; error = "internal_relay_error" }
       } catch {
         try { $resp.Abort() } catch {}
       }
@@ -3384,5 +3497,7 @@ try {
   $inFlightJobs.Clear()
   try { $workerPool.Close() } catch { }
   try { $workerPool.Dispose() } catch { }
+  try { $videoPool.Close() } catch { }
+  try { $videoPool.Dispose() } catch { }
   try { if ($listener.IsListening) { $listener.Stop() } } catch { }
 }

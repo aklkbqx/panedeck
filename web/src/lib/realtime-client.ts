@@ -241,6 +241,20 @@ class RealtimeWsSession implements RealtimeHandle {
       return;
     }
     this.consecutiveFailures++;
+    if (ev.code === 1006 && this.consecutiveFailures === 1) {
+      void fetchAuthStatus()
+        .then((st) => {
+          if (this.closed || !st) return;
+          if (st.authRequired && !st.authenticated) {
+            this.closed = true;
+            this.clearTimers();
+            this.stopSseFallback();
+            this.opts.onStatusChange?.("offline", "ws");
+            this.opts.onEvent("session_revoked", { reason: "session_expired" });
+          }
+        })
+        .catch(() => undefined);
+    }
     if (this.consecutiveFailures >= MAX_WS_FAILURES_BEFORE_SSE) {
       this.sseCleanup = openSseFallback(
         this.opts.onEvent,
@@ -289,14 +303,21 @@ class RealtimeWsSession implements RealtimeHandle {
     if (this.closed || document.visibilityState === "hidden") return;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.sendJson({ type: "request_state", serviceIndex: this.currentServiceIndex });
-    } else if (this.sseCleanup) {
-      this.opts.onEvent("state_changed", { reason: "sse_visibility_sync" });
-      if (!this.ws) {
-        this.clearTimers();
-        this.attempt = 0;
-        this.connect();
+      return;
+    }
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      const stale = this.ws;
+      this.ws = null;
+      try {
+        stale.close();
+      } catch {
+        // Ignore close failure on stale connecting socket after sleep/network switch
       }
-    } else if (!this.ws) {
+    }
+    if (this.sseCleanup) {
+      this.opts.onEvent("state_changed", { reason: "sse_visibility_sync" });
+    }
+    if (!this.ws) {
       this.clearTimers();
       this.attempt = 0;
       this.connect();

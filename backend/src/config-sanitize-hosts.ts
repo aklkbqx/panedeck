@@ -9,6 +9,7 @@ import {
   type KvmProvider,
   type ModulesConfig,
   type PeerRelayConfig,
+  type PrimaryRelayConfig,
   type RemoteMaxFps,
   type RemotePreferredCodec,
   type RemoteProvider,
@@ -37,7 +38,13 @@ export function sanitizeMacAddress(raw: unknown): string {
   const trimmed = raw.trim();
   if (!/^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(trimmed)) return "";
   const canonical = trimmed.replace(/-/g, ":").toUpperCase();
-  if (canonical === "00:00:00:00:00:00" || canonical === "FF:FF:FF:FF:FF:FF") return "";
+  if (
+    canonical === "00:00:00:00:00:00" ||
+    canonical === "FF:FF:FF:FF:FF:FF" ||
+    canonical === "02:00:00:00:00:00"
+  ) {
+    return "";
+  }
   const firstOctet = Number.parseInt(canonical.slice(0, 2), 16);
   if ((firstOctet & 0x01) === 1) return ""; // Reject multicast MACs (I/G bit set)
   return canonical;
@@ -462,19 +469,28 @@ export function synthesizeHostsFromLegacy(cfg: {
   mac: WorkspaceMode;
   windows: WorkspaceMode;
   peerRelay: PeerRelayConfig;
+  primaryRelay?: PrimaryRelayConfig;
   usbHubBinding: UsbHubBinding;
 }): HostNode[] {
   const peerSafeUrl = normalizeAllowedPeerUrl(cfg.peerRelay.windowsUrl) ?? undefined;
+  const primarySafeUrl = normalizeAllowedPeerUrl(cfg.primaryRelay?.url ?? "") ?? undefined;
+  const inferredPrimaryOs: HostOs =
+    process.platform === "linux" && (cfg.primaryRelay?.enabled || primarySafeUrl)
+      ? /mac/i.test(cfg.mac.label)
+        ? "macos"
+        : "unknown"
+      : defaultOsForCurrentProcess();
   return [
     {
       id: "primary",
       label: cfg.mac.label,
-      os: defaultOsForCurrentProcess(),
+      os: inferredPrimaryOs,
       role: "primary",
       inputVcp: cfg.mac.inputVcp,
       usbBounceInputVcp: cfg.mac.usbBounceInputVcp ?? null,
       usbVcp: cfg.mac.usbVcp ?? "",
       usbValue: cfg.mac.usbValue ?? null,
+      ...(primarySafeUrl ? { peerUrl: primarySafeUrl } : {}),
       ...(cfg.usbHubBinding.vidPid ? { usbHubVidPid: cfg.usbHubBinding.vidPid } : {}),
     },
     {

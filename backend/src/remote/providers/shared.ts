@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteText0600, isLoopbackIp, normalizeIp } from "../../auth-net";
+import { normalizeRelayTransportError } from "../../hosts/relay-error-normalize";
 import {
   BLOCKED_WAKE_PROBE_PORTS,
   isAllowedPrivatePeerIpv4,
@@ -284,7 +285,7 @@ export async function gatewayFetch<T = Record<string, unknown>>(
     return {
       ok: false,
       status: 0,
-      error: err instanceof Error ? err.message : "gateway_unreachable",
+      error: normalizeRelayTransportError(err, "gateway_unreachable"),
     };
   } finally {
     clearTimeout(timer);

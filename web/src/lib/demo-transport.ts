@@ -174,7 +174,7 @@ function buildPeerHealth() {
     configured: demoConfig.peerRelay.enabled,
     reachable: demoConfig.peerRelay.enabled,
     url: demoConfig.peerRelay.windowsUrl || undefined,
-    version: "3.5.0-demo",
+    version: "3.5.1-demo",
   };
 }
 
@@ -234,7 +234,7 @@ function handleAuthAndCoreRoutes(method: string, path: string, parsed: URL): Res
     return jsonResponse({
       ok: true,
       service: "panedeck-demo",
-      version: "3.5.0",
+      version: "3.5.1",
       securityTier: "localhost",
       authRequired: false,
       authenticated: true,

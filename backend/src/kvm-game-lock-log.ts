@@ -38,6 +38,7 @@ export function findLastLockLineSignature(logContent: string | null | undefined)
     const line = lines[i] ?? "";
     if (
       line.includes("cursor locked to current computer") ||
+      line.includes("default computer lock is on") ||
       line.includes("cursor unlocked from current computer")
     ) {
       return line;
@@ -83,7 +84,9 @@ export function reconcileDeskflowLogState(state: LogReconcileInput): LogReconcil
       }
     }
   } else if (sig !== lastObservedLockSig) {
-    const nextLocked = sig.includes("cursor locked to current computer");
+    const nextLocked =
+      sig.includes("cursor locked to current computer") ||
+      sig.includes("default computer lock is on");
     lastObservedLockSig = sig;
     locked = nextLocked;
     lockedScreen = locked ? activeScreen : null;

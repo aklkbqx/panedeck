@@ -899,7 +899,7 @@ export function createKvmController(opts?: {
         if (hasRelay && stopOpts?.peerRelay) {
           const relayRes = await callPeerRelayAction(stopOpts.peerRelay, "/kvm/stop", {
             method: "POST",
-            timeoutMs: 2000,
+            timeoutMs: 900,
             fetchImpl,
           });
           windowsSynced = relayRes.ok;
@@ -942,15 +942,11 @@ export function createKvmController(opts?: {
     }
 
     const pattern = processPatternFor(provider);
-    await exec(["launchctl", "kill", "SIGTERM", serviceTarget(label)], 2500);
-    await waitMs(200);
-    if (await isRunning(label, provider)) {
-      await exec(["launchctl", "bootout", serviceTarget(label)], 2500);
-      await exec(["pkill", "-TERM", "-f", pattern], 2000);
-      await waitMs(180);
-    }
+    // deskflow-core v1.27 stalls on SIGTERM, causing ExitTimeOut stalls; match fastKickstartDarwinService
+    await exec(["launchctl", "kill", "SIGKILL", serviceTarget(label)], 2000);
+    await waitMs(100);
     if ((await isRunning(label, provider)) || (await isPortListening(split.deskflowPort))) {
-      await exec(["launchctl", "kill", "SIGKILL", serviceTarget(label)], 2000);
+      await exec(["launchctl", "bootout", serviceTarget(label)], 2500);
       await exec(["pkill", "-KILL", "-f", pattern], 1500);
       await waitMs(120);
     }

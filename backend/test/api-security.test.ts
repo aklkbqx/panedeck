@@ -25,7 +25,7 @@ describe("PaneDeck API Security, Auth, PIN & Zero-Trust", () => {
     expect(health.headers.get("x-robots-tag")).toContain("noindex");
     const hJson = (await health.json()) as { service: string; version: string };
     expect(hJson.service).toBe("panedeck");
-    expect(hJson.version).toBe("3.5.0");
+    expect(hJson.version).toBe("3.5.1");
 
     const robots = await app.handle(new Request("http://localhost/robots.txt"));
     expect(await robots.text()).toContain("Disallow: /");
@@ -76,8 +76,8 @@ describe("PaneDeck API Security, Auth, PIN & Zero-Trust", () => {
       })
     );
 
-    // Attempt SSRF overwrite must keep previous valid URL and redact token
-    const saveRes = await app.handle(
+    // Attempt SSRF overwrite must fail fast with 400 invalid_config_fields and preserve valid URL
+    const rejectedRes = await app.handle(
       new Request("http://localhost/api/config", {
         method: "PUT",
         headers: { "content-type": "application/json" },
@@ -85,6 +85,25 @@ describe("PaneDeck API Security, Auth, PIN & Zero-Trust", () => {
           peerRelay: {
             enabled: true,
             windowsUrl: "https://evil.example.com",
+            token: "super-secret-relay-token",
+          },
+        }),
+      })
+    );
+    expect(rejectedRes.status).toBe(400);
+    const rejectedJson = (await rejectedRes.json()) as { ok: boolean; error: string; fields: string[] };
+    expect(rejectedJson.error).toBe("invalid_config_fields");
+    expect(rejectedJson.fields).toContain("peerRelay.windowsUrl");
+
+    // Saving a valid peerRelay URL with token preserves URL and redacts token
+    const saveRes = await app.handle(
+      new Request("http://localhost/api/config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          peerRelay: {
+            enabled: true,
+            windowsUrl: "http://192.0.2.200:3850",
             token: "super-secret-relay-token",
           },
         }),

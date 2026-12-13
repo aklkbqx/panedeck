@@ -1730,4 +1730,81 @@ describe("PaneDeck Mode Orchestration & USB-C KVM Workflows", () => {
     }
   });
 
+  it("wakes asleep display in reverse PBP, blocks blind 0xF6=1 when pbpDetected stays false, and heals display before starting Split KVM", async () => {
+    const cfg = tempCfg();
+    const events: string[] = [];
+    const writes: Array<{ code: string; value: number }> = [];
+    let displayAsleep = true;
+
+    const baseKvm = makeMockKvm(false).controller;
+    const app = createApp({
+      ddc: {
+        run: async (args) => {
+          events.push(`ddc:${args.join(" ")}`);
+          if (args[0] === "wake") {
+            displayAsleep = false;
+            return { ok: true };
+          }
+          if (args[0] === "set") {
+            writes.push({ code: String(args[1]).toUpperCase(), value: Number(args[2]) });
+          }
+          return { ok: true };
+        },
+      },
+      displayInspector: async () =>
+        displayAsleep ? makeDisplay({ asleep: true, physicalCount: 0, edidMissing: true, pbpDetected: false }) : makeDisplay({ pbpDetected: false }),
+      usbInspector: async () => ({
+        hubAttachedToMac: false,
+        webcamDetected: false,
+        monitorLanDetected: false,
+        peripherals: [],
+      }),
+      kvm: {
+        ...baseKvm,
+        start: async (split, opts) => {
+          events.push("kvm:start");
+          return baseKvm.start(split, opts);
+        },
+      },
+      audio: makeMockAudio(false).controller,
+      authDisabled: true,
+      configPath: cfg,
+      sleepMs: async () => {},
+    });
+
+    try {
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            modes: { mac: { inputVcp: 16, usbBounceInputVcp: null }, windows: { inputVcp: 17 } },
+            split: {
+              layout: "mac-right",
+              autoStartDeskflowOnSplit: true,
+              pbpOnVcp: "0xA5",
+              pbpOnValue: 512,
+              pbpOffVcp: "0xA5",
+              pbpOffValue: 0,
+              pbpSwapVcp: "0xF6",
+              pbpSwapValue: 1,
+            },
+          }),
+        })
+      );
+      const res = await app.handle(new Request("http://localhost/api/mode/split?sync=1", { method: "POST" }));
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { pbpDetected: boolean; layout: string };
+      expect(body.pbpDetected).toBe(false);
+      expect(body.layout).toBe("mac-right");
+      expect(events).toContain("ddc:wake");
+      expect(writes.some((w) => w.code === "0XF6")).toBe(false);
+      const wakeIdx = events.indexOf("ddc:wake");
+      const kvmIdx = events.indexOf("kvm:start");
+      expect(wakeIdx).toBeGreaterThan(-1);
+      expect(kvmIdx).toBeGreaterThan(wakeIdx);
+    } finally {
+      rmSync(cfg, { force: true });
+    }
+  });
 });

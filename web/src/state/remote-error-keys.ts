@@ -59,6 +59,9 @@ export function resolveNonFatalToastKey(reason: string): RemoteErrorMessageKey {
   if (reason === "agent_input_ws_not_open" || reason === "agent_input_ws_closed") {
     return "remote.errAgentInputDisconnected";
   }
+  if (reason === "upstream_video_ended") {
+    return "remote.errProviderUnavailable";
+  }
   if (reason === "invalid_input_frame") return "remote.errInvalidInputFrame";
   if (reason === "hid_usage_out_of_range") return "remote.errHidOutOfRange";
   if (

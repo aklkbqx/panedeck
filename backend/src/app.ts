@@ -373,7 +373,10 @@ export function createApp(deps: AppDeps = {}) {
     ctx.realtimeHub.closeAll();
     ctx.powerManager.shutdown();
     ctx.auth.close();
+    ctx.kvm.stopGameLock?.();
     await Promise.resolve(ctx.remoteController.close());
+    ctx.ddc.close?.();
+    ctx.platform?.close?.();
   };
   deps.onAppReady?.({
     emitStateChanged: (reason) => ctx.emitEvent("state_changed", { reason }),
@@ -403,7 +406,7 @@ export function createApp(deps: AppDeps = {}) {
     })
     .use(
       cors({
-        origin: (request) => isAllowedOrigin(request.headers.get("origin"), request.headers.get("host")),
+        origin: (request) => isAllowedOrigin(request.headers.get("origin"), request.headers.get("host") || new URL(request.url).host),
         credentials: true,
         methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allowedHeaders: ["Content-Type", "Authorization", "X-PaneDeck-Token", "X-PaneDeck-CSRF"],

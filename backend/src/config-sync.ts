@@ -107,8 +107,10 @@ export function syncHostsAndModes(
     }
   }
 
-  const prevPrimaryHost = cur.hosts.find((h) => h.id === "primary");
-  const prevPeerHost = cur.hosts.find((h) => h.id === "peer");
+  const prevPrimaryHost = cur.hosts.find((h) => h.id === "primary" || h.role === "primary");
+  const prevPeerHost = cur.hosts.find(
+    (h) => h.id === "peer" || (h.role === "peer" && h !== prevPrimaryHost)
+  );
   const prevPrimaryRelayIp = extractSafeHostFromUrl(cur.primaryRelay?.url);
   const prevPeerRelayIp = extractSafeHostFromUrl(cur.peerRelay.windowsUrl);
   const nextPrimaryRelayIp = extractSafeHostFromUrl(nextPrimary.url);
@@ -133,8 +135,12 @@ export function syncHostsAndModes(
         body.usbHubBinding !== undefined));
 
   if (needsHostPropagation) {
+    const primaryTarget = nextHosts.find((h) => h.id === "primary" || h.role === "primary");
+    const peerTarget = nextHosts.find(
+      (h) => h.id === "peer" || (h.role === "peer" && h !== primaryTarget)
+    );
     nextHosts = nextHosts.map((h) => {
-      if (h.id === "primary") {
+      if (h === primaryTarget) {
         const updated = primaryModeChanged || body.hosts === undefined ? applyModeToHostNode(h, nextModes.mac) : { ...h };
         if (primaryRelayUrlChanged || (body.hosts === undefined && nextPrimary.url)) {
           if (nextPrimary.url) updated.peerUrl = nextPrimary.url;
@@ -154,7 +160,7 @@ export function syncHostsAndModes(
         }
         return updated;
       }
-      if (h.id === "peer") {
+      if (h === peerTarget) {
         const updated = peerModeChanged || body.hosts === undefined ? applyModeToHostNode(h, nextModes.windows) : { ...h };
         if (peerRelayUrlChanged || (body.hosts === undefined && nextPeer.windowsUrl)) {
           if (nextPeer.windowsUrl) updated.peerUrl = nextPeer.windowsUrl;

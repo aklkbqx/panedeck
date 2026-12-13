@@ -269,11 +269,83 @@ describe("KVM Hybrid Auto Game-Lock Controller", () => {
       expect(backToAuto.gameLock.locked).toBe(false);
       expect(appliedLocks).toEqual([true, false]);
 
-      // And auto re-locks immediately once a game is detected
-      gameState = { ok: true, shouldLock: true, reason: "cursor_hidden", processName: "cs2" };
+      // And auto re-locks immediately once a strong game signal is detected
+      gameState = { ok: true, shouldLock: true, reason: "d3d_fullscreen", processName: "cs2" };
       await ctrl.tick();
       expect(ctrl.getStatus().locked).toBe(true);
       expect(appliedLocks).toEqual([true, false, true]);
+    } finally {
+      ctrl.stop();
+    }
+  });
+
+  it("handles jump-from, default computer lock is on, and 2-tick debounce for cursor_hidden", async () => {
+    expect(
+      parseDeskflowCursorState(
+        [
+          '[2026-12-13T10:00:00] INFO: switch from "macmini" to "AKLKBQX" at 0,500',
+          '[2026-12-13T10:00:05] INFO: default computer lock is on',
+          '[2026-12-13T10:00:10] INFO: jump from "AKLKBQX" to "macmini" at 2560,720',
+        ].join("\n"),
+        "macmini"
+      )
+    ).toEqual({ activeScreen: "macmini", locked: true });
+
+    let clockMs = 100_000;
+    let logTail = [
+      '[2026-12-13T10:00:00] INFO: switch from "macmini" to "AKLKBQX" at 0,500',
+      '[2026-12-13T10:00:01] INFO: default computer lock is on',
+    ].join("\n");
+    let gameState = { ok: true, shouldLock: false, reason: "none", processName: "" };
+    const appliedLocks: boolean[] = [];
+
+    const ctrl = createKvmGameLockController({
+      paths: FAKE_PATHS,
+      now: () => clockMs,
+      pollIntervalMs: 60_000,
+      unlockDebounceMs: 4000,
+      lockAcquireDebounceMs: 1200,
+      readLogTail: () => logTail,
+      applyLockState: async (locked) => {
+        appliedLocks.push(locked);
+        return true;
+      },
+      fetchImpl: (async () =>
+        new Response(JSON.stringify(gameState), { status: 200 })) as unknown as typeof fetch,
+    });
+
+    try {
+      ctrl.syncContext({
+        split: BASE_SPLIT,
+        peerRelay: BASE_PEER,
+        serverRunning: true,
+        windowsClientConnected: true,
+      });
+
+      // Reconciles "default computer lock is on" as locked=true
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(true);
+
+      // Clear lock after unlock debounce
+      clockMs += 5000;
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(false);
+      expect(appliedLocks).toEqual([false]);
+
+      // cursor_hidden requires 2 consecutive ticks AND >= 1200ms before locking
+      gameState = { ok: true, shouldLock: true, reason: "cursor_hidden", processName: "cs2" };
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(false);
+      expect(appliedLocks).toEqual([false]);
+
+      clockMs += 800;
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(false);
+
+      clockMs += 500;
+      await ctrl.tick();
+      expect(ctrl.getStatus().locked).toBe(true);
+      expect(appliedLocks).toEqual([false, true]);
     } finally {
       ctrl.stop();
     }

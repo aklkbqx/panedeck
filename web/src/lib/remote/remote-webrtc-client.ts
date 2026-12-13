@@ -238,8 +238,13 @@ export class RemoteWebRtcClient {
         else this.signal.sendJson({ type: "request_pli", reason: "foreground_resume" });
       },
       onOnline: () => {
+        if (this.closed) return;
         const st = this.rtc.iceState;
-        if (!this.closed && st && st !== "connected" && st !== "completed") void this.triggerIceRestart();
+        if (this.opts.provider === "touchpad-only" || this.wssFallbackActive) {
+          if (!this.signal.isOpen) void this.triggerIceRestart();
+          return;
+        }
+        if (st && st !== "connected" && st !== "completed") void this.triggerIceRestart();
       },
       onBlur: () => {
         if (!this.closed) this.sendReleaseAll();

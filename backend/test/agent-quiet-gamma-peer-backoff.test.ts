@@ -264,7 +264,7 @@ describe("Peer Relay unreachable backoff & Hub -> Agent mode switch", () => {
     const w1 = await helpers.writeBestVcp(cfg, "0x60", 16, { preferPeer: true });
     expect(w1.ok).toBe(true);
     expect(w1.via).toBe("local");
-    expect(w1.peerError).toContain("timed out");
+    expect(w1.peerError).toContain("relay_timeout");
     expect(w1.peerDurationMs).toBe(0);
     expect(peerFetchCalls).toBe(1); // zero extra peer network calls!
 

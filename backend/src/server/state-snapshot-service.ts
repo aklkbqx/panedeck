@@ -643,7 +643,21 @@ export async function buildStateSnapshot(ctx: AppContext, opts: StateSnapshotReq
   ctx.logger.observeStateFetch(totalMs);
   const timings = { totalMs, ddcMs: ddcR.ms, displayMs, usbMs: usbR.ms, kvmMs: kvmR.ms, audioMs: audioR.ms, peerMs: peerR.ms, hostsMs: hostsStatusR.ms };
   if (totalMs > SLOW_STATE_WARN_MS) {
-    ctx.logger.warn("system", "state.slow", `Slow /api/state poll (${totalMs}ms)`, { ok: true, durationMs: totalMs, meta: timings });
+    const nowMs = Date.now();
+    const rateState = ctx.runtime as { lastSlowStateLogAt?: number; suppressedSlowLogs?: number };
+    const lastAt = rateState.lastSlowStateLogAt ?? 0;
+    if (nowMs - lastAt >= 60_000) {
+      const suppressedCount = rateState.suppressedSlowLogs ?? 0;
+      rateState.lastSlowStateLogAt = nowMs;
+      rateState.suppressedSlowLogs = 0;
+      ctx.logger.warn("system", "state.slow", `Slow /api/state poll (${totalMs}ms)`, {
+        ok: true,
+        durationMs: totalMs,
+        meta: suppressedCount > 0 ? { ...timings, suppressedCount } : timings,
+      });
+    } else {
+      rateState.suppressedSlowLogs = (rateState.suppressedSlowLogs ?? 0) + 1;
+    }
   }
 
   return {

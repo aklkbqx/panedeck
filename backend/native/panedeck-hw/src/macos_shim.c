@@ -8,8 +8,11 @@
 #include <errno.h>
 #include <libproc.h>
 #include <limits.h>
+#include <mach/mach.h>
+#include <mach/task_policy.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <pthread/qos.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -18,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/proc_info.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1568,8 +1572,10 @@ static int hid_to_macos_keycode(uint16_t hid) {
         /* 0x3A..0x45 F1-F12 */ 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
         /* 0x46..0x52 PrtSc,ScrLk,Pause,Ins,Home,PgUp,Del,End,PgDn,Right,Left,Down,Up */
         105, 107, 113, 114, 115, 116, 117, 119, 121, 124, 123, 125, 126,
-        /* 0x53..0xDF */
-        [0x53 ... 0xDF] = -1,
+        /* 0x53..0x63 NumLock, Kp/, Kp*, Kp-, Kp+, KpEnter, Kp1..Kp9, Kp0, Kp. */
+        71, 75, 67, 78, 69, 76, 83, 84, 85, 86, 87, 88, 89, 91, 92, 82, 65,
+        /* 0x64..0xDF */
+        [0x64 ... 0xDF] = -1,
         /* 0xE0..0xE7 LCtrl,LShift,LAlt,LGui,RCtrl,RShift,RAlt,RGui */
         59, 56, 58, 55, 62, 60, 61, 54,
         /* 0xE8..0xFF */
@@ -2180,7 +2186,11 @@ static int handle_net_ports_cmd(int argc, const char * const *argv, JsonOut *j) 
                 else continue;
 
                 uint16_t lport = ntohs((uint16_t)tp->tcpsi_ini.insi_lport);
-                if (!port_matches_filter(filter, filter_count, lport)) continue;
+                uint16_t fport = ntohs((uint16_t)tp->tcpsi_ini.insi_fport);
+                if (!port_matches_filter(filter, filter_count, lport) &&
+                    !port_matches_filter(filter, filter_count, fport)) {
+                    continue;
+                }
 
                 NetTcpEntry *e = &tcps[tcp_count++];
                 e->pid = (int)pid;
@@ -2236,7 +2246,41 @@ static int handle_net_ports_cmd(int argc, const char * const *argv, JsonOut *j) 
     return 0;
 }
 
+static void ensure_interactive_qos(void) {
+    static bool applied = false;
+    if (applied) return;
+    applied = true;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    setpriority(PRIO_DARWIN_PROCESS, 0, 0);
+#ifdef TASK_LATENCY_QOS_POLICY
+    task_latency_qos_policy_data_t lat = { LATENCY_QOS_TIER_0 };
+    task_policy_set(mach_task_self(), TASK_LATENCY_QOS_POLICY, (task_policy_t)&lat, TASK_LATENCY_QOS_POLICY_COUNT);
+#endif
+}
+
+static bool retry_stale_ddc_handle(
+    AvEndpoint *eps,
+    int count,
+    int req_idx,
+    int *resolved_idx,
+    bool allow_blind,
+    int max_rounds,
+    CachedVcp60 *cached60,
+    bool *used_cache,
+    DdcHandle *av
+) {
+    if (!used_cache || !*used_cache) return false;
+    invalidate_cached_ddc();
+    *used_cache = false;
+    DdcHandle fresh = open_target_service(
+        eps, count, req_idx, resolved_idx, allow_blind, max_rounds, cached60, used_cache
+    );
+    *av = fresh;
+    return fresh != NULL;
+}
+
 static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, JsonOut *j) {
+    ensure_interactive_qos();
     if (argc < 1 || !argv || !argv[0]) {
         jputs(j, "{\"ok\":false,\"error\":\"missing_command\"}");
         return 2;
@@ -2377,7 +2421,14 @@ static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, Jso
                 r = 0;
             } else {
                 r = ddc_read_vcp(av, codes[i], &cur, &maxv, &vtype, 2);
+                if (r != 0 && i == 0 && used_cache &&
+                    retry_stale_ddc_handle(eps, count, req_idx, &resolved_idx, allow_blind, max_rounds, &cached60, &used_cache, &av)) {
+                    r = (codes[i] == 0x60 && cached60.valid)
+                        ? (cur = cached60.cur, maxv = cached60.maxv, vtype = cached60.vtype, 0)
+                        : ddc_read_vcp(av, codes[i], &cur, &maxv, &vtype, 2);
+                }
             }
+            if (!av) break;
             if (r == 0) {
                 if (!first) jputs(j, ",");
                 first = false;
@@ -2407,6 +2458,13 @@ static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, Jso
             int r = (v == 0x60 && cached60.valid)
                 ? (cur = cached60.cur, maxv = cached60.maxv, vtype = cached60.vtype, 0)
                 : ddc_read_vcp(av, v, &cur, &maxv, &vtype, 2);
+            if (r != 0 && i == 0 && used_cache && !(v == 0x60 && cached60.valid) &&
+                retry_stale_ddc_handle(eps, count, req_idx, &resolved_idx, allow_blind, max_rounds, &cached60, &used_cache, &av)) {
+                r = (v == 0x60 && cached60.valid)
+                    ? (cur = cached60.cur, maxv = cached60.maxv, vtype = cached60.vtype, 0)
+                    : ddc_read_vcp(av, v, &cur, &maxv, &vtype, 2);
+            }
+            if (!av) break;
             if (r == 0) {
                 if (!first) jputs(j, ",");
                 first = false;
@@ -2420,6 +2478,10 @@ static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, Jso
     } else if (strcmp(cmd, "caps") == 0) {
         char caps[8192];
         int len = ddc_read_caps(av, caps, sizeof(caps));
+        if (len == 0 && used_cache &&
+            retry_stale_ddc_handle(eps, count, req_idx, &resolved_idx, allow_blind, max_rounds, &cached60, &used_cache, &av)) {
+            len = ddc_read_caps(av, caps, sizeof(caps));
+        }
         if (len == 0) ddc_comm_failed = true;
         jprintf(j, "{\"ok\":%s,\"serviceIndex\":%d,\"length\":%d,\"capabilities\":",
                 len > 0 ? "true" : "false", resolved_idx, len);
@@ -2432,6 +2494,12 @@ static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, Jso
         int r = (vcp == 0x60 && cached60.valid)
             ? (cur = cached60.cur, maxv = cached60.maxv, vtype = cached60.vtype, 0)
             : ddc_read_vcp(av, vcp, &cur, &maxv, &vtype, 3);
+        if (r < 0 && used_cache && !(vcp == 0x60 && cached60.valid) &&
+            retry_stale_ddc_handle(eps, count, req_idx, &resolved_idx, allow_blind, max_rounds, &cached60, &used_cache, &av)) {
+            r = (vcp == 0x60 && cached60.valid)
+                ? (cur = cached60.cur, maxv = cached60.maxv, vtype = cached60.vtype, 0)
+                : ddc_read_vcp(av, vcp, &cur, &maxv, &vtype, 3);
+        }
         if (r == 0) {
             jprintf(j, "{\"ok\":true,\"serviceIndex\":%d,\"vcp\":\"0x%02X\",\"code\":%u,\"current\":%u,\"max\":%u,\"type\":%u}",
                     resolved_idx, vcp, vcp, cur, maxv, vtype);
@@ -2444,6 +2512,10 @@ static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, Jso
         uint8_t vcp = (uint8_t)parsed_vcp;
         uint16_t val = parsed_val;
         int r = ddc_write_vcp(av, vcp, val, 3);
+        if (r != 0 && used_cache &&
+            retry_stale_ddc_handle(eps, count, req_idx, &resolved_idx, allow_blind, max_rounds, &cached60, &used_cache, &av)) {
+            r = ddc_write_vcp(av, vcp, val, 3);
+        }
         if (r == 0) {
             uint16_t cur = val, maxv = 0;
             uint8_t vtype = 0;
@@ -2482,10 +2554,12 @@ static int panedeck_macos_dispatch_inner(int argc, const char * const *argv, Jso
         rc = 2;
     }
 
-    if (ddc_comm_failed && used_cache) {
-        invalidate_cached_ddc();
-    } else if (!g_cached_ddc.valid || g_cached_ddc.handle != av) {
-        close_ddc_handle(av);
+    if (av) {
+        if (ddc_comm_failed && used_cache) {
+            invalidate_cached_ddc();
+        } else if (!g_cached_ddc.valid || g_cached_ddc.handle != av) {
+            close_ddc_handle(av);
+        }
     }
     release_endpoints(eps, count);
     return rc;

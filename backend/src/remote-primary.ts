@@ -20,6 +20,7 @@ import {
   type UsbHubStatus,
 } from "./ddc";
 import { sendStaggeredWolUdp } from "./hosts/network-probes";
+import { normalizeRelayTransportError } from "./hosts/relay-error-normalize";
 import {
   probeHostOnline,
   type CursorLockMode,
@@ -155,7 +156,7 @@ async function callPrimaryAgent<T = Record<string, unknown>>(
       ok: false,
       status: 0,
       durationMs: Date.now() - startedAt,
-      error: err instanceof Error ? err.message : "primary_relay_unreachable",
+      error: normalizeRelayTransportError(err, "primary_relay_unreachable"),
     };
   } finally {
     if (timer) clearTimeout(timer);

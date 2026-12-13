@@ -204,13 +204,13 @@ function useTelemetryLoader(opts: {
   const [loadError, setLoadError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const hasStateRef = useRef(false);
-  const loadSeqRef = useRef(0);
+  const snapshotSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
   const refreshDebounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(
     async (quiet = false, loadOpts?: { full?: boolean; serviceIndex?: number | null }) => {
-      const seq = ++loadSeqRef.current;
+      const seq = ++snapshotSeqRef.current;
       loadAbortRef.current?.abort();
       const controller = new AbortController();
       loadAbortRef.current = controller;
@@ -224,7 +224,10 @@ function useTelemetryLoader(opts: {
         signal: controller.signal,
       });
 
-      if (aborted || controller.signal.aborted || seq !== loadSeqRef.current) return;
+      if (aborted || controller.signal.aborted || seq !== snapshotSeqRef.current) {
+        if (loadAbortRef.current === controller) setRefreshing(false);
+        return;
+      }
       setRefreshing(false);
 
       if (unauthorized) {
@@ -291,7 +294,17 @@ function useTelemetryLoader(opts: {
     };
   }, []);
 
-  return { state, setState, loadError, setLoadError, refreshing, hasStateRef, load, scheduleQuietRefresh };
+  return {
+    state,
+    setState,
+    loadError,
+    setLoadError,
+    refreshing,
+    hasStateRef,
+    snapshotSeqRef,
+    load,
+    scheduleQuietRefresh,
+  };
 }
 
 const ConsoleTelemetryContext = createContext<ConsoleTelemetryContextValue | null>(null);
@@ -383,6 +396,7 @@ export function ConsoleTelemetryProvider({ children }: { children: ReactNode }) 
     busyActionRef: activity.busyActionRef,
     tRef,
     hasStateRef: loader.hasStateRef,
+    snapshotSeqRef: loader.snapshotSeqRef,
     latestSyncIdRef: activity.latestSyncIdRef,
     completedSyncIdsRef: activity.completedSyncIdsRef,
     activeSyncToastRef: activity.activeSyncToastRef,

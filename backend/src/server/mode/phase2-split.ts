@@ -139,10 +139,10 @@ export async function runSplitPhase2(
       targets: policy.syncTargets,
     });
 
-    const { dfRes, audioRes, deskflowStopped, kvmVia, audioVia } = await runSplitBridges(params, relayErrors);
+    await ensurePrimaryDisplayHealthy(ctx, "split", wake, params.dispatcher, isStale);
     if (isStale()) return null;
 
-    await ensurePrimaryDisplayHealthy(ctx, "split", wake, params.dispatcher, isStale);
+    const { dfRes, audioRes, deskflowStopped, kvmVia, audioVia } = await runSplitBridges(params, relayErrors);
     if (isStale()) return null;
 
     if (relayErrors.length > 0) {

@@ -305,12 +305,14 @@ function deriveBridgeTelemetry(state: MonitorStatePayload | null) {
   const kvmRunning = Boolean(state?.kvm?.serverRunning);
   const kvmLive = Boolean(kvmRunning && state?.kvm?.windowsClientConnected);
   const gl = state?.kvm?.gameLock;
-  const activeScreen = gl?.activeScreen?.trim();
-  const winScreen = state?.config.split?.windowsScreenName;
-  const macScreen = state?.config.split?.macScreenName;
+  const activeScreen = gl?.activeScreen?.trim().toLowerCase();
+  const winScreen = state?.config.split?.windowsScreenName?.trim().toLowerCase();
+  const macScreen = state?.config.split?.macScreenName?.trim().toLowerCase();
   const cursorActiveHost: "mac" | "windows" | null = !kvmRunning
     ? null
-    : kvmLive && ((activeScreen && winScreen && activeScreen === winScreen) || gl?.lockedScreen === winScreen)
+    : kvmLive &&
+        ((activeScreen && winScreen && activeScreen === winScreen) ||
+          (winScreen && gl?.lockedScreen?.trim().toLowerCase() === winScreen))
       ? "windows"
       : activeScreen && macScreen && activeScreen === macScreen
         ? "mac"

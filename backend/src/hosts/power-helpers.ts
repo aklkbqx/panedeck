@@ -68,6 +68,7 @@ export interface HostPowerManagerDeps {
   allowLocalPower?: boolean;
   localPowerExec?: (cmd: string[]) => Promise<void> | void;
   runtimeMode?: "local" | "hub";
+  isContainerIsolated?: () => boolean;
   now?: () => number;
 }
 

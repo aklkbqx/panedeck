@@ -320,19 +320,26 @@ describe("Windows Relay & Bridge Script Contracts", () => {
     expect(monitorRelay).toContain("GetClipCursor");
     expect(monitorRelay).toContain("GetCursorInfo");
     expect(monitorRelay).toContain("SHQueryUserNotificationState");
-    expect(monitorRelay).toContain("bool nonGame = _nonGameProcesses.Contains(proc);");
+    expect(monitorRelay).toContain("bool nonGame = IsNonGameProcess(proc);");
     expect(monitorRelay).toContain('"obs64"');
     expect(monitorRelay).toContain('"figma"');
     expect(monitorRelay).toContain('"parsec"');
     expect(monitorRelay).toContain('"cursor"');
     expect(monitorRelay).toContain('"idea64"');
     expect(monitorRelay).toContain('"powerpnt"');
+    expect(monitorRelay).toContain('"fl64"');
+    expect(monitorRelay).toContain('"reaper"');
+    expect(monitorRelay).toContain('"resolve"');
+    expect(monitorRelay).toContain("_nonGameProcessPrefixes");
     expect(monitorRelay).toContain("GetGUIThreadInfo");
     expect(monitorRelay).toContain("HasActiveTextCaret");
     expect(monitorRelay).toContain("(ci.flags & CURSOR_SHOWING) == 0u && !nonGame");
     expect(monitorRelay).toContain("(narrower || shorter) && !nonGame");
     expect(monitorRelay).toContain("(quns == 3 && !nonGame)");
+    expect(monitorRelay).toContain("snap.cursorHidden && (snap.coversMonitor || snap.borderless || snap.cursorClipped || snap.d3dFullscreen)");
     expect(monitorRelay).toContain("coversMonitor && borderless && (quns == 2 || quns == 3 || quns == 5)");
+    expect(monitorRelay).toContain('version      = "3.5.1"');
+    expect(monitorRelay).toContain('version           = "3.5.1"');
     expect(monitorRelay).toContain("quns           = [int]$gs.quns");
     expect(monitorRelay).toContain("coversMonitor  = [bool]$gs.coversMonitor");
     expect(monitorRelay).toContain("borderless     = [bool]$gs.borderless");
@@ -382,7 +389,7 @@ describe("Windows Relay & Bridge Script Contracts", () => {
             targetPath = wslRes.stdout.trim();
           }
         }
-        const compileCmd = `$raw = [System.IO.File]::ReadAllText('${targetPath.replace(/'/g, "''")}'); $m = [regex]::Match($raw, '(?s)Add-Type -TypeDefinition @"\\r?\\n(.*?)\\r?\\n"@'); if (-not $m.Success) { throw 'missing_add_type' }; Add-Type -TypeDefinition $m.Groups[1].Value`;
+        const compileCmd = `$raw = [System.IO.File]::ReadAllText('${targetPath.replace(/'/g, "''")}'); $ms = [regex]::Matches($raw, '(?s)Add-Type -TypeDefinition @"\\r?\\n(.*?)\\r?\\n"@'); if ($ms.Count -eq 0) { throw 'missing_add_type' }; foreach ($m in $ms) { Add-Type -TypeDefinition $m.Groups[1].Value }`;
         const res = spawnSync(psBin, ["-NoProfile", "-NonInteractive", "-Command", compileCmd], { encoding: "utf8" });
         expect(res.status).toBe(0);
       }

@@ -240,6 +240,7 @@ export class H264AccessUnitFramer {
   private seq = 0;
 
   private buffer = new Uint8Array(0);
+  private readOffset = 0;
   private haveFirstStartCode = false;
   private sps: Uint8Array | null = null;
   private pps: Uint8Array | null = null;
@@ -275,6 +276,7 @@ export class H264AccessUnitFramer {
 
   reset(): void {
     this.buffer = new Uint8Array(0);
+    this.readOffset = 0;
     this.haveFirstStartCode = false;
     this.currentAuNals = [];
     this.currentAuIsKey = false;
@@ -284,57 +286,74 @@ export class H264AccessUnitFramer {
 
   push(chunk: Uint8Array): void {
     if (chunk.byteLength === 0) return;
-    if (this.buffer.byteLength + chunk.byteLength > MAX_ACCUMULATOR_BYTES) {
+    let unread = this.buffer.byteLength - this.readOffset;
+    if (unread + chunk.byteLength > MAX_ACCUMULATOR_BYTES) {
       this.buffer = new Uint8Array(0);
+      this.readOffset = 0;
       this.haveFirstStartCode = false;
       this.currentAuNals = [];
       this.currentAuIsKey = false;
       this.awaitingKeyframe = true;
+      unread = 0;
       if (chunk.byteLength > MAX_ACCUMULATOR_BYTES) return;
     }
 
-    if (this.buffer.byteLength === 0) {
+    if (unread === 0) {
       this.buffer = new Uint8Array(chunk);
+      this.readOffset = 0;
     } else {
-      const merged = new Uint8Array(this.buffer.byteLength + chunk.byteLength);
-      merged.set(this.buffer, 0);
-      merged.set(chunk, this.buffer.byteLength);
+      const merged = new Uint8Array(unread + chunk.byteLength);
+      merged.set(this.buffer.subarray(this.readOffset), 0);
+      merged.set(chunk, unread);
       this.buffer = merged;
+      this.readOffset = 0;
     }
 
     this.drainBuffer();
   }
 
   flush(): void {
-    if (this.haveFirstStartCode && this.buffer.byteLength > 0) {
-      const tail = this.buffer;
+    if (this.haveFirstStartCode && this.buffer.byteLength > this.readOffset) {
+      const tail = this.buffer.subarray(this.readOffset);
       this.buffer = new Uint8Array(0);
+      this.readOffset = 0;
       this.handleNal(tail);
+    } else {
+      this.buffer = new Uint8Array(0);
+      this.readOffset = 0;
     }
     this.emitCurrentAu();
   }
 
   private drainBuffer(): void {
     if (!this.haveFirstStartCode) {
-      const first = findStartCode(this.buffer, 0);
+      const first = findStartCode(this.buffer, this.readOffset);
       if (!first) {
-        if (this.buffer.byteLength > 3) {
-          this.buffer = this.buffer.slice(this.buffer.byteLength - 3);
+        if (this.buffer.byteLength - this.readOffset > 3) {
+          this.readOffset = this.buffer.byteLength - 3;
         }
         return;
       }
-      this.buffer = this.buffer.slice(first.offset + first.length);
+      this.readOffset = first.offset + first.length;
       this.haveFirstStartCode = true;
     }
 
     while (true) {
-      const next = findStartCode(this.buffer, 0);
+      const next = findStartCode(this.buffer, this.readOffset);
       if (!next) break;
-      if (next.offset > 0) {
-        const nal = this.buffer.subarray(0, next.offset);
+      if (next.offset > this.readOffset) {
+        const nal = this.buffer.subarray(this.readOffset, next.offset);
         this.handleNal(nal);
       }
-      this.buffer = this.buffer.slice(next.offset + next.length);
+      this.readOffset = next.offset + next.length;
+    }
+
+    if (this.readOffset >= this.buffer.byteLength) {
+      this.buffer = new Uint8Array(0);
+      this.readOffset = 0;
+    } else if (this.readOffset >= 65_536) {
+      this.buffer = this.buffer.slice(this.readOffset);
+      this.readOffset = 0;
     }
   }
 

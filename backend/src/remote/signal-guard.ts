@@ -114,7 +114,7 @@ export function guardRemoteWsUpgrade(
   const tier = ctx.securityTierOverride ?? cfg.securityTier;
   const origin = request.headers.get("origin");
   if (origin) {
-    let allowed = ctx.isAllowedOrigin(origin, request.headers.get("host"));
+    let allowed = ctx.isAllowedOrigin(origin, request.headers.get("host") || new URL(request.url).host);
     if (allowed && tier === "tunnel") {
       try {
         const u = new URL(origin);

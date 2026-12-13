@@ -12,7 +12,7 @@ import type { KvmStatus } from "../kvm";
 import type { AppContext } from "./context";
 
 /** Tiered cache TTLs tuned to exceed the 2,500ms StateBroadcaster cadence while honoring invalidations. */
-export const FAST_DDC_CACHE_TTL_MS = 8_000;
+export const FAST_DDC_CACHE_TTL_MS = 15_000;
 export const FAILED_DDC_CACHE_TTL_MS = 8_000;
 export const PEER_HEALTH_CACHE_TTL_MS = 5_000;
 export const PEER_OFFLINE_CACHE_TTL_MS = 15_000;

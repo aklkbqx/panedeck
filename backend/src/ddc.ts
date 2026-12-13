@@ -7,6 +7,7 @@ import {
   type PeerRelayConfig,
   type UsbHubBinding,
 } from "./config";
+import { normalizeRelayTransportError } from "./hosts/relay-error-normalize";
 import { createPlatformAdapter, type UsbDeviceInfo } from "./platform";
 import {
   createPersistentHwClient,
@@ -172,7 +173,7 @@ const FAST_LANE_CMDS = new Set([
   "gamma-set",
   "input",
   "lock-screen",
-  "wol",
+  "wake",
   "mirror",
   "audio-devices",
   "audio-set-output",
@@ -767,7 +768,7 @@ export async function callPeerRelayAction(
       ok: false,
       status: 0,
       durationMs: Date.now() - startedAt,
-      error: err instanceof Error ? err.message : "peer_unreachable",
+      error: normalizeRelayTransportError(err, "peer_unreachable"),
     };
   }
 }
@@ -900,7 +901,7 @@ export async function probeAuthenticatedRelayHealth(opts: {
         ok: false,
         status: 0,
         durationMs: Math.max(0, nowFn() - t0),
-        error: err instanceof Error ? err.message : "unreachable",
+        error: normalizeRelayTransportError(err, "unreachable"),
       };
     } finally {
       if (timer) clearTimeout(timer);

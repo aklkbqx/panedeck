@@ -13,7 +13,7 @@ import {
   type WorkspaceMode,
 } from "./config-types";
 
-export {
+import {
   defaultOsForCurrentProcess,
   isAllowedPrivatePeerIpv4,
   isRfc1918Ipv4,
@@ -37,6 +37,37 @@ export {
   synthesizeHostsFromLegacy,
   synthesizeScenesFromLegacy,
 } from "./config-sanitize-hosts";
+
+export {
+  defaultOsForCurrentProcess,
+  isAllowedPrivatePeerIpv4,
+  isRfc1918Ipv4,
+  isRfc6598Ipv4,
+  normalizeAllowedWolRelayUrl,
+  sanitizeBroadcastIp,
+  sanitizeCertFingerprintSha256,
+  sanitizeDisplays,
+  sanitizeHostIp,
+  sanitizeHostRemote,
+  sanitizeHosts,
+  sanitizeMacAddress,
+  sanitizeModules,
+  sanitizePowerCapabilities,
+  sanitizeRemoteProvider,
+  sanitizeScenes,
+  sanitizeUsbHubBinding,
+  sanitizeVidPid,
+  sanitizeWakeProbePorts,
+  synthesizeDisplaysFromLegacy,
+  synthesizeHostsFromLegacy,
+  synthesizeScenesFromLegacy,
+};
+
+function cleanLanHostIp(raw: unknown, def: string): string {
+  if (typeof raw !== "string") return def;
+  const t = raw.trim();
+  return t === "" ? "" : sanitizeHostIp(t) || def;
+}
 
 export function parseIntStrict(input: unknown, min: number, max: number): number | null {
   if (typeof input === "number") {
@@ -234,11 +265,6 @@ export function sanitizeSplit(
     fallback.pbpSubInputVcp ?? "",
     fallback.pbpSubInputValue ?? null
   );
-  const cleanHost = (raw: unknown, def: string) => {
-    if (typeof raw !== "string") return def;
-    const t = raw.trim();
-    return t === "" ? "" : isPrivateLanHost(t) ? t : def;
-  };
   const cleanScreen = (raw: unknown, def: string) => {
     if (typeof raw !== "string") return def;
     const t = raw.trim().replace(/[^A-Za-z0-9._-]/g, "");
@@ -280,7 +306,7 @@ export function sanitizeSplit(
     macScreenName: cleanScreen(input.macScreenName, fallback.macScreenName),
     windowsScreenName: cleanScreen(input.windowsScreenName, fallback.windowsScreenName),
     deskflowPort: parseIntStrict(input.deskflowPort, 1024, 65535) ?? fallback.deskflowPort,
-    windowsHost: cleanHost(input.windowsHost, fallback.windowsHost),
+    windowsHost: cleanLanHostIp(input.windowsHost, fallback.windowsHost),
     windowsToolsDir: sanitizeWindowsToolsDir(input.windowsToolsDir, fallback.windowsToolsDir),
     launchAgentLabel: cleanServiceLabel(input.launchAgentLabel, fallback.launchAgentLabel),
   };
@@ -290,17 +316,12 @@ export function sanitizeAudio(input: Partial<AudioShareConfig> | undefined, fall
   if (!input || typeof input !== "object") return fallback;
   const cleanAlias = (raw: unknown, def: string) =>
     typeof raw === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(raw.trim()) ? raw.trim() : def;
-  const cleanHost = (raw: unknown, def: string) => {
-    if (typeof raw !== "string") return def;
-    const t = raw.trim();
-    return t === "" ? "" : isPrivateLanHost(t) ? t : def;
-  };
   return {
     autoManageWithMode: typeof input.autoManageWithMode === "boolean" ? input.autoManageWithMode : fallback.autoManageWithMode,
     audioOnWindowsMode: typeof input.audioOnWindowsMode === "boolean" ? input.audioOnWindowsMode : fallback.audioOnWindowsMode,
     restoreMonitorAudioOnOff: typeof input.restoreMonitorAudioOnOff === "boolean" ? input.restoreMonitorAudioOnOff : fallback.restoreMonitorAudioOnOff,
     windowsSshAlias: cleanAlias(input.windowsSshAlias, fallback.windowsSshAlias),
-    windowsHost: cleanHost(input.windowsHost, fallback.windowsHost),
+    windowsHost: cleanLanHostIp(input.windowsHost, fallback.windowsHost),
     windowsToolsDir: sanitizeWindowsToolsDir(input.windowsToolsDir, fallback.windowsToolsDir),
     serverPort: parseIntStrict(input.serverPort, 1024, 65535) ?? fallback.serverPort,
     macUdpPort: parseIntStrict(input.macUdpPort, 1024, 65535) ?? fallback.macUdpPort,

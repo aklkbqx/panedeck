@@ -184,9 +184,24 @@ async function tryCreateWebGpuRenderer(
     return null;
   }
 
-  // Request "webgpu" ONLY AFTER adapter+device succeed so OffscreenCanvas never locks prematurely
-  const ctx = canvas.getContext("webgpu" as unknown as "2d") as unknown as GpuCanvasContextLike | null;
-  if (!ctx || typeof ctx.configure !== "function") {
+  let ctx: GpuCanvasContextLike | null = null;
+  let res: ReturnType<typeof createWebGpuResources>;
+  try {
+    // Request "webgpu" ONLY AFTER adapter+device succeed so OffscreenCanvas never locks prematurely
+    ctx = canvas.getContext("webgpu" as unknown as "2d") as unknown as GpuCanvasContextLike | null;
+    if (!ctx || typeof ctx.configure !== "function") {
+      try {
+        device.destroy();
+      } catch {
+        // ignore destroy errors
+      }
+      return null;
+    }
+
+    const format = gpu.getPreferredCanvasFormat();
+    ctx.configure({ device, format, alphaMode: "opaque" });
+    res = createWebGpuResources(device, format);
+  } catch {
     try {
       device.destroy();
     } catch {
@@ -194,10 +209,7 @@ async function tryCreateWebGpuRenderer(
     }
     return null;
   }
-
-  const format = gpu.getPreferredCanvasFormat();
-  ctx.configure({ device, format, alphaMode: "opaque" });
-  const res = createWebGpuResources(device, format);
+  const activeCtx = ctx;
   const cropData = new Float32Array([0, 0, 1, 1]);
   let disposed = false;
   void device.lost.then(() => {
@@ -208,7 +220,7 @@ async function tryCreateWebGpuRenderer(
   return {
     backend: "webgpu",
     render(frame, crop) {
-      if (!disposed) submitWebGpuFrame(activeDevice, ctx, res, cropData, frame, crop);
+      if (!disposed) submitWebGpuFrame(activeDevice, activeCtx, res, cropData, frame, crop);
     },
     resize(width, height) {
       canvas.width = width;
@@ -219,7 +231,7 @@ async function tryCreateWebGpuRenderer(
       disposed = true;
       try {
         res.cropBuf.destroy();
-        ctx.unconfigure?.();
+        activeCtx.unconfigure?.();
         activeDevice.destroy();
       } catch {
         // ignore teardown errors
@@ -261,7 +273,10 @@ function linkGlProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
   }
 }
 
-function tryCreateWebGl2Renderer(canvas: OffscreenCanvas): WorkerFrameRenderer | null {
+function tryCreateWebGl2Renderer(
+  canvas: OffscreenCanvas,
+  onDeviceLost?: () => void
+): WorkerFrameRenderer | null {
   const gl = canvas.getContext("webgl2", {
     alpha: false,
     antialias: false,
@@ -272,6 +287,15 @@ function tryCreateWebGl2Renderer(canvas: OffscreenCanvas): WorkerFrameRenderer |
   if (!gl) return null;
   const program = linkGlProgram(gl);
   if (!program) return null;
+
+  let lost = false;
+  const handleContextLost = (ev: Event) => {
+    ev.preventDefault();
+    if (lost) return;
+    lost = true;
+    onDeviceLost?.();
+  };
+  canvas.addEventListener("webglcontextlost", handleContextLost);
 
   const texture = gl.createTexture();
   const vao = gl.createVertexArray();
@@ -312,6 +336,8 @@ function tryCreateWebGl2Renderer(canvas: OffscreenCanvas): WorkerFrameRenderer |
       canvas.height = height;
     },
     dispose() {
+      lost = true;
+      canvas.removeEventListener("webglcontextlost", handleContextLost);
       try {
         if (texture) gl.deleteTexture(texture);
         if (vao) gl.deleteVertexArray(vao);
@@ -353,7 +379,7 @@ export async function createWorkerFrameRenderer(
 ): Promise<WorkerFrameRenderer | null> {
   const webgpu = await tryCreateWebGpuRenderer(canvas, opts?.onDeviceLost);
   if (webgpu) return webgpu;
-  const webgl2 = tryCreateWebGl2Renderer(canvas);
+  const webgl2 = tryCreateWebGl2Renderer(canvas, opts?.onDeviceLost);
   if (webgl2) return webgl2;
   return createCanvas2dRenderer(canvas);
 }

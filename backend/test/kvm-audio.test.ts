@@ -1774,4 +1774,69 @@ describe("PaneDeck KVM, Audio Bridges, PbpWatcher & Netstat", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("stops Deskflow automatically when swap-layout detaches USB to peer and raises clipboardSize=16", async () => {
+    const settings = renderDeskflowSettings(defaultSplitConfig(), {
+      dir: "/tmp/df",
+      settingsFile: "/tmp/df/Deskflow.conf",
+      layoutFile: "/tmp/df/deskflow-server.conf",
+      plistPath: "/tmp/df/org.deskflow.server.plist",
+    });
+    expect(settings).toContain("clipboardSize=16");
+
+    const cfg = tempCfg();
+    const mockKvm = makeMockKvm(true);
+    let hubAttached = true;
+    const app = createApp({
+      ddc: {
+        run: async (args) => {
+          if (args[0] === "set" && String(args[1]).toUpperCase() === "0XF6") {
+            hubAttached = false;
+          }
+          return { ok: true };
+        },
+      },
+      displayInspector: async () => makeDisplay({ pixelWidth: 2560, resolution: "2560 × 1440", pbpDetected: true }),
+      usbInspector: async () => ({
+        hubAttachedToMac: hubAttached,
+        webcamDetected: hubAttached,
+        monitorLanDetected: hubAttached,
+        peripherals: hubAttached ? ["USB Keyboard"] : [],
+      }),
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const u = new URL(typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url);
+        if (u.pathname === "/vcp" && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body)) as { code: string; value: number };
+          if (parsed.code.toUpperCase() === "0XF6") hubAttached = false;
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch,
+      kvm: mockKvm.controller,
+      audio: makeMockAudio(false).controller,
+      authDisabled: true,
+      configPath: cfg,
+      sleepMs: async () => {},
+    });
+
+    try {
+      await app.handle(
+        new Request("http://localhost/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            modules: { pbp: true, kvm: true, kvmProvider: "deskflow", peerRelay: true },
+            modes: { mac: { inputVcp: 16 }, windows: { inputVcp: 17 } },
+            split: { layout: "mac-left", pbpSwapVcp: "0xF6", pbpSwapValue: 1 },
+            peerRelay: { enabled: true, windowsUrl: "http://192.0.2.200:3850", token: "tok" },
+          }),
+        })
+      );
+      const swapRes = await app.handle(new Request("http://localhost/api/kvm/swap-layout", { method: "POST" }));
+      expect(swapRes.status).toBe(200);
+      expect(mockKvm.events).toContain("stop");
+      expect(mockKvm.events).not.toContain("restart:mac-right");
+    } finally {
+      rmSync(cfg, { force: true });
+    }
+  });
 });

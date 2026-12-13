@@ -23,6 +23,7 @@ export function resolveRemoteErrorKey(code: string | null): MessageKey {
 }
 
 export interface LiveRemoteClientHooks {
+  audioMuted: boolean;
   setStatus: (v: RemoteLifecycleStatus | ((cur: RemoteLifecycleStatus) => RemoteLifecycleStatus)) => void;
   setErrorMessage: (v: string | null) => void;
   setDisplayInfo: (info: RemoteDisplayInfo) => void;
@@ -44,7 +45,7 @@ export function createLiveRemoteClient(
     ticket: res.ticket!,
     provider: res.provider ?? fallbackProvider,
     iceServers: res.iceServers ?? [],
-    audioMuted: false,
+    audioMuted: hooks.audioMuted,
     callbacks: {
       onStateChange: (nextState, reason) => {
         if (nextState === "connected") {

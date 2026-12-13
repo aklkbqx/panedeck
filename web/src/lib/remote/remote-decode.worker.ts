@@ -68,6 +68,7 @@ export type RemoteDecodeWorkerInMessage =
 
 export type RemoteDecodeWorkerOutMessage =
   | { type: "ready"; supported: boolean; backend: WorkerRendererBackend }
+  | { type: "closed" }
   | { type: "renderer_lost" }
   | { type: "request_pli"; reason: string }
   | { type: "loupe_bitmap"; bitmap: ImageBitmap }
@@ -129,6 +130,17 @@ let lastFrameH = 0;
 let rafScheduled = false;
 let initEpoch = 0;
 let workerClosed = false;
+let preferSoftwareDecode = false;
+let pliRequestTimestamps: number[] = [];
+let metricsTimerId: ReturnType<typeof setInterval> | null = null;
+
+function emitPliThrottled(reason: string): void {
+  const now = performance.now();
+  pliRequestTimestamps = pliRequestTimestamps.filter((ts) => now - ts < 10_000);
+  if (pliRequestTimestamps.length >= 3) return;
+  pliRequestTimestamps.push(now);
+  g.postMessage({ type: "request_pli", reason });
+}
 
 function releasePendingFrame() {
   if (latestFrame) {
@@ -241,18 +253,34 @@ function recreateAndConfigureDecoder(cfg: WorkerConfigureMessage): boolean {
     g.postMessage({ type: "error", message: "webcodecs_unavailable" });
     return false;
   }
-  try {
+  const tryConfigure = (hw: "prefer-hardware" | "prefer-software") => {
     awaitingKeyframe = true;
-    decoder.configure({
+    decoder!.configure({
       codec: cfg.codec,
       codedWidth: cfg.codedWidth,
       codedHeight: cfg.codedHeight,
-      hardwareAcceleration: "prefer-hardware",
+      hardwareAcceleration: hw,
       optimizeForLatency: true,
       ...(cfg.description ? { description: cfg.description } : {}),
     });
+  };
+  try {
+    tryConfigure(preferSoftwareDecode ? "prefer-software" : "prefer-hardware");
     return true;
   } catch (err) {
+    if (!preferSoftwareDecode) {
+      preferSoftwareDecode = true;
+      try {
+        tryConfigure("prefer-software");
+        return true;
+      } catch (swErr) {
+        g.postMessage({
+          type: "error",
+          message: swErr instanceof Error ? swErr.message : "configure_failed",
+        });
+        return false;
+      }
+    }
     g.postMessage({
       type: "error",
       message: err instanceof Error ? err.message : "configure_failed",
@@ -288,7 +316,7 @@ function ensureDecoder() {
       }
       awaitingKeyframe = true;
       releasePendingFrame();
-      g.postMessage({ type: "request_pli", reason: err?.message || "decoder_error" });
+      emitPliThrottled(err?.message || "decoder_error");
     },
   });
 }
@@ -296,6 +324,11 @@ function ensureDecoder() {
 async function handleInit(canvas: OffscreenCanvas) {
   workerClosed = false;
   const myEpoch = ++initEpoch;
+  if (!metricsTimerId) {
+    metricsTimerId = setInterval(() => {
+      if (!workerClosed && decoder) flushMetricsIfDue();
+    }, 1000);
+  }
   renderer?.dispose();
   renderer = null;
   const nextRenderer = await createWorkerFrameRenderer(canvas, {
@@ -371,7 +404,7 @@ function handleChunk(msg: WorkerChunkMessage) {
   if (decoder.decodeQueueSize >= 2 && !msg.isKey) {
     framesDropped++;
     awaitingKeyframe = true;
-    g.postMessage({ type: "request_pli", reason: "decode_queue_pressure" });
+    emitPliThrottled("decode_queue_pressure");
     return;
   }
   try {
@@ -385,7 +418,7 @@ function handleChunk(msg: WorkerChunkMessage) {
     if (msg.isKey) awaitingKeyframe = false;
   } catch {
     awaitingKeyframe = true;
-    g.postMessage({ type: "request_pli", reason: "decode_exception" });
+    emitPliThrottled("decode_exception");
   }
 }
 
@@ -394,7 +427,13 @@ g.onmessage = (ev: MessageEvent<RemoteDecodeWorkerInMessage>) => {
   if (!msg) return;
 
   if (msg.type === "init") {
-    void handleInit(msg.canvas);
+    void handleInit(msg.canvas).catch((err) => {
+      g.postMessage({ type: "ready", supported: false, backend: "canvas2d" });
+      g.postMessage({
+        type: "error",
+        message: err instanceof Error ? err.message : "renderer_init_failed",
+      });
+    });
   } else if (msg.type === "resize_canvas") {
     const w = Math.max(16, Math.round(msg.width));
     const h = Math.max(16, Math.round(msg.height));
@@ -431,6 +470,12 @@ g.onmessage = (ev: MessageEvent<RemoteDecodeWorkerInMessage>) => {
   } else if (msg.type === "close") {
     workerClosed = true;
     initEpoch++;
+    if (metricsTimerId) {
+      clearInterval(metricsTimerId);
+      metricsTimerId = null;
+    }
+    preferSoftwareDecode = false;
+    pliRequestTimestamps = [];
     pendingLoupe = null;
     lastConfig = null;
     releasePendingFrame();
@@ -442,5 +487,6 @@ g.onmessage = (ev: MessageEvent<RemoteDecodeWorkerInMessage>) => {
     decoder = null;
     renderer?.dispose();
     renderer = null;
+    g.postMessage({ type: "closed" });
   }
 };

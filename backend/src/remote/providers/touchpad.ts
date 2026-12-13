@@ -1,4 +1,5 @@
 import type { HostNode, MonitorConfig } from "../../config";
+import { normalizeRelayTransportError } from "../../hosts/relay-error-normalize";
 import {
   DEADMAN_RELEASE_MS,
   MAX_INPUT_FRAMES_PER_SEC,
@@ -334,7 +335,7 @@ export function createTouchpadOnlyProvider(deps: TouchpadProviderDeps = {}): Rem
           ok: false,
           provider: "touchpad-only",
           ready: false,
-          error: err instanceof Error ? err.message : "agent_unreachable",
+          error: normalizeRelayTransportError(err, "agent_unreachable"),
         };
       } finally {
         clearTimeout(timer);

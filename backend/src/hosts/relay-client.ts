@@ -21,6 +21,7 @@ import {
   parseArpOutputForIp,
   type TcpProbeOutcome,
 } from "./network-probes";
+import { normalizeRelayTransportError } from "./relay-error-normalize";
 
 export type WolDispatchVia =
   | "primary-relay"
@@ -211,7 +212,7 @@ export async function fetchJsonStrict(
       ok: false,
       status: 0,
       durationMs: Math.max(0, now() - t0),
-      error: err instanceof Error ? err.message : "fetch_failed",
+      error: normalizeRelayTransportError(err, "fetch_failed"),
     };
   } finally {
     if (timer) clearTimeout(timer);

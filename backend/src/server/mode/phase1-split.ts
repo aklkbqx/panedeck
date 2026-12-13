@@ -223,7 +223,8 @@ async function waitForReverseSwitchSettle(
 
 async function enableReversePbpAndSwap(
   input: SplitPhase1Input,
-  notifyTransition: () => void
+  notifyTransition: () => void,
+  primaryAsleepOrMissing = false
 ): Promise<{ aborted: boolean; pbpVcpSent: boolean; swappedToMacLeft: boolean }> {
   const { ctx, config, startedAt, dispatcher, isStale } = input;
   if (isStale() || !config.split.pbpOnVcp || config.split.pbpOnValue === null) {
@@ -249,21 +250,32 @@ async function enableReversePbpAndSwap(
     return { aborted: isStale(), pbpVcpSent, swappedToMacLeft: false };
   }
 
+  if (primaryAsleepOrMissing) {
+    input.wake.acquire(16);
+    await ctx.ddc.run(["wake"]);
+    if (isStale()) return { aborted: true, pbpVcpSent, swappedToMacLeft: false };
+  }
+
   notifyTransition();
   const activeAfterFirst = await dispatcher.waitUntil(1500, 500, 14, isPbpActiveNow);
   if (isStale()) return { aborted: true, pbpVcpSent, swappedToMacLeft: false };
 
-  if (!activeAfterFirst && !(await isPbpActiveNow())) {
+  let pbpConfirmed = activeAfterFirst || (await isPbpActiveNow());
+  if (!pbpConfirmed) {
+    input.wake.acquire(16);
+    await ctx.ddc.run(["wake"]);
+    if (isStale()) return { aborted: true, pbpVcpSent, swappedToMacLeft: false };
     const retryStep = await runPbp();
     pbpVcpSent = pbpVcpSent || retryStep.ok;
     if (retryStep.ok && !isStale()) {
-      await dispatcher.waitUntil(1500, 500, 10, isPbpActiveNow);
+      const activeAfterRetry = await dispatcher.waitUntil(1500, 500, 10, isPbpActiveNow);
       if (isStale()) return { aborted: true, pbpVcpSent, swappedToMacLeft: false };
+      pbpConfirmed = activeAfterRetry || (await isPbpActiveNow());
     }
   }
 
   let swappedToMacLeft = false;
-  if (pbpVcpSent && !isStale() && config.split.pbpSwapVcp && config.split.pbpSwapValue !== null) {
+  if (pbpVcpSent && pbpConfirmed && !isStale() && config.split.pbpSwapVcp && config.split.pbpSwapValue !== null) {
     const swapStep = await dispatcher.runStep(
       config.split.pbpSwapVcp,
       config.split.pbpSwapValue,
@@ -284,7 +296,8 @@ async function enableReversePbpAndSwap(
 async function runReverseOrRepairSplitEntry(
   input: SplitPhase1Input,
   initDisp: DisplaySummary,
-  notifyTransition: () => void
+  notifyTransition: () => void,
+  primaryAsleepOrMissing = false
 ): Promise<{
   aborted: boolean;
   inputOk: boolean;
@@ -352,7 +365,7 @@ async function runReverseOrRepairSplitEntry(
   const tPbp = Date.now();
   const displayBefore = await ctx.checkDisplay();
   const pbpRes = inputOk
-    ? await enableReversePbpAndSwap(input, notifyTransition)
+    ? await enableReversePbpAndSwap(input, notifyTransition, primaryAsleepOrMissing)
     : { aborted: isStale(), pbpVcpSent: false, swappedToMacLeft: false };
   timings.pbpMs = Date.now() - tPbp;
   return { aborted: pbpRes.aborted, inputOk, pbpVcpSent: pbpRes.pbpVcpSent, swappedToMacLeft: pbpRes.swappedToMacLeft, displayBefore };
@@ -493,7 +506,12 @@ export async function runSplitPhase1(input: SplitPhase1Input): Promise<SplitPhas
   let displayBefore = prep.displayBefore;
 
   if (useReverseOrRepair) {
-    const rev = await runReverseOrRepairSplitEntry(input, prep.displayBefore, notifyTransition);
+    const rev = await runReverseOrRepairSplitEntry(
+      input,
+      prep.displayBefore,
+      notifyTransition,
+      prep.primaryAsleepOrMissing
+    );
     if (rev.aborted || isStale()) return aborted();
     inputOk = rev.inputOk;
     pbpVcpSent = rev.pbpVcpSent;

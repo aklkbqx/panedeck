@@ -281,6 +281,7 @@ export function ConsoleRemoteProvider({ children }: { children: ReactNode }) {
       setSessionIdAndRef(res.sessionId);
       idleLimitSecRef.current = res.idleTimeoutSec ?? DEFAULT_IDLE_TIMEOUT_SEC;
       clientRef.current = createLiveRemoteClient(res, chosenProvider, {
+        audioMuted: audio.audioMuted,
         setStatus: setStatusAndRef,
         setErrorMessage,
         setDisplayInfo,

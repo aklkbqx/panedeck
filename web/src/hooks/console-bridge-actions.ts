@@ -15,8 +15,8 @@ import {
 import type { ConsoleActionDeps } from "./console-action-deps";
 
 export async function runToggleDeskflow(cs: ConsoleActionDeps) {
-  const { t, state, busyAction, setBusyAction, setProgressPhase, setState } = cs;
-  if (busyAction) return;
+  const { t, state, busyActionRef, setBusyAction, setProgressPhase, setState } = cs;
+  if (busyActionRef.current) return;
   const running = Boolean(state?.kvm?.serverRunning);
   setBusyAction("kvm:toggle");
   setProgressPhase(running ? "stopping_kvm" : "starting_kvm");
@@ -38,8 +38,8 @@ export async function runToggleDeskflow(cs: ConsoleActionDeps) {
 }
 
 export async function runSelectAudioOutput(cs: ConsoleActionDeps, deviceName: string) {
-  const { t, busyAction, setBusyAction, scheduleQuietRefresh } = cs;
-  if (!deviceName.trim() || busyAction) return;
+  const { t, busyActionRef, setBusyAction, scheduleQuietRefresh } = cs;
+  if (!deviceName.trim() || busyActionRef.current) return;
   setBusyAction("audio:output");
   const toastId = toast.loading(t("appToast.audioOutputSwitching", { device: deviceName }));
   let res: Awaited<ReturnType<typeof postSetAudioOutput>>;
@@ -61,8 +61,8 @@ export async function runSelectAudioOutput(cs: ConsoleActionDeps, deviceName: st
 }
 
 export async function runToggleAudio(cs: ConsoleActionDeps) {
-  const { t, state, busyAction, setBusyAction, setProgressPhase, setState } = cs;
-  if (busyAction) return;
+  const { t, state, busyActionRef, setBusyAction, setProgressPhase, setState } = cs;
+  if (busyActionRef.current) return;
   const active = Boolean(state?.audio?.active);
   setBusyAction("audio:toggle");
   setProgressPhase(active ? "stopping_audio" : "starting_audio");
@@ -95,8 +95,8 @@ export async function runToggleAudio(cs: ConsoleActionDeps) {
 }
 
 export async function runStopAllWorkflow(cs: ConsoleActionDeps) {
-  const { t, busyAction, setBusyAction, setProgressPhase, setState } = cs;
-  if (busyAction) return;
+  const { t, busyActionRef, setBusyAction, setProgressPhase, setState } = cs;
+  if (busyActionRef.current) return;
   setBusyAction("workflow:stop-all");
   setProgressPhase("stopping_bridges");
   const toastId = toast.loading(t("appToast.stopAllLoading"));
@@ -123,8 +123,8 @@ export async function runStopAllWorkflow(cs: ConsoleActionDeps) {
 }
 
 export async function runSwapLayout(cs: ConsoleActionDeps, opts?: { layoutOnly?: boolean }) {
-  const { t, busyAction, setBusyAction, setProgressPhase, setState, scheduleQuietRefresh } = cs;
-  if (busyAction) return;
+  const { t, busyActionRef, setBusyAction, setProgressPhase, setState, scheduleQuietRefresh } = cs;
+  if (busyActionRef.current) return;
   setBusyAction("kvm:swap");
   setProgressPhase("swapping_sides");
   const toastId = toast.loading(t("appToast.swapLoading"));
@@ -174,8 +174,8 @@ export async function runCursorLock(
   mode: CursorLockMode,
   target: CursorTargetScreen = "current"
 ) {
-  const { state, t, busyAction, setBusyAction, setState, scheduleQuietRefresh } = cs;
-  if (busyAction) return;
+  const { state, t, busyActionRef, setBusyAction, setState, scheduleQuietRefresh } = cs;
+  if (busyActionRef.current) return;
   setBusyAction("kvm:lock");
   let res: Awaited<ReturnType<typeof postKvmCursorLock>>;
   try {
@@ -198,13 +198,13 @@ export async function runCursorLock(
     const winScreen = state?.config.split?.windowsScreenName ?? "windows";
     const macLabel = state?.config.modes.mac.label ?? "Primary";
     const winLabel = state?.config.modes.windows.label ?? "Peer";
-    const screen = res.gameLock?.activeScreen;
+    const screen = res.gameLock?.activeScreen?.trim().toLowerCase();
     const activeLabel =
-      target === "mac" || (screen && screen === macScreen)
+      target === "mac" || (screen && screen === macScreen.trim().toLowerCase())
         ? macLabel
-        : target === "windows" || (screen && screen === winScreen)
+        : target === "windows" || (screen && screen === winScreen.trim().toLowerCase())
           ? winLabel
-          : screen || macLabel;
+          : res.gameLock?.activeScreen || macLabel;
     const locked = res.gameLock?.locked;
     if (mode === "keep") {
       toast.success(
@@ -226,8 +226,8 @@ export async function runCursorLock(
 }
 
 export async function runWakeWindows(cs: ConsoleActionDeps) {
-  const { t, busyAction, setBusyAction, setProgressPhase, scheduleQuietRefresh } = cs;
-  if (busyAction) return;
+  const { t, busyActionRef, setBusyAction, setProgressPhase, scheduleQuietRefresh } = cs;
+  if (busyActionRef.current) return;
   setBusyAction("win:wake");
   setProgressPhase("waking_peer");
   const toastId = toast.loading(t("appToast.wakeLoading"));

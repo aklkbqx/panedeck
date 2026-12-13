@@ -47,7 +47,7 @@ export function parseDeskflowCursorState(
       locked = false;
       continue;
     }
-    const m = line.match(/switch from "[^"]+" to "([^"]+)"/);
+    const m = line.match(/(?:switch|jump) from "[^"]+" to "([^"]+)"/);
     if (m?.[1]) activeScreen = m[1];
   }
 
