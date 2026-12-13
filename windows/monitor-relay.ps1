@@ -881,16 +881,6 @@ public static class PaneDeckWinInput {
             List<INPUT> list = new List<INPUT>(1);
             list.Add(MakeMouse(dx, dy, 0, MOUSEEVENTF_MOVE));
             if (SendInputsLocked(list)) {
-                for (int i = 0; i < hids.Count; i++) {
-                    ushort h = hids[i];
-                    _heldHids.Remove(h);
-                    _keySynthMods.Remove(h);
-                    if (h >= 0xE0 && h <= 0xE7) {
-                        byte modBit = (byte)(1 << (h - 0xE0));
-                        _heldSyntheticMods &= (byte)~modBit;
-                        ClearModBitFromSynthDictsLocked(modBit);
-                    }
-                }
                 ArmDeadmanLocked();
             }
         }
@@ -920,16 +910,6 @@ public static class PaneDeckWinInput {
             List<INPUT> list = new List<INPUT>(1);
             list.Add(MakeMouse(absX, absY, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK));
             if (SendInputsLocked(list)) {
-                for (int i = 0; i < hids.Count; i++) {
-                    ushort h = hids[i];
-                    _heldHids.Remove(h);
-                    _keySynthMods.Remove(h);
-                    if (h >= 0xE0 && h <= 0xE7) {
-                        byte modBit = (byte)(1 << (h - 0xE0));
-                        _heldSyntheticMods &= (byte)~modBit;
-                        ClearModBitFromSynthDictsLocked(modBit);
-                    }
-                }
                 ArmDeadmanLocked();
             }
         }
